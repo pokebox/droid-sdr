@@ -57,23 +57,17 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      * 有 native core 就用真实设备，否则退回演示数据。
      * 同一个 APK 在两种情况下都能启动，UI 层不需要任何分支。
      */
-    /**
-     * 未连接时用演示数据，连接后切到真实设备。
-     *
-     * 不能无条件用 native：没设备时 readFft 永远返回 0 长度，
-     * 界面会变成一片黑（或者更糟，一片满量程的红），
-     * 而演示数据能让用户在接硬件之前就把布局和交互走查完。
-     */
-    private val mockProducer = MockSpectrumProducer(bins = FFT_BINS)
     private val nativeProducer: SpectrumProducer? =
         if (SdrNative.available) NativeSpectrumProducer(FFT_BINS) else null
 
-    private fun currentProducer(): SpectrumProducer =
-        if (_uiState.value.connection == ConnectionState.Connected && nativeProducer != null) {
-            nativeProducer
-        } else {
-            mockProducer
-        }
+    /**
+     * 未连接时返回 null，**不产数据**。
+     *
+     * 早先这里回退到演示数据，是为了让界面在没接硬件时也能走查；
+     * 但那会让用户看到波形误以为设备在工作。空着才是诚实的。
+     */
+    private fun currentProducer(): SpectrumProducer? =
+        if (_uiState.value.connection == ConnectionState.Connected) nativeProducer else null
     private val lineBuffer = ByteArray(FFT_BINS)
     private var renderJob: Job? = null
 
@@ -100,24 +94,32 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
                 if (t0 >= reconfigureUntilMs) {
                     val p = currentProducer()
-                    val bins = p.next()
-                    _spectrum.value = bins
-                    WaterfallScale.line(bins, p.floorDb, p.ceilingDb, lineBuffer)
-                    waterfall.push(lineBuffer)
-
-                    // 峰值保持：每 500ms 衰减 1dB，模拟真实仪器的慢回落
-                    if (t0 - lastPeakDecay > 500) {
-                        lastPeakDecay = t0
-                        val peak = _peakHold.value
-                        val next = FloatArray(bins.size)
-                        for (i in bins.indices) {
-                            next[i] = max(bins[i], peak[i] - 1f).coerceAtLeast(p.floorDb)
+                    if (p == null) {
+                        // 未连接：清空频谱，界面显示为空图而不是伪造波形
+                        if (_spectrum.value.any { it > -119.5f }) {
+                            _spectrum.value = FloatArray(FFT_BINS) { -120f }
+                            _peakHold.value = FloatArray(FFT_BINS) { -120f }
                         }
-                        _peakHold.value = next
-                    }
+                    } else {
+                        val bins = p.next()
+                        _spectrum.value = bins
+                        WaterfallScale.line(bins, p.floorDb, p.ceilingDb, lineBuffer)
+                        waterfall.push(lineBuffer)
 
-                    val pk = peakDb(bins)
-                    _uiState.value = _uiState.value.copy(signalStrengthDb = pk)
+                        // 峰值保持：每 500ms 衰减 1dB，模拟真实仪器的慢回落
+                        if (t0 - lastPeakDecay > 500) {
+                            lastPeakDecay = t0
+                            val peak = _peakHold.value
+                            val next = FloatArray(bins.size)
+                            for (i in bins.indices) {
+                                next[i] = max(bins[i], peak[i] - 1f).coerceAtLeast(p.floorDb)
+                            }
+                            _peakHold.value = next
+                        }
+
+                        val pk = peakDb(bins)
+                        _uiState.value = _uiState.value.copy(signalStrengthDb = pk)
+                    }
                 }
 
                 val elapsed = System.currentTimeMillis() - t0
@@ -389,13 +391,18 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
     fun disconnect() {
         val cur = _uiState.value
-        if (SdrNative.available) {
-            viewModelScope.launch(Dispatchers.IO) { SdrNative.stop() }
-        }
-        // 主动关闭连接，让 fd 及时释放；否则拔插后再次打开会拿到失效句柄
-        runCatching { usbHandle?.connection?.close() }
-        usbHandle = null
         _uiState.value = cur.copy(connection = ConnectionState.Disconnected, recording = RecordingState())
+
+        val handle = usbHandle
+        usbHandle = null
+        viewModelScope.launch(Dispatchers.IO) {
+            // 顺序很重要：先关设备（hackrf_close，否则句柄一直占着，
+            // 下次 open_by_fd 会报"设备被占用"），再释放 fd。
+            if (SdrNative.available) {
+                runCatching { SdrNative.release() }
+            }
+            runCatching { handle?.connection?.close() }
+        }
     }
 
     fun reportError(err: ConnectionError) {
@@ -486,7 +493,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         renderJob?.cancel()
         if (SdrNative.available) {
-            runCatching { SdrNative.stop() }
+            // release 内部会先 stop_rx 再 close，不能只调 stop
+            runCatching { SdrNative.release() }
         }
         runCatching { usbHandle?.connection?.close() }
         usbHandle = null

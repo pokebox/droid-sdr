@@ -52,7 +52,20 @@ object SdrNative {
 
     external fun selectSource(moduleName: String): Boolean
     external fun start(): Boolean
+
+    /**
+     * 停止数据流。
+     * 注意：只是 stop_rx，设备句柄仍然开着。要真正释放设备（让下次能重新打开）
+     * 必须调 [release]。
+     */
     external fun stop()
+
+    /**
+     * 关闭设备并释放句柄（stop_rx + hackrf_close）。
+     * 断开连接时必须调这个，否则 libhackrf 一直持有设备，
+     * 下次 hackrf_open_by_fd 会失败——表现为"设备被占用"。
+     */
+    external fun release()
 
     external fun setCenterFrequency(hz: Long)
     external fun setVfoOffset(hz: Long)

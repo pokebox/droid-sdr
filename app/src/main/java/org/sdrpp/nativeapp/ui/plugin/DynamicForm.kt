@@ -126,10 +126,9 @@ private fun SliderRow(
     // 拖动过程中用本地值，松手才回传，避免每一像素都触发一次 JNI。
     // R1 编辑保护：编辑期间忽略模块回填，否则回填值会在拖动途中把把手拽回去（表现为打滑）。
     var local by remember(node.id) { mutableStateOf(node.value) }
-    var editing by remember(node.id) { mutableStateOf(false) }
-    LaunchedEffect(node.value, editing) {
-        if (!editing) {
-            // R4 死区过滤：变化小于半个 step 不更新，避免把手每帧抖动
+    val editing = remember(node.id) { booleanArrayOf(false) }
+    LaunchedEffect(node.value) {
+        if (!editing[0]) {
             val deadband = if (node.step > 0f) node.step / 2f else abs(node.value) * 1e-4f
             if (abs(node.value - local) > deadband) local = node.value
         }
@@ -173,12 +172,12 @@ private fun SliderRow(
         Slider(
             value = local,
             onValueChange = {
-                editing = true
+                editing[0] = true
                 local = it
             },
             onValueChangeFinished = {
-                editing = false
                 onValueChange(node.id, local)
+                editing[0] = false
             },
             valueRange = node.min..node.max,
             steps = if (node.step > 0f) {
@@ -205,10 +204,10 @@ private fun IntSliderRow(
     val t = SdrTheme.type
 
     var local by remember(node.id) { mutableStateOf(node.value.toFloat()) }
-    var editing by remember(node.id) { mutableStateOf(false) }
-    LaunchedEffect(node.value, editing) {
+    val editing = remember(node.id) { booleanArrayOf(false) }
+    LaunchedEffect(node.value) {
         // 整数滑杆的 step 恒为 1，死区取半个档位即可
-        if (!editing && abs(node.value - local) > 0.5f) local = node.value.toFloat()
+        if (!editing[0] && abs(node.value - local) > 0.5f) local = node.value.toFloat()
     }
 
     Column(
@@ -241,12 +240,12 @@ private fun IntSliderRow(
         Slider(
             value = local,
             onValueChange = {
-                editing = true
+                editing[0] = true
                 local = it
             },
             onValueChangeFinished = {
-                editing = false
                 onValueChange(node.id, local.roundToInt())
+                editing[0] = false
             },
             valueRange = node.min.toFloat()..node.max.toFloat(),
             steps = (node.max - node.min - 1).coerceAtLeast(0),

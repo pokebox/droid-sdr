@@ -50,21 +50,25 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * 频谱 + 瀑布视图。
+ * 频谱 + 瀑布视图，布局与滚动方式对齐 SDR++ 桌面版。
  *
- * 手势走**显式状态机**而不是多个识别器竞争，因为单指调谐与双指平移的边界必须严格判定：
- * 两个识别器嵌套时，第二根手指落下会产生一个 1dp 的伪造平移，表现为"想缩放却先跳了一下频率"。
+ * 上下分区，互不重叠：
+ * ```
+ * ┌──────────────────────────┐
+ * │ 频率刻度尺        24dp    │
+ * ├──────────────────────────┤
+ * │ FFT 频谱曲线      32%     │  黑底 + 青色曲线
+ * ├──────────────────────────┤
+ * │ 瀑布             68%     │  新行从顶部进入，整体向下滚
+ * └──────────────────────────┘
+ * ```
  *
- * | 手势 | 行为 | 惯性 |
- * |------|------|------|
- * | 单指水平拖动 | 调谐（移动 VFO） | 无，松手即停 |
- * | 双指捏合 | 缩放跨度，锚点固定 | 无 |
- * | 双指拖动 | 平移频谱窗口 | 无，松手即停 |
- * | 单击 | 该位置放置 VFO | — |
- * | 左右边缘 24dp 内 | 不响应，留给侧边面板 | — |
- *
- * 精调（原设计的"长按降灵敏度"）改为显式步进按钮：隐藏手势不可发现，
- * 而步进档位既能精确到 1 Hz，也能一眼看见当前步长。
+ * 为什么不用环形缓冲：
+ * SDR++ 的瀑布是"最新一行在顶部、历史向下推"。环形缓冲若按索引正序绘制，
+ * 视觉顺序会变成"最旧在顶部"，于是出现"滚到底又从头开始"的跳变；
+ * 要修正就得倒序绘制，而 drawImage 只能正序，做不到。
+ * 所以这里用最直接的办法：每帧把整幅位图下移一行，再在顶部写新行。
+ * 代价是每帧一次位图自绘（约 1MB 拷贝），换来的是滚动方向绝对正确。
  */
 @Composable
 fun SpectrumWaterfall(
@@ -75,7 +79,7 @@ fun SpectrumWaterfall(
     colormap: ColormapStyle,
     controller: SdrController,
     modifier: Modifier = Modifier,
-    showPeakHold: Boolean = true
+    connected: Boolean = true
 ) {
     val chart = SdrTheme.chart
     val colors = SdrTheme.colors
@@ -86,28 +90,26 @@ fun SpectrumWaterfall(
     val bins = waterfall.bins
     val rows = waterfall.maxRows
 
-    // 位图一次分配、长期复用；每帧只写一行，绝不重建
     val waterfallBmp = remember(bins, rows) {
         Bitmap.createBitmap(bins, rows, Bitmap.Config.ARGB_8888)
     }
-    val waterfallImage = remember(waterfallBmp) { waterfallBmp.asImageBitmap() }
+    // 用于"整体下移一行"的画布。同一张位图既作源又作目标，Android 会内部走
+    // 临时缓冲，语义上是安全的。
+    val shiftCanvas = remember(waterfallBmp) { android.graphics.Canvas(waterfallBmp) }
+    // 必须以 tick 为 key 重建 ImageBitmap 包装。
+    // remember { bmp.asImageBitmap() } 拿到的是同一个实例，Skia 会连同已上传的
+    // GPU 纹理一起缓存，底层 Bitmap 改了也不会重传——表现就是瀑布完全静止。
+    var tick by remember { mutableLongStateOf(0L) }
+    val waterfallImage = remember(tick) { waterfallBmp.asImageBitmap() }
 
     val lut = remember(colormap) { Colormaps.lut(colormap) }
     val linePixels = remember(bins) { IntArray(bins) }
 
-    /** 下一个写入行（环形）。该位置永远是"最旧"的一行。 */
-    val headRow = remember { intArrayOf(0) }
-    var tick by remember { mutableLongStateOf(0L) }
-
     val edgeAvoidPx = with(density) { 24.dp.toPx() }
     val vfoGrabPx = with(density) { 28.dp.toPx() }
 
-    // 每帧把新增的瀑布行灌入位图，然后递增 tick 触发重绘。
-    // 积压超过一行时只补最新的：视觉上等价，但避免了后台恢复后连续追帧。
     LaunchedEffect(waterfall) {
-        // 预填为色图最低端（近黑）。
-        // 不能重复第一帧来填满：垂直方向完全相同的行会渲染成竖条纹，看起来像信号，
-        // 比空着更糟（实机试过）。纯色预填让瀑布如实从顶部开始积累。
+        // 底色填成色图最低端，避免未写满时露出透明像素
         java.util.Arrays.fill(linePixels, lut.argb[0])
         for (y in 0 until rows) {
             waterfallBmp.setPixels(linePixels, 0, bins, 0, y, bins, 1)
@@ -120,8 +122,12 @@ fun SpectrumWaterfall(
                 if (pushed > lastPushed && waterfall.rowCount() > 0) {
                     val line = waterfall.row(waterfall.rowCount() - 1)
                     mapLineToArgb(line, lut, linePixels)
-                    waterfallBmp.setPixels(linePixels, 0, bins, 0, headRow[0], bins, 1)
-                    headRow[0] = (headRow[0] + 1) % rows
+
+                    // 1) 整幅位图下移一行
+                    shiftCanvas.drawBitmap(waterfallBmp, 0f, 1f, null)
+                    // 2) 新行写到顶部
+                    waterfallBmp.setPixels(linePixels, 0, bins, 0, 0, bins, 1)
+
                     lastPushed = pushed
                     tick++
                 }
@@ -139,11 +145,9 @@ fun SpectrumWaterfall(
                         val width = size.width.toFloat()
                         if (width <= 0f) return@awaitEachGesture
 
-                        // 左右边缘留给侧边面板的拉出手势
                         val atEdge = down.position.x < edgeAvoidPx ||
                             down.position.x > width - edgeAvoidPx
                         if (atEdge) {
-                            // 不消费，等这一轮手势自然结束
                             do {
                                 val e = awaitPointerEvent()
                             } while (e.changes.any { it.pressed })
@@ -165,21 +169,17 @@ fun SpectrumWaterfall(
                             if (pressed.isEmpty()) break
 
                             if (pressed.size >= 2) {
-                                // 进入双指模式后，之前累积的单指位移一律作废
                                 wentMulti = true
                                 val zoom = ev.calculateZoom()
                                 val pan = ev.calculatePan()
 
                                 if (zoom > 0f && zoom != 1f) {
-                                    // 锚点 = 两指中点对应的频率，缩放时该频率保持不动
                                     val anchor = state.tuning.centerHz +
                                         ((down.position.x / width) - 0.5f)
                                             .times(state.tuning.spanHz).toLong()
                                     controller.zoomBy(zoom, anchor)
                                 }
-                                if (pan.x != 0f) {
-                                    controller.panByFraction(pan.x / width)
-                                }
+                                if (pan.x != 0f) controller.panByFraction(pan.x / width)
                                 ev.changes.forEach { it.consume() }
                                 totalMove += abs(pan.x)
                                 continue
@@ -189,7 +189,6 @@ fun SpectrumWaterfall(
 
                             val dx = pressed.first().positionChange().x
                             if (dx == 0f) continue
-
                             totalMove += abs(dx)
                             if (totalMove > 4.dp.toPx()) tuning = true
                             if (!tuning) continue
@@ -204,7 +203,6 @@ fun SpectrumWaterfall(
                             }
                         }
 
-                        // 位移极小视作单击：在点击处放置 VFO
                         if (!wentMulti && totalMove < 8.dp.toPx()) {
                             val frac = (down.position.x / width) - 0.5f
                             controller.setVfoFrequency(
@@ -218,87 +216,75 @@ fun SpectrumWaterfall(
             val w = size.width
             val h = size.height
             val rulerH = 24.dp.toPx()
-            val plotTop = rulerH
-            val plotH = (h - rulerH).coerceAtLeast(1f)
+
+            // ---- 分区：刻度尺 / FFT / 瀑布
+            val plotTotal = (h - rulerH).coerceAtLeast(1f)
+            val fftH = plotTotal * 0.32f
+            val fftTop = rulerH
+            val wfTop = rulerH + fftH
+            val wfH = (h - wfTop).coerceAtLeast(1f)
 
             drawRect(color = chart.canvasBg, size = Size(w, h))
 
-            // ---- 瀑布：环形位图分两段绘制，避免每帧搬移整块像素
-            val head = headRow[0]
-            val rowsF = rows.toFloat()
-            val segA = rows - head           // head..rows-1，较旧，画在下方
-            val segB = head                  // 0..head-1，较新，画在上方
-            var yCursor = plotTop
+            // ---- 频率网格（只画 FFT 区，瀑布区域不画，避免干扰信号判读）
+            drawFrequencyGrid(textMeasurer, state, chart, colors.textTertiary, rulerH, fftTop, fftH, w)
 
-            if (segB > 0) {
-                val hh = plotH * (segB / rowsF)
-                drawImage(
-                    image = waterfallImage,
-                    srcOffset = IntOffset(0, 0),
-                    srcSize = IntSize(bins, segB),
-                    dstOffset = IntOffset(0, yCursor.roundToInt()),
-                    dstSize = IntSize(w.roundToInt(), max(1, hh.roundToInt())),
-                    filterQuality = FilterQuality.None
-                )
-                yCursor += hh
+            // ---- FFT 曲线
+            if (connected && spectrum.isNotEmpty()) {
+                drawSpectrumFill(spectrum, chart.fftFillTop, fftTop, fftH, w)
+                if (peakHold.isNotEmpty()) {
+                    drawSpectrumPath(peakHold, chart.peakHold, fftTop, fftH, w, 1.dp.toPx())
+                }
+                drawSpectrumPath(spectrum, chart.fftLine, fftTop, fftH, w, 1.5.dp.toPx())
+            } else {
+                drawEmptyLabel(textMeasurer, w, fftTop, fftH, colors.textTertiary)
             }
-            if (segA > 0) {
-                val hh = plotH * (segA / rowsF)
+
+            // ---- 瀑布（只在有数据时画）
+            if (connected) {
                 drawImage(
                     image = waterfallImage,
-                    srcOffset = IntOffset(0, head),
-                    srcSize = IntSize(bins, segA),
-                    dstOffset = IntOffset(0, yCursor.roundToInt()),
-                    dstSize = IntSize(w.roundToInt(), max(1, hh.roundToInt())),
+                    srcOffset = IntOffset.Zero,
+                    srcSize = IntSize(bins, rows),
+                    dstOffset = IntOffset(0, wfTop.roundToInt()),
+                    dstSize = IntSize(w.roundToInt(), max(1, wfH.roundToInt())),
                     filterQuality = FilterQuality.None
                 )
             }
 
-            // ---- 刻度尺底衬
-            // 不垫这一层的话，刻度文字会直接压在瀑布的亮信号上：Turbo 色图的黄白段
-            // 与白色文字对比度会掉到 3:1 以下，实机截图已验证。
-            drawRect(
-                color = chart.canvasBg.copy(alpha = 0.92f),
-                topLeft = Offset(0f, 0f),
-                size = Size(w, rulerH)
+            // ---- FFT 与瀑布的分隔线
+            drawLine(
+                color = chart.rulerTick,
+                start = Offset(0f, wfTop),
+                end = Offset(w, wfTop),
+                strokeWidth = 1.dp.toPx()
             )
 
-            // ---- 网格与频率刻度
-            drawFrequencyGrid(textMeasurer, state, chart, colors.textTertiary, rulerH, plotTop, plotH, w)
-
-            // ---- 噪声底参考线
+            // ---- 噪声底参考线（只在 FFT 区）
             drawLine(
-                color = chart.threshold.copy(alpha = 0.5f),
-                start = Offset(0f, plotTop + plotH * 0.86f),
-                end = Offset(w, plotTop + plotH * 0.86f),
+                color = chart.threshold.copy(alpha = 0.45f),
+                start = Offset(0f, fftTop + fftH * 0.88f),
+                end = Offset(w, fftTop + fftH * 0.88f),
                 strokeWidth = 1.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(
                     floatArrayOf(6.dp.toPx(), 6.dp.toPx())
                 )
             )
 
-            // ---- 解调带宽遮罩
-            val bwPx = (state.demod.bandwidthHz.toFloat() / state.tuning.spanHz) * w
-            val vfoX = w / 2f + (state.tuning.vfoOffsetHz.toFloat() / state.tuning.spanHz) * w
-            drawRect(
-                color = chart.bandFillActive,
-                topLeft = Offset(vfoX - bwPx / 2f, plotTop),
-                size = Size(bwPx.coerceAtLeast(1f), plotH)
-            )
+            if (connected) {
+                // ---- 带宽遮罩：贯穿 FFT 与瀑布，两端一致
+                val bwPx = (state.demod.bandwidthHz.toFloat() / state.tuning.spanHz) * w
+                val vfoX = w / 2f + (state.tuning.vfoOffsetHz.toFloat() / state.tuning.spanHz) * w
+                drawRect(
+                    color = chart.bandFillActive,
+                    topLeft = Offset(vfoX - bwPx / 2f, fftTop),
+                    size = Size(bwPx.coerceAtLeast(1f), plotTotal)
+                )
 
-            // ---- 频谱填充 + 曲线
-            if (spectrum.isNotEmpty()) {
-                drawSpectrumFill(spectrum, chart.fftFillTop, plotTop, plotH, w)
-                if (showPeakHold && peakHold.isNotEmpty()) {
-                    drawSpectrumPath(peakHold, chart.peakHold, plotTop, plotH, w, 1.dp.toPx())
-                }
-                drawSpectrumPath(spectrum, chart.fftLine, plotTop, plotH, w, 1.5.dp.toPx())
+                // ---- VFO 标记
+                drawVfo(vfoX, fftTop, plotTotal, chart.vfo, chart.vfoBright)
             }
 
-            // ---- VFO 标记
-            drawVfo(vfoX, plotTop, plotH, chart.vfo, chart.vfoBright)
-
-            // 读取 tick 建立重绘依赖
             @Suppress("UNUSED_EXPRESSION") tick
         }
     }
@@ -306,7 +292,6 @@ fun SpectrumWaterfall(
 
 // ---------------------------------------------------------------- 绘制辅助
 
-/** dBFS(-120..-10) → 频谱区 Y 坐标。范围写死是为了让不同增益下的曲线有可比性。 */
 private fun dbToY(db: Float, top: Float, height: Float): Float {
     val v = ((db + 120f) / 110f).coerceIn(0f, 1f)
     return top + height * (1f - v)
@@ -352,6 +337,23 @@ private fun DrawScope.drawSpectrumFill(
     drawPath(path, color)
 }
 
+private fun DrawScope.drawEmptyLabel(
+    textMeasurer: TextMeasurer,
+    w: Float,
+    top: Float,
+    height: Float,
+    color: Color
+) {
+    val layout = textMeasurer.measure("—", TextStyle(fontSize = 14.sp, color = color))
+    drawText(
+        layout,
+        topLeft = Offset(
+            w / 2f - layout.size.width / 2f,
+            top + height / 2f - layout.size.height / 2f
+        )
+    )
+}
+
 private fun DrawScope.drawFrequencyGrid(
     textMeasurer: TextMeasurer,
     state: SdrUiState,
@@ -362,6 +364,13 @@ private fun DrawScope.drawFrequencyGrid(
     plotH: Float,
     w: Float
 ) {
+    // 刻度尺底衬：标签直接压在瀑布/曲线上会掉到 3:1 以下
+    drawRect(
+        color = chart.canvasBg.copy(alpha = 0.94f),
+        topLeft = Offset(0f, 0f),
+        size = Size(w, rulerH)
+    )
+
     val tickCount = if (w > 900f) 6 else 4
     val ticks = FreqFormat.axisTicks(state.tuning.centerHz, state.tuning.spanHz, tickCount)
     val style = TextStyle(fontSize = 10.sp, color = labelColor)
@@ -407,19 +416,17 @@ private fun DrawScope.drawVfo(
     val hw = 6.dp.toPx()
     val hh = 8.dp.toPx()
 
-    val topHandle = Path().apply {
+    drawPath(Path().apply {
         moveTo(x - hw, top)
         lineTo(x + hw, top)
         lineTo(x, top + hh)
         close()
-    }
-    drawPath(topHandle, bright)
+    }, bright)
 
-    val bottomHandle = Path().apply {
+    drawPath(Path().apply {
         moveTo(x - hw, top + height)
         lineTo(x + hw, top + height)
         lineTo(x, top + height - hh)
         close()
-    }
-    drawPath(bottomHandle, bright)
+    }, bright)
 }

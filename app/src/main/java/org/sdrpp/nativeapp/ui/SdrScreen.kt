@@ -148,6 +148,7 @@ private fun PhoneLayout(
             peakHold = peak,
             waterfall = controller.waterfall,
             colormap = prefs.colormap,
+            connected = state.connection == ConnectionState.Connected,
             controller = controller,
             modifier = Modifier
                 .fillMaxWidth()
@@ -258,6 +259,7 @@ private fun TabletLayout(
                 peakHold = peak,
                 waterfall = controller.waterfall,
                 colormap = prefs.colormap,
+                connected = state.connection == ConnectionState.Connected,
                 controller = controller,
                 modifier = Modifier
                     .fillMaxWidth()

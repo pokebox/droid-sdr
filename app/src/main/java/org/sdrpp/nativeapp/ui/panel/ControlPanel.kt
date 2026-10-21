@@ -496,11 +496,14 @@ fun ParameterSlider(
     val c = SdrTheme.colors
     val t = SdrTheme.type
     var local by remember(label) { mutableStateOf(value) }
-    var editing by remember(label) { mutableStateOf(false) }
 
-    // 外部值变化时同步本地值，但编辑期间不覆盖——否则手指按住时会被回填值拽走
-    LaunchedEffect(value, editing) {
-        if (!editing && local != value) local = value
+    // 用普通数组而非 mutableStateOf：这个标志不该参与重组，更不该当 LaunchedEffect 的 key。
+    // 之前把它作为 key，松手时它会先于 state 更新触发 effect，
+    // 于是用旧 value 把滑杆重置回去——用户看到的就是"松手回弹"。
+    val editing = remember(label) { booleanArrayOf(false) }
+
+    LaunchedEffect(value) {
+        if (!editing[0] && local != value) local = value
     }
 
     Column(
@@ -526,12 +529,13 @@ fun ParameterSlider(
         Slider(
             value = local,
             onValueChange = {
-                editing = true
+                editing[0] = true
                 local = it
             },
             onValueChangeFinished = {
-                editing = false
+                // 先提交再退出编辑态；反序会读到尚未更新的 value
                 onValueChange(local)
+                editing[0] = false
             },
             valueRange = min..max,
             colors = SliderDefaults.colors(

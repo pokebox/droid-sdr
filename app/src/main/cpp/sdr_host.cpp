@@ -237,6 +237,24 @@ Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
     LOGI("rx stopped");
 }
 
+/**
+ * 停止并把设备还给系统。
+ *
+ * 只调 stop() 是不够的：hackrf_stop_rx 只停传输，device handle 仍被进程持有，
+ * 于是"断开再连接"时 hackrf_open_by_fd 会失败，用户看到的就是"设备被占用"。
+ */
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_release(JNIEnv*, jobject) {
+    if (g_running.exchange(false) && g_dev) {
+        hackrf_stop_rx(g_dev);
+    }
+    if (g_dev) {
+        int r = hackrf_close(g_dev);
+        g_dev = nullptr;
+        LOGI("device closed (r=%d)", r);
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
     if (!g_dev) { return; }
