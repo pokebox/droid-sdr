@@ -150,6 +150,20 @@ class MockSpectrumProducer(
  * 把 dBFS 映射成瀑布图的 0..255 强度。
  * 分离出来是为了让 native 侧（P2）与 mock 共用同一套标定，避免两边色阶不一致。
  */
+/**
+ * 频谱显示动态范围。
+ *
+ * 这不是"美化"，而是决定瀑布能不能看出波动：
+ * HackRF 在常用增益下噪声底约 −85 dB、强信号 −42 dB，波动幅度约 ±5 dB。
+ * 若映射到 120 dB 全程，这 5 dB 只占 4% → 颜色差 9 级，肉眼不可辨，
+ * 整片瀑布就是一个颜色（表现为"一条竖线"）。
+ * 收到 60 dB 后同样的波动占 8%，纹理才浮出来。
+ *
+ * 原版 SDR++ 的默认动态范围也是 60–70 dB 量级，并允许在 Display 菜单里调。
+ */
+const val SPECTRUM_FLOOR_DB = -100f
+const val SPECTRUM_CEIL_DB = -40f
+
 object WaterfallScale {
     fun toByte(db: Float, floorDb: Float, ceilingDb: Float): Byte {
         val t = (db - floorDb) / (ceilingDb - floorDb)

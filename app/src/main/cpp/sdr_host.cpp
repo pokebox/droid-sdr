@@ -109,6 +109,7 @@ namespace {
         }
         fftRadix2(g_re, g_im, FFT_SIZE);
 
+        static std::atomic<int> pubCount{0};
         std::lock_guard<std::mutex> lk(g_fftMutex);
         for (int i = 0; i < FFT_SIZE; i++) {
             // fftshift：0 Hz 挪到中心，界面上低频在中间才符合 SDR 阅读习惯
@@ -116,6 +117,12 @@ namespace {
             float mag = sqrtf(g_re[src] * g_re[src] + g_im[src] * g_im[src]) / (FFT_SIZE * 0.5f);
             float db = 20.0f * log10f(mag + 1e-9f);
             g_fftBuffer[i] = db < -120.0f ? -120.0f : (db > 0.0f ? 0.0f : db);
+        }
+        // 诊断：如果这几个 bin 每帧都不变，说明 IQ 数据是死的（瀑布会显示成竖线）
+        int c = pubCount.fetch_add(1);
+        if ((c % 300) == 0) {
+            LOGI("fft#%d b128=%.1f b512=%.1f b900=%.1f",
+                 c, g_fftBuffer[128], g_fftBuffer[512], g_fftBuffer[900]);
         }
         g_fftReady.store(true, std::memory_order_release);
         g_iqFill = 0;

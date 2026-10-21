@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import org.sdrpp.nativeapp.core.FreqFormat
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
+import org.sdrpp.nativeapp.core.SPECTRUM_CEIL_DB
+import org.sdrpp.nativeapp.core.SPECTRUM_FLOOR_DB
 import org.sdrpp.nativeapp.core.WaterfallBuffer
 import org.sdrpp.nativeapp.ui.theme.ChartColors
 import org.sdrpp.nativeapp.ui.theme.ColormapStyle
@@ -300,7 +302,9 @@ fun SpectrumWaterfall(
 // ---------------------------------------------------------------- 绘制辅助
 
 private fun dbToY(db: Float, top: Float, height: Float): Float {
-    val v = ((db + 120f) / 110f).coerceIn(0f, 1f)
+    // 与瀑布共用同一动态范围，否则曲线和瀑布对"强/弱"的判断不一致
+    val span = SPECTRUM_CEIL_DB - SPECTRUM_FLOOR_DB
+    val v = ((db - SPECTRUM_FLOOR_DB) / span).coerceIn(0f, 1f)
     return top + height * (1f - v)
 }
 

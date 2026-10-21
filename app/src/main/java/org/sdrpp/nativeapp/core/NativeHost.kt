@@ -106,9 +106,9 @@ class NativeSpectrumProducer(
     private val out = FloatArray(bins) { -120f }
     private var lastNonZero = 0
 
-    /** core 的 FFT 输出已经是 dB，范围随前端增益浮动，这里给一个够用的标度。 */
-    override val floorDb: Float = -120f
-    override val ceilingDb: Float = 0f
+    /** 与 [SPECTRUM_FLOOR_DB] 保持一致：动态范围决定瀑布纹理是否可辨。 */
+    override val floorDb: Float = SPECTRUM_FLOOR_DB
+    override val ceilingDb: Float = SPECTRUM_CEIL_DB
 
     override fun next(): FloatArray {
         val n = SdrNative.readFft(out)
