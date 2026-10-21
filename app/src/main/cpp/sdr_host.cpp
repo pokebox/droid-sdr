@@ -263,7 +263,10 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz)
     }
     int r = hackrf_set_sample_rate(g_dev, (double)hz);
     if (r != HACKRF_SUCCESS) {
-        LOGE("set_sample_rate(%d) failed: %d", hz, r);
+        LOGE("set_sample_rate(%d) failed: %d (%s)", hz, r, hackrf_error_name((hackrf_error)r));
+    } else {
+        // 打日志是为了能在真机上确认采样率真的生效，而不是只改了 UI
+        LOGI("sample_rate=%d Hz ok", hz);
     }
     if (wasRunning) {
         g_running.store(true);

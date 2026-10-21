@@ -73,6 +73,7 @@
     <string name="settings_theme_dark">深色</string>
     <string name="settings_theme_light">浅色</string>
     <string name="settings_colormap">瀑布配色</string>
+    <string name="settings_fft_rate">FFT 刷新率</string>
     <string name="settings_performance">性能</string>
     <string name="settings_fft_size">FFT 点数</string>
     <string name="settings_frame_rate">刷新率</string>

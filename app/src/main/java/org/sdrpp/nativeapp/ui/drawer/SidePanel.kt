@@ -175,6 +175,19 @@ fun ControlSidePanel(
             // ---------------- 显示
             SectionHeader(stringResource(R.string.drawer_settings))
 
+            // 对应原版 Display→FFT rate。它不只影响性能，更决定瀑布的时间跨度：
+            // 20 fps × 512 行 ≈ 25 秒历史，60 fps 只有 8.5 秒，快得像闪屏。
+            LabeledCombo(
+                label = stringResource(R.string.settings_fft_rate),
+                items = listOf("10 fps", "20 fps", "30 fps", "60 fps"),
+                selectedIndex = when (state.fftRateHz) {
+                    10 -> 0
+                    20 -> 1
+                    30 -> 2
+                    else -> 3
+                },
+                onSelect = { controller.setFftRate(listOf(10, 20, 30, 60)[it]) }
+            )
             ColormapPicker(prefs, onPrefsChange)
             ThemePicker(prefs, onPrefsChange)
             ToggleRow(

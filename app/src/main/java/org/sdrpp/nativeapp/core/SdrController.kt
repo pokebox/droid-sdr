@@ -41,6 +41,11 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      */
     private var usbHandle: UsbAccess.Handle? = null
 
+    /** 调谐目标值，跨线程读写；-1 表示没有待发目标。 */
+    @Volatile
+    private var pendingFreq: Long = -1L
+    private var tuneJob: Job? = null
+
     private val _uiState = MutableStateFlow(SdrUiState())
     val uiState: StateFlow<SdrUiState> = _uiState.asStateFlow()
 
@@ -88,7 +93,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         renderJob = viewModelScope.launch {
             var lastPeakDecay = 0L
             while (isActive) {
-                val frameHz = if (lowPowerMode) 30 else 60
+                // 帧率取用户设置：这不只是性能选项，它决定瀑布的时间跨度
+                val frameHz = _uiState.value.fftRateHz.coerceIn(5, 60)
                 val period = 1000L / frameHz
                 val t0 = System.currentTimeMillis()
 
@@ -148,6 +154,17 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     fun setVfoFrequency(hz: Long) {
         val cur = _uiState.value
         val st = cur.tuning
+
+        // 直连模式没有解调链，硬件只接受一个中心频率。
+        // 所以"调谐"必须直接改中心频率——否则 VFO 只是在 span 内部偏移，
+        // 硬件完全不知道，用户看到的就是"调频率没反应"。
+        // 浏览周围频谱用双指平移（只改 center，不动 VFO）。
+        if (SdrNative.available) {
+            _uiState.value = cur.copy(tuning = st.copy(centerHz = hz, vfoOffsetHz = 0L))
+            pushFrequency(hz)
+            return
+        }
+
         var offset = hz - st.centerHz
         var center = st.centerHz
 
@@ -163,9 +180,27 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         _uiState.value = cur.copy(
             tuning = st.copy(centerHz = center, vfoOffsetHz = offset)
         )
-        if (SdrNative.available) {
-            SdrNative.setCenterFrequency(center)
-            SdrNative.setVfoOffset(offset)
+    }
+
+    /**
+     * 调谐下发（节流 + 后台线程）。
+     *
+     * hackrf_set_freq 是同步 USB 控制传输，实测单次 10–20 ms。拖动时如果每帧调一次，
+     * UI 线程会被这个调用反复堵住——用户看到的就是"拖指针非常卡"。
+     * 这里只保留最新目标值，由 IO 线程按 80 ms 间隔下发；
+     * 松手时最后那个目标值一定会被发出去，不会停在中间频率。
+     */
+    private fun pushFrequency(hz: Long) {
+        if (!SdrNative.available) return
+        pendingFreq = hz
+        if (tuneJob?.isActive == true) return
+        tuneJob = viewModelScope.launch(Dispatchers.IO) {
+            while (pendingFreq > 0L) {
+                val target = pendingFreq
+                pendingFreq = -1L
+                runCatching { SdrNative.setCenterFrequency(target) }
+                delay(80)
+            }
         }
     }
 
@@ -268,15 +303,31 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      * 改变会重建数据流的参数（采样率）时，模拟 1.2s 的重配置中断：
      * 与真实硬件行为一致，也用来验证 UI 在无数据时的表现。
      */
+    /**
+     * 采样率变更。
+     *
+     * 除了下发硬件，还必须同步界面 span —— 否则用户改完采样率画面毫无变化，
+     * 因为「看的频率范围」还是旧值。原版 SDR++ 改采样率时 waterfall 带宽会跟着变。
+     */
     fun setSampleRate(hz: Int) {
         val cur = _uiState.value
-        _uiState.value = cur.copy(source = cur.source.copy(sampleRateHz = hz))
+        _uiState.value = cur.copy(
+            source = cur.source.copy(sampleRateHz = hz),
+            tuning = cur.tuning.copy(spanHz = hz.toLong())
+        )
         if (SdrNative.available) {
-            // 真实设备会真的重启数据流，这里不模拟延迟，由 native 状态回报
-            SdrNative.setSampleRate(hz)
+            viewModelScope.launch(Dispatchers.IO) { SdrNative.setSampleRate(hz) }
         } else {
             reconfigureUntilMs = System.currentTimeMillis() + 1_200
         }
+    }
+
+    /** FFT / 瀑布刷新率。改这个会重启渲染循环。 */
+    fun setFftRate(hz: Int) {
+        val v = hz.coerceIn(5, 60)
+        if (v == _uiState.value.fftRateHz) return
+        _uiState.value = _uiState.value.copy(fftRateHz = v)
+        startStreaming()
     }
 
     /**
@@ -378,15 +429,22 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             usbHandle = handle
 
             val started = withContext(Dispatchers.IO) {
-                // 先下发源参数再开流，顺序反了会有一段用默认参数采的数据
                 val s = _uiState.value.source
+
+                // 必须**先打开设备**再下发参数。
+                // native 侧每个 set_* 都有 `if (!g_dev) return`，
+                // 顺序反了不会报错，只是所有参数被静默丢弃、硬件用上电默认值——
+                // 表现就是"改采样率/增益没反应"。
+                if (!SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)) {
+                    return@withContext false
+                }
+
                 SdrNative.setSampleRate(s.sampleRateHz)
                 SdrNative.setLnaGain(s.lnaGainDb)
                 SdrNative.setVgaGain(s.vgaGainDb)
                 SdrNative.setAmpEnable(s.ampEnabled)
                 SdrNative.setBiasTee(s.biasTee)
                 SdrNative.setCenterFrequency(_uiState.value.tuning.vfoHz)
-                SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)
                 SdrNative.start()
             }
 
@@ -473,7 +531,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- 帧率
 
-    /** 覆盖层（侧边面板/弹层）打开时降低渲染帧率，把资源让给滚动手势。 */
+    /** 覆盖层打开时的降帧已由用户的 FFT rate 设置统一控制，这里保留接口但不再单独降帧。 */
     fun setLowPowerMode(on: Boolean) {
         lowPowerMode = on
     }

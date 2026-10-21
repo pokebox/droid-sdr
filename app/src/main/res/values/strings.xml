@@ -73,6 +73,7 @@
     <string name="settings_theme_dark">Dark</string>
     <string name="settings_theme_light">Light</string>
     <string name="settings_colormap">Waterfall colormap</string>
+    <string name="settings_fft_rate">FFT rate</string>
     <string name="settings_performance">Performance</string>
     <string name="settings_fft_size">FFT size</string>
     <string name="settings_frame_rate">Refresh rate</string>

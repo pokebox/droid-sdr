@@ -53,7 +53,7 @@ enum class ConnectionError { UsbPermissionDenied, NoDevice, DeviceBusy, AudioFai
 data class SourceConfig(
     val kind: SourceKind = SourceKind.HACKRF,
     val deviceName: String = "",
-    val sampleRateHz: Int = 2_400_000,
+    val sampleRateHz: Int = 2_000_000,
     /** LNA：0–40 dB，步进 8 dB（HackRF 硬件只支持这个粒度）。 */
     val lnaGainDb: Int = 24,
     /** VGA：0–62 dB，步进 2 dB。 */
@@ -127,5 +127,14 @@ data class SdrUiState(
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
     val signalStrengthDb: Float = -90f,
-    val sampleRates: List<Int> = listOf(2_000_000, 2_400_000, 4_000_000, 8_000_000, 10_000_000, 20_000_000)
+    /**
+     * FFT / 瀑布刷新率（fps）。对应 SDR++ 的 Display→FFT rate。
+     *
+     * 这个值直接决定瀑布的"时间感"：60 fps 时 512 行只覆盖 8.5 秒，
+     * 每行 16ms 一闪而过，看起来像闪屏而不是历史累积；
+     * 20 fps 时覆盖 25 秒，纹理才连得起来。
+     */
+    val fftRateHz: Int = 20,
+    /** HackRF 的常用采样率档位（硬件支持 2–20 MHz 连续可调，这些是常用值）。 */
+    val sampleRates: List<Int> = listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
 )
