@@ -1,0 +1,118 @@
+package org.sdrpp.nativeapp.core
+
+/**
+ * 解调模式。与 SDR++ 的 DemodID 一一对应，字符串即后端使用的标识，
+ * 不要改用枚举 ordinal 传参，后端按字符串匹配。
+ */
+enum class DemodMode(val id: String, val shortLabel: String) {
+    AM("AM", "AM"),
+    NFM("NFM", "NFM"),
+    WFM("WFM", "WFM"),
+    USB("USB", "USB"),
+    LSB("LSB", "LSB"),
+    CW("CW", "CW"),
+    RAW("RAW", "RAW");
+
+    companion object {
+        fun fromId(id: String): DemodMode = entries.firstOrNull { it.id == id } ?: RAW
+    }
+}
+
+/** 信号源种类。P2 阶段由 native 侧返回实际可用列表，这里只作为 UI 展示与 mock 用。 */
+enum class SourceKind(val id: String, val displayName: String) {
+    HACKRF("hackrf_source", "HackRF"),
+    RTL_SDR("rtl_sdr_source", "RTL-SDR"),
+    AIRSPY("airspy_source", "Airspy"),
+    PLUTOSDR("plutosdr_source", "PlutoSDR"),
+    FILE("file_source", "File"),
+    RTL_TCP("rtl_tcp_source", "RTL-TCP"),
+    SPYSERVER("spyserver_source", "SpyServer");
+
+    companion object {
+        fun fromId(id: String): SourceKind? = entries.firstOrNull { it.id == id }
+    }
+}
+
+enum class ConnectionState { Disconnected, Scanning, Connecting, Connected, Error }
+
+/** 连接层错误，UI 据此显示可恢复的操作路径。 */
+enum class ConnectionError { UsbPermissionDenied, NoDevice, DeviceBusy, AudioFailure, Unknown }
+
+data class SourceConfig(
+    val kind: SourceKind = SourceKind.HACKRF,
+    val deviceName: String = "",
+    val sampleRateHz: Int = 2_400_000,
+    val gainDb: Int = 24,
+    val autoGain: Boolean = false,
+    val antenna: String = "RX",
+    val biasTee: Boolean = false
+)
+
+data class DemodConfig(
+    val mode: DemodMode = DemodMode.NFM,
+    val bandwidthHz: Int = 12_500,
+    val squelchDb: Float = -60f,
+    val volume: Float = 0.7f,
+    val agc: Boolean = true,
+    val snapToGrid: Boolean = false
+)
+
+/**
+ * 调谐状态。centerHz 是硬件中心频率，vfoOffsetHz 是 VFO 相对中心的偏移，
+ * 实际收听频率 = centerHz + vfoOffsetHz。分开存是为了支持"中心不动只动 VFO"的操作，
+ * 这决定了瀑布是否重绘——中心不变时可以只移动标记，省一次 FFT 重置。
+ */
+data class TuningState(
+    val centerHz: Long = 433_920_000L,
+    val spanHz: Long = 2_400_000L,
+    val vfoOffsetHz: Long = 0L
+) {
+    val vfoHz: Long get() = centerHz + vfoOffsetHz
+    val minVfoHz: Long get() = centerHz - spanHz / 2
+    val maxVfoHz: Long get() = centerHz + spanHz / 2
+}
+
+/**
+ * 一帧频谱。bins 已换算为 dBFS（0 为满量程，负值越小信号越弱）。
+ * 用 FloatArray 是因为长度通常 ≤ 4096，拷贝成本可接受；瀑布行才必须走 direct buffer。
+ */
+class SpectrumFrame(
+    val bins: FloatArray,
+    val floorDb: Float,
+    val peakDb: Float
+)
+
+data class RuntimeStats(
+    val droppedSamples: Long = 0,
+    val cpuPercent: Float = 0f,
+    val audioActive: Boolean = false
+)
+
+data class RecordingState(
+    val active: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val fileName: String = ""
+)
+
+data class Bookmark(
+    val id: Long,
+    val frequencyHz: Long,
+    val name: String,
+    val mode: DemodMode
+)
+
+/** 顶层 UI 状态。所有可变字段都通过 copy 更新，保证 Compose 能正确触发重组。 */
+data class SdrUiState(
+    val connection: ConnectionState = ConnectionState.Disconnected,
+    val connectionError: ConnectionError? = null,
+    val source: SourceConfig = SourceConfig(),
+    val demod: DemodConfig = DemodConfig(),
+    val tuning: TuningState = TuningState(),
+    val stats: RuntimeStats = RuntimeStats(),
+    val recording: RecordingState = RecordingState(),
+    val bookmarks: List<Bookmark> = emptyList(),
+    val signalStrengthDb: Float = -90f,
+    val availableAntennas: List<String> = listOf("RX"),
+    val sampleRates: List<Int> = listOf(2_000_000, 2_400_000, 4_000_000, 8_000_000, 10_000_000, 20_000_000),
+    val gainRange: IntRange = 0..62
+)

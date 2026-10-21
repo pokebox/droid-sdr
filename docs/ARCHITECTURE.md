@@ -1,0 +1,218 @@
+# SDR++ Android 原生客户端 · 架构设计
+
+> 目标：用 Android 原生控件完全重写前端，保留 SDR++ 的 C++ 信号处理内核与 `.so` 插件生态。
+> 本文只回答"能不能做、怎么做、代价在哪"，不含具体界面规范（见 `DESIGN_SPEC.md`）。
+
+---
+
+## 1. 可行性结论
+
+**可行，但必须在 SDR++ 侧做一处关键改造。** 三个已经验证的事实决定了整个架构：
+
+| 事实 | 源码证据 | 对架构的影响 |
+|------|----------|--------------|
+| 模块是纯 C 符号导出，运行期 `dlopen` 加载 | `core/src/module.cpp:34-45`，导出 `_INFO_` / `_INIT_` / `_CREATE_INSTANCE_` / `_DELETE_INSTANCE_` / `_END_` | 模块加载机制可原样保留，不必重写插件系统 |
+| 模块实例是 C++ 虚类 `ModuleManager::Instance`，且模块**反向链接** `sdrpp_core` 的符号 | `module.h:43-50`；`sdrpp_module.cmake` 中 `target_link_libraries(... sdrpp_core)` | 内核与模块必须在同一个 native 进程、同一份 ABI 下，不能拆成独立服务 |
+| 模块把 UI **硬编码在自身内部**，直接调 `ImGui::` | 54 个模块中 **61 个文件** `#include <gui/...>`，**29 个 .cpp** 直接出现 `ImGui::`，而 `smgui::` 使用数为 **0** | 这是唯一真正的障碍：不改造模块，原生 UI 无法显示插件参数 |
+
+第三点是全部工作量的来源。好消息是 SDR++ 自己已经预留了出口。
+
+### 1.1 已有的出口：SmGui
+
+`core/src/gui/smgui.h` 定义了一层**控件原语单一出口**，共 25 个原语：
+
+```
+格式类：FillWidth / SameLine / BeginDisabled / EndDisabled / SetNextItemWidth
+控件类：Combo / Button / RadioButton / Checkbox / SliderInt / SliderFloat /
+        SliderFloatWithSteps / InputInt / InputText / Text / TextColored /
+        BeginTable / EndTable / TableNextRow / TableSetColumnIndex /
+        OpenPopup / BeginPopup / EndPopup / Columns / NextColumn /
+        BeginGroup / EndGroup / LeftLabel
+```
+
+配套的 `SmGui::DrawList` 具备完整的能力：
+
+- `pushStep/pushBool/pushInt/pushFloat/pushString` —— 把控件调用记录成线性元素表
+- `store(void*, int)` / `load(void*, int)` —— **二进制序列化，已实现**
+- `draw(diffId, diffValue, syncRequired)` —— 重放并把用户改动回传为 diff
+
+这套机制原本是给 `sdrpp_server` 的远程 UI 用的（服务端记录 DrawList，客户端渲染并回传 diff）。**它正是"原生 UI 驱动 C++ 模块"所需要的东西，只是客户端渲染器一直没写，模块也一个都没迁过来。**
+
+### 1.2 因此架构定为：SmGui 收敛 + 双后端
+
+```
+                    改造后的模块 .so
+                 （UI 代码调 SmGui::xxx）
+                            │
+                    ┌───────┴────────┐
+                    │  SmGui 门面层   │  ← 唯一出口，语法不变
+                    └───────┬────────┘
+              ┌─────────────┴─────────────┐
+              ▼                           ▼
+   SmGuiBackendImGui              SmGuiBackendRemote
+   （桌面 SDR++，原样渲染）      （Android，记录 DrawList）
+                                          │ store() → byte[]
+                                          ▼
+                                   JNI → Kotlin
+                                          │
+                                          ▼
+                              Compose 原生控件树（动态表单）
+```
+
+这条路径的好处：**桌面版与 Android 版共用同一份模块源码**，不需要维护两套 UI 代码；模块作者写一次，两端都能显示。
+
+---
+
+## 2. 分层结构
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  Kotlin / Jetpack Compose（UI 主线程）                     │
+│  ├─ AdaptiveLayout      竖屏上下分屏 / 平板左右侧栏        │
+│  ├─ SpectrumWaterfall   频谱曲线 + 瀑布（Canvas/Surface）  │
+│  ├─ ControlPanel        增益/采样率/模式/带宽/音量          │
+│  ├─ SideDrawer          连接参数 + 程序设置（可收起）       │
+│  └─ DynamicForm         插件 UI 描述树 → 原生控件           │
+└───────────────────────────┬──────────────────────────────┘
+                            │ JNI（三条通道，见 §3）
+┌───────────────────────────┴──────────────────────────────┐
+│  SdrNativeHost（C++，独立 native 线程）                    │
+│  ├─ CoreRuntime   DSP / signal_path / FFT（复用 core）     │
+│  ├─ ModuleHost    dlopen / 生命周期 / 实例管理（复用）      │
+│  └─ UiBridge      SmGui DrawList ↔ JNI 序列化              │
+└───────────────────────────┬──────────────────────────────┘
+                            │ dlsym
+┌───────────────────────────┴──────────────────────────────┐
+│  插件 .so：28 个信号源 + 14 个功能/解码模块                │
+└──────────────────────────────────────────────────────────┘
+```
+
+**为什么不做成独立进程（service）**：模块是 C++ 虚类跨 .so 传递函数指针，跨进程需要完整 RPC 化所有 vtable 调用，成本远高于收益，且 USB fd 传递、DSP 实时性都会劣化。
+
+---
+
+## 3. 三条 JNI 通道（性能的关键设计）
+
+把"每帧都要传"和"偶尔才传"分开，是保证 60fps 的前提。
+
+| 通道 | 方向 | 内容 | 传输方式 | 频率 |
+|------|------|------|----------|------|
+| **A. 频谱流** | native → UI | FFT 幅度（`float[]`）、瀑布行（`uint8[]`） | `ByteBuffer.allocateDirect` 双缓冲，无拷贝 | 30–60 Hz |
+| **B. 控制命令** | UI → native | 调谐、增益、采样率、模式、启停 | 同步 JNI 调用（< 1ms） | 用户操作时 |
+| **C. UI 描述树** | native → UI | 插件参数控件树（DrawList 字节流） | `byte[]`，仅在变化时推送 | 事件驱动 |
+| **C'. UI diff** | UI → native | 用户改动的控件 id + 新值 | 同步 JNI 调用 | 用户操作时 |
+
+### 3.1 调谐走原子变量，不走 JNI 往返
+
+拖动瀑布时手指可能产生 120 Hz 的输入事件。如果每次都 `JNI CallVoidMethod` 让 native 改频率，会累积延迟并抖动。做法：
+
+```cpp
+// native 侧持有一个原子目标频率，DSP 线程每帧读取
+static std::atomic<int64_t> g_targetFreqHz{0};
+static std::atomic<int32_t> g_targetSpanHz{0};
+```
+
+Kotlin 侧仅写入一个 `@Volatile` 映射的 direct buffer 或调用一个**无锁**的 setter（写原子变量后立即返回）。真正的生效由 DSP 线程在下一个 block 边界完成。
+
+### 3.2 瀑布数据用 direct ByteBuffer 双缓冲
+
+```
+native:  [ bufA ][ bufB ]   ← 交替写入，写满一行后置 ready 标志
+Kotlin:  读取 ready 的那块，Bitmap.setPixels / Canvas.drawBitmap
+```
+
+- 瀑布列格式：`uint8` 强度，宽度 = FFT bins（通常 1024–4096），每次滚动一行
+- 绝不用 `FloatArray` 传瀑布：1080p 宽度 × 60fps 的 float 拷贝会成为瓶颈
+- 频谱曲线用 `FloatArray`（长度小，可接受），或同样走 direct buffer
+
+### 3.3 UI 描述树用稳定 id
+
+`DrawList` 原本的 diff 依赖"元素在数组里的位置"，布局一变 id 就错位，导致滑杆值串台。改造时**给每个控件生成稳定 id**：
+
+```
+id = FNV-1a(moduleName + "/" + 控件路径标签 + "/" + 序号内计数)
+```
+
+Kotlin 侧用这个 id 作为 `key`，保证重组时状态不丢、diff 不错位。
+
+---
+
+## 4. 窗口与布局的分层
+
+UI 层不感知屏幕尺寸，只消费一个布局决策：
+
+```kotlin
+data class LayoutMode(
+    val split: Split,        // Vertical 上下 / Horizontal 左右
+    val showSideRails: Boolean,
+    val spectrumWeight: Float // 竖屏 0.45，平板 1.0
+)
+```
+
+判定依据 Android 官方 `WindowSizeClass`（宽度 ≥ 840dp 视为 expanded）。三个断点：
+
+| 断点 | 宽度 | 布局 |
+|------|------|------|
+| Compact | < 600dp | 竖屏上下分屏；抽屉为覆盖式 + 边缘滑动 |
+| Medium | 600–840dp | 上下分屏但控制区改为双列；抽屉仍覆盖 |
+| Expanded | ≥ 840dp | 左右侧栏固定 + 中央频谱；抽屉退化为左侧栏内的可折叠分区 |
+
+详见 `DESIGN_SPEC.md` 的布局与手势章节。
+
+---
+
+## 5. 模块加载的 Android 特殊约束
+
+这部分是踩过坑的地方，直接写结论：
+
+1. **Android 不能 dlopen APK 内的 .so**。必须把模块打进 `assets/`，首次启动解压到 `filesDir/modules/`，再用**绝对路径** dlopen。
+2. **模块清单是硬编码的**。`core.cpp` 的 `#ifdef __ANDROID__` 分支逐个 `conf["modules"][modCount++] = "xxx.so"`，新增模块必须同步加进去（桌面版靠扫描目录，Android 没有这个能力）。
+3. **`DISABLE_USB_DEVICE_DISCOVERY` 宏名必须写对**。`libhackrf` 的条件编译宏和 CMake 选项都叫这个名字；写成 `DISABLE_USB_ENUMERATION` 不会报错，但 `libusb_init()` 在非 root Android 上枚举 `/dev/bus/usb` 失败 → `g_libusb_context` 为 NULL → `hackrf_open_by_fd` 把它交给 `libusb_wrap_sys_device` → 空指针解引用崩溃（fault addr `0x1a8`）。
+4. **USB 权限流程在 Kotlin 侧**：`UsbManager.requestPermission` → `openDevice` → `getFileDescriptor`，把 fd 通过 JNI 传给 native，由 `hackrf_open_by_fd` 之类的入口接管。
+5. **新 UI 不再用 NativeActivity**。原来的 `MainActivity : NativeActivity` 必须改为 `ComponentActivity`，C++ 侧不能再依赖 `ANativeActivity` 的 GL 渲染循环。
+
+---
+
+## 6. 分阶段落地路径
+
+| 阶段 | 内容 | 可验证的产出 | 状态 |
+|------|------|--------------|------|
+| **P0** | 工具链升级：AGP 4.1 → 8.x，Kotlin 1.4.31 → 2.x，compileSdk 28 → 35 | 空壳 App 能装机能启动 | 本轮完成 |
+| **P1** | App 壳 + 自适应布局 + 频谱/瀑布 + 抽屉 + 双语（mock 数据） | 纯 Kotlin 可跑，手感与布局定型 | 本轮完成 |
+| **P2** | 接 native core，单信号源（HackRF）出真图 | USB → fd → 真实 FFT | 下一轮 |
+| **P3** | SmGui 收敛：模块 UI 从 `ImGui::` 迁到 `SmGui::`，双后端 | 插件参数在原生控件里可调 | 工作量最大 |
+| **P4** | 功能模块接入（录音 / 频点管理 / 扫描） | 完整可用 | — |
+| **P5** | 平板打磨、无障碍、i18n 补全 | 发布质量 | — |
+
+**P3 是唯一的高风险项**，61 个文件需要机械改造。缓解办法：先只迁 3 个模块（hackrf_source、file_source、recorder）验证协议闭环，再批量推进。
+
+---
+
+## 7. 与现有工程的关系
+
+| 目录 | 作用 | 是否改动 |
+|------|------|----------|
+| `src/` | SDR++ 上游源码 + 本项目 `hackrf-tx` 改动 | P2 起需要加 JNI 导出与 SmGui 后端 |
+| `src/android/` | 现有 ImGui 版构建（AGP 4.1） | **保持不动**，作为回退与对照 |
+| `android-native/` | 本次新建的原生 UI 工程 | 全新 |
+
+新工程完全独立，不引入对旧构建链的依赖，旧 APK 随时可以继续构建。
+
+---
+
+## 8. 风险清单
+
+| 风险 | 影响 | 对策 |
+|------|------|------|
+| targetSdk 28 → 35 | `WRITE_EXTERNAL_STORAGE` 失效、需改用 MediaStore / SAF；后台音频需前台服务 | 录音改用 app 私有目录 + `FileProvider` 分享（旧版已验证可行） |
+| NDK 25 → r28c | 现有依赖 kit（volk/libusb/hackrf/zstd/fftw3f）需重新交叉编译 | 复用 `android-sdr-kit` 脚本，改 NDK 路径 |
+| SmGui 改造波及 61 个文件 | 回归风险 | 双后端共存，桌面版随时可对照 |
+| 瀑布绘制性能 | 掉帧 | direct buffer + 单次 `drawBitmap`，禁用每帧 `setPixels` |
+| Compose 在低端机上的重组开销 | 卡顿 | 频谱区用 `Canvas` 而非大量 composable；控制面板状态下沉到 `StateFlow` |
+
+---
+
+## 9. 本轮交付边界
+
+- 完成 P0 + P1：可运行的原生 UI 骨架（不自绘、全 Material 3 控件），含竖屏/平板双布局、可收起抽屉、中英双语、瀑布与频谱视图、插件动态表单渲染器（接 mock 控件树）。
+- 不包含：真实 SDR 硬件接入、SmGui 改造、模块编译。这些属于 P2/P3。

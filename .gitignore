@@ -1,0 +1,14 @@
+# 构建产物
+build/
+.gradle/
+*.apk
+*.aab
+*.iml
+
+# 本机环境，不入库
+local.properties
+.cxx/
+
+# IDE
+.idea/
+.DS_Store

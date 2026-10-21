@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SDR++</string>
+
+    <!-- Spectrum -->
+    <string name="spectrum_title">Spectrum</string>
+    <string name="spectrum_idle_hint">Select a source to start</string>
+    <string name="spectrum_no_source">No source connected</string>
+    <string name="spectrum_connect">Connect</string>
+    <string name="spectrum_tune_hint">Drag to tune · Pinch to zoom</string>
+    <string name="spectrum_span">Span</string>
+    <string name="spectrum_center">Center</string>
+
+    <!-- Source / connection -->
+    <string name="source_title">Source</string>
+    <string name="source_select">Source type</string>
+    <string name="source_device">Device</string>
+    <string name="source_gain">Gain</string>
+    <string name="source_gain_auto">Automatic gain</string>
+    <string name="source_sample_rate">Sample rate</string>
+    <string name="source_antenna">Antenna</string>
+    <string name="source_bias_tee">Bias tee</string>
+    <string name="source_connect">Connect</string>
+    <string name="source_disconnect">Disconnect</string>
+    <string name="source_connecting">Connecting…</string>
+    <string name="source_connected">Connected</string>
+    <string name="source_disconnected">Disconnected</string>
+    <string name="source_scanning">Scanning for devices…</string>
+    <string name="source_open_folder">Open recordings folder</string>
+    <string name="source_share">Share recording</string>
+
+    <!-- Demodulation -->
+    <string name="demod_title">Demodulation</string>
+    <string name="demod_mode">Mode</string>
+    <string name="demod_bandwidth">Bandwidth</string>
+    <string name="demod_squelch">Squelch</string>
+    <string name="demod_volume">Volume</string>
+    <string name="demod_deemphasis">De-emphasis</string>
+    <string name="demod_agc">AGC</string>
+    <string name="demod_snap">Snap to grid</string>
+
+    <!-- Actions -->
+    <string name="action_record">Record</string>
+    <string name="action_recording">Recording</string>
+    <string name="action_stop">Stop</string>
+    <string name="action_bookmark_add">Save frequency</string>
+    <string name="action_bookmarks">Bookmarks</string>
+    <string name="action_scan">Scan</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_apply">Apply</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_close">Close</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_details">Details</string>
+
+    <!-- Drawer -->
+    <string name="drawer_connection">Connection</string>
+    <string name="drawer_settings">Settings</string>
+    <string name="drawer_plugins">Plugins</string>
+    <string name="drawer_about">About</string>
+    <string name="drawer_open">Open menu</string>
+    <string name="drawer_close">Close menu</string>
+
+    <!-- Settings -->
+    <string name="settings_language">Language</string>
+    <string name="settings_language_system">System default</string>
+    <string name="settings_theme">Theme</string>
+    <string name="settings_theme_dark">Dark</string>
+    <string name="settings_theme_light">Light</string>
+    <string name="settings_colormap">Waterfall colormap</string>
+    <string name="settings_performance">Performance</string>
+    <string name="settings_fft_size">FFT size</string>
+    <string name="settings_frame_rate">Refresh rate</string>
+    <string name="settings_keep_screen_on">Keep screen on</string>
+    <string name="settings_audio_output">Audio output</string>
+
+    <!-- Plugin parameters -->
+    <string name="plugin_params">Parameters</string>
+    <string name="plugin_more">More parameters</string>
+    <string name="plugin_no_params">This plugin has no adjustable parameters</string>
+    <string name="plugin_applied">Applied</string>
+    <string name="plugin_unsupported">Not supported by this device</string>
+    <string name="plugin_restart_required">Takes effect after reconnect</string>
+
+    <!-- Errors -->
+    <string name="error_usb_permission">USB permission denied</string>
+    <string name="error_usb_permission_body">Android requires explicit permission for each USB device. Grant it to let SDR++ talk to the radio.</string>
+    <string name="error_no_device">No SDR device found</string>
+    <string name="error_no_device_body">Check that the device is connected with an OTG adapter and powered. Some radios need external power.</string>
+    <string name="error_device_busy">Device is in use</string>
+    <string name="error_device_busy_body">Another app holds this USB device. Close it and try again.</string>
+    <string name="error_audio">Audio output failed</string>
+    <string name="error_audio_body">Check that no other app is using the audio output.</string>
+
+    <!-- Status -->
+    <string name="status_dropped">Dropped</string>
+    <string name="status_cpu">CPU</string>
+    <string name="status_battery_saver">Battery saver limits sample rate</string>
+</resources>

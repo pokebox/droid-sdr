@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 中央调谐标记 -->
+    <path
+        android:fillColor="#38E1C4"
+        android:pathData="M54,34 L60,54 L54,74 L48,54 Z" />
+    <!-- 左侧弱信号 -->
+    <path
+        android:strokeColor="#7EE7D2"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M36,46 L36,62" />
+    <path
+        android:strokeColor="#4E8F87"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M31,50 L31,58" />
+    <!-- 右侧强信号 -->
+    <path
+        android:strokeColor="#7EE7D2"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M72,40 L72,68" />
+    <path
+        android:strokeColor="#4E8F87"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M77,47 L77,61" />
+</vector>

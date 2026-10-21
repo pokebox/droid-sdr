@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 已支持设备的最小集合，用于系统在插拔时唤起本应用。
+     完整 VID/PID 表在 native 侧（android_backend.h 的 *_VIDPIDS），此处只列常用设备。 -->
+<resources>
+    <!-- HackRF One -->
+    <usb-device vendor-id="7504" product-id="24713" />
+    <!-- RTL-SDR (Realtek RTL2838) -->
+    <usb-device vendor-id="3034" product-id="10296" />
+    <!-- Airspy R2 / Mini -->
+    <usb-device vendor-id="7973" product-id="20481" />
+    <!-- Airspy HF+ -->
+    <usb-device vendor-id="7973" product-id="20483" />
+</resources>

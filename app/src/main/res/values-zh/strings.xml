@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SDR++</string>
+
+    <!-- 频谱 -->
+    <string name="spectrum_title">频谱</string>
+    <string name="spectrum_idle_hint">选择信号源后开始</string>
+    <string name="spectrum_no_source">未连接信号源</string>
+    <string name="spectrum_connect">连接</string>
+    <string name="spectrum_tune_hint">拖动调谐 · 双指缩放</string>
+    <string name="spectrum_span">跨度</string>
+    <string name="spectrum_center">中心频率</string>
+
+    <!-- 信号源 / 连接 -->
+    <string name="source_title">信号源</string>
+    <string name="source_select">信号源类型</string>
+    <string name="source_device">设备</string>
+    <string name="source_gain">增益</string>
+    <string name="source_gain_auto">自动增益</string>
+    <string name="source_sample_rate">采样率</string>
+    <string name="source_antenna">天线</string>
+    <string name="source_bias_tee">偏置供电</string>
+    <string name="source_connect">连接</string>
+    <string name="source_disconnect">断开</string>
+    <string name="source_connecting">正在连接…</string>
+    <string name="source_connected">已连接</string>
+    <string name="source_disconnected">已断开</string>
+    <string name="source_scanning">正在扫描设备…</string>
+    <string name="source_open_folder">打开录音文件夹</string>
+    <string name="source_share">分享录音</string>
+
+    <!-- 解调 -->
+    <string name="demod_title">解调</string>
+    <string name="demod_mode">模式</string>
+    <string name="demod_bandwidth">带宽</string>
+    <string name="demod_squelch">静噪</string>
+    <string name="demod_volume">音量</string>
+    <string name="demod_deemphasis">去加重</string>
+    <string name="demod_agc">自动增益控制</string>
+    <string name="demod_snap">吸附到网格</string>
+
+    <!-- 操作 -->
+    <string name="action_record">录音</string>
+    <string name="action_recording">正在录音</string>
+    <string name="action_stop">停止</string>
+    <string name="action_bookmark_add">保存频点</string>
+    <string name="action_bookmarks">频点</string>
+    <string name="action_scan">扫描</string>
+    <string name="action_settings">设置</string>
+    <string name="action_apply">应用</string>
+    <string name="action_reset">重置</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_close">关闭</string>
+    <string name="action_retry">重试</string>
+    <string name="action_details">详情</string>
+
+    <!-- 侧边抽屉 -->
+    <string name="drawer_connection">连接</string>
+    <string name="drawer_settings">设置</string>
+    <string name="drawer_plugins">插件</string>
+    <string name="drawer_about">关于</string>
+    <string name="drawer_open">打开菜单</string>
+    <string name="drawer_close">关闭菜单</string>
+
+    <!-- 设置 -->
+    <string name="settings_language">语言</string>
+    <string name="settings_language_system">跟随系统</string>
+    <string name="settings_theme">主题</string>
+    <string name="settings_theme_dark">深色</string>
+    <string name="settings_theme_light">浅色</string>
+    <string name="settings_colormap">瀑布配色</string>
+    <string name="settings_performance">性能</string>
+    <string name="settings_fft_size">FFT 点数</string>
+    <string name="settings_frame_rate">刷新率</string>
+    <string name="settings_keep_screen_on">保持屏幕常亮</string>
+    <string name="settings_audio_output">音频输出</string>
+
+    <!-- 插件参数 -->
+    <string name="plugin_params">参数</string>
+    <string name="plugin_more">更多参数</string>
+    <string name="plugin_no_params">该插件没有可调参数</string>
+    <string name="plugin_applied">已应用</string>
+    <string name="plugin_unsupported">当前设备不支持</string>
+    <string name="plugin_restart_required">重新连接后生效</string>
+
+    <!-- 错误 -->
+    <string name="error_usb_permission">USB 权限被拒绝</string>
+    <string name="error_usb_permission_body">Android 需要为每个 USB 设备单独授权。授权后 SDR++ 才能访问电台。</string>
+    <string name="error_no_device">未找到 SDR 设备</string>
+    <string name="error_no_device_body">确认设备已通过 OTG 转接头连接并供电，部分电台需要外接电源。</string>
+    <string name="error_device_busy">设备被占用</string>
+    <string name="error_device_busy_body">其他应用正在占用该 USB 设备，请关闭后重试。</string>
+    <string name="error_audio">音频输出失败</string>
+    <string name="error_audio_body">检查是否有其他应用占用了音频输出。</string>
+
+    <!-- 状态 -->
+    <string name="status_dropped">丢帧</string>
+    <string name="status_cpu">CPU</string>
+    <string name="status_battery_saver">省电模式会限制采样率</string>
+</resources>

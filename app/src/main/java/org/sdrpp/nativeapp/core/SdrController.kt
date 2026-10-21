@@ -1,0 +1,394 @@
+package org.sdrpp.nativeapp.core
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+
+/**
+ * 界面状态与数据流的持有者。
+ *
+ * 这里刻意把状态拆成三个互不相干的通道，因为它们的变化频率差了三个数量级：
+ *
+ * | 通道 | 频率 | 用途 |
+ * |------|------|------|
+ * | [uiState] | 用户操作时（< 5 Hz） | 设备、解调、布局、书签 |
+ * | [spectrum] | 30–60 Hz | 频谱曲线，只被 Canvas 订阅 |
+ * | [waterfall] | 30–60 行/秒 | 环形缓冲，完全不经过 Flow |
+ *
+ * 如果全部塞进一个 StateFlow，瀑布每写一行都会让整个界面重组一次，
+ * 360dp 的手机上会直接掉到个位数帧率。
+ */
+class SdrController : ViewModel() {
+
+    private val _uiState = MutableStateFlow(SdrUiState())
+    val uiState: StateFlow<SdrUiState> = _uiState.asStateFlow()
+
+    private val _spectrum = MutableStateFlow<FloatArray>(FloatArray(FFT_BINS))
+    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
+
+    /** 峰值保持轨迹，独立于实时曲线，避免两者互相触发重组。 */
+    private val _peakHold = MutableStateFlow<FloatArray>(FloatArray(FFT_BINS).also { it.fill(-120f) })
+    val peakHold: StateFlow<FloatArray> = _peakHold.asStateFlow()
+
+    val waterfall = WaterfallBuffer(FFT_BINS, WATERFALL_ROWS)
+
+    private val producer: SpectrumProducer = MockSpectrumProducer(bins = FFT_BINS)
+    private val lineBuffer = ByteArray(FFT_BINS)
+    private var renderJob: Job? = null
+
+    /** 当前是否处于"界面覆盖层打开"状态，用于把帧率从 60 降到 30。 */
+    @Volatile
+    private var lowPowerMode = false
+
+    /** 重新开始计算频谱的时间戳，用于模拟重配置导致的短暂中断。 */
+    @Volatile
+    private var reconfigureUntilMs = 0L
+
+    init {
+        startStreaming()
+    }
+
+    private fun startStreaming() {
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            var lastPeakDecay = 0L
+            while (isActive) {
+                val frameHz = if (lowPowerMode) 30 else 60
+                val period = 1000L / frameHz
+                val t0 = System.currentTimeMillis()
+
+                if (t0 >= reconfigureUntilMs) {
+                    val bins = producer.next()
+                    _spectrum.value = bins
+                    WaterfallScale.line(bins, producer.floorDb, producer.ceilingDb, lineBuffer)
+                    waterfall.push(lineBuffer)
+
+                    // 峰值保持：每 500ms 衰减 1dB，模拟真实仪器的慢回落
+                    if (t0 - lastPeakDecay > 500) {
+                        lastPeakDecay = t0
+                        val peak = _peakHold.value
+                        val next = FloatArray(bins.size)
+                        for (i in bins.indices) {
+                            next[i] = max(bins[i], peak[i] - 1f).coerceAtLeast(producer.floorDb)
+                        }
+                        _peakHold.value = next
+                    }
+
+                    val pk = peakDb(bins)
+                    _uiState.value = _uiState.value.copy(signalStrengthDb = pk)
+                }
+
+                val elapsed = System.currentTimeMillis() - t0
+                delay((period - elapsed).coerceAtLeast(1))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 调谐
+
+    /**
+     * 按比例调谐。
+     *
+     * [fraction] 是拖动距离占频谱宽度的比例（正 = 向右 = 频率升高）。
+     * 灵敏度以 312dp 的虚拟轴宽为基准：窄跨度时自动降低灵敏度，
+     * 否则 200 kHz 跨度下移动 1dp 会跳 600 Hz，根本对不准。
+     */
+    fun tuneByFraction(fraction: Float) {
+        val st = _uiState.value.tuning
+        val delta = (st.spanHz * fraction).toLong()
+        if (delta == 0L) return
+        setVfoFrequency(st.vfoHz + delta)
+    }
+
+    /** 绝对设定 VFO 频率；超出当前跨度一半时自动平移中心频率（auto-pan）。 */
+    fun setVfoFrequency(hz: Long) {
+        val cur = _uiState.value
+        val st = cur.tuning
+        var offset = hz - st.centerHz
+        var center = st.centerHz
+
+        val half = st.spanHz / 2
+        if (offset > half) {
+            center = hz - half
+            offset = half
+        } else if (offset < -half) {
+            center = hz + half
+            offset = -half
+        }
+
+        _uiState.value = cur.copy(
+            tuning = st.copy(centerHz = center, vfoOffsetHz = offset)
+        )
+    }
+
+    /** 双指捏合缩放。锚点频率在缩放过程中保持不动，这是"放大某根信号"的必要条件。 */
+    fun zoomBy(factor: Float, anchorHz: Long) {
+        val cur = _uiState.value
+        val st = cur.tuning
+        val newSpan = clampSpan((st.spanHz / factor).toLong())
+        if (newSpan == st.spanHz) return
+
+        val anchorOffset = anchorHz - st.centerHz
+        val ratio = newSpan.toDouble() / st.spanHz
+        // 锚点相对中心的位置按比例缩放后再反推中心，保证锚点在屏幕上不移动
+        val newCenter = anchorHz - (anchorOffset * ratio).toLong()
+
+        val halfNew = newSpan / 2
+        val vfoOffset = (st.vfoHz - newCenter).coerceIn(-halfNew, halfNew)
+
+        _uiState.value = cur.copy(
+            tuning = st.copy(centerHz = newCenter, spanHz = newSpan, vfoOffsetHz = vfoOffset)
+        )
+    }
+
+    /** 双指平移：整体搬移频谱窗口，VFO 相对屏幕的位置保持不变。 */
+    fun panByFraction(fraction: Float) {
+        val cur = _uiState.value
+        val st = cur.tuning
+        val delta = (st.spanHz * fraction).toLong()
+        if (delta == 0L) return
+        _uiState.value = cur.copy(tuning = st.copy(centerHz = st.centerHz - delta))
+    }
+
+    fun setSpan(hz: Long) {
+        val cur = _uiState.value
+        val st = cur.tuning
+        val newSpan = clampSpan(hz)
+        val half = newSpan / 2
+        val offset = (st.vfoHz - st.centerHz).coerceIn(-half, half)
+        _uiState.value = cur.copy(tuning = st.copy(spanHz = newSpan, vfoOffsetHz = offset))
+    }
+
+    /** 步进调谐，供 +/- 按钮与旋钮使用。 */
+    fun stepBy(hz: Long) {
+        setVfoFrequency(_uiState.value.tuning.vfoHz + hz)
+    }
+
+    /** 把 VFO 移到某个绝对频率并保证在视野中央附近。 */
+    fun gotoFrequency(hz: Long) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            tuning = cur.tuning.copy(centerHz = hz, vfoOffsetHz = 0L)
+        )
+    }
+
+    // ---------------------------------------------------------------- 解调
+
+    fun setDemodMode(mode: DemodMode) {
+        val cur = _uiState.value
+        // 切换模式时给一个合理的默认带宽，否则 NFM 切到 WFM 会听不出东西
+        val bw = when (mode) {
+            DemodMode.WFM -> 180_000
+            DemodMode.NFM -> 12_500
+            DemodMode.AM -> 10_000
+            DemodMode.USB, DemodMode.LSB -> 2_700
+            DemodMode.CW -> 500
+            DemodMode.RAW -> 200_000
+        }
+        _uiState.value = cur.copy(demod = cur.demod.copy(mode = mode, bandwidthHz = bw))
+    }
+
+    fun setBandwidth(hz: Int) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(demod = cur.demod.copy(bandwidthHz = hz.coerceIn(100, 500_000)))
+    }
+
+    fun setSquelch(db: Float) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(demod = cur.demod.copy(squelchDb = db.coerceIn(-120f, 0f)))
+    }
+
+    fun setVolume(v: Float) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(demod = cur.demod.copy(volume = v.coerceIn(0f, 1f)))
+    }
+
+    fun setAgc(on: Boolean) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(demod = cur.demod.copy(agc = on))
+    }
+
+    fun setSnapToGrid(on: Boolean) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(demod = cur.demod.copy(snapToGrid = on))
+    }
+
+    // ---------------------------------------------------------------- 信号源
+
+    /**
+     * 改变会重建数据流的参数（采样率）时，模拟 1.2s 的重配置中断：
+     * 与真实硬件行为一致，也用来验证 UI 在无数据时的表现。
+     */
+    fun setSampleRate(hz: Int) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(source = cur.source.copy(sampleRateHz = hz))
+        reconfigureUntilMs = System.currentTimeMillis() + 1_200
+    }
+
+    /** 增益是连续参数，不做重配置中断。 */
+    fun setGain(db: Int) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(source = cur.source.copy(gainDb = db.coerceIn(cur.gainRange)))
+    }
+
+    fun setAutoGain(on: Boolean) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(source = cur.source.copy(autoGain = on))
+    }
+
+    fun setAntenna(name: String) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(source = cur.source.copy(antenna = name))
+    }
+
+    fun setBiasTee(on: Boolean) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(source = cur.source.copy(biasTee = on))
+    }
+
+    fun selectSourceKind(kind: SourceKind) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            source = cur.source.copy(kind = kind, deviceName = defaultDeviceName(kind)),
+            connection = ConnectionState.Disconnected,
+            connectionError = null
+        )
+    }
+
+    private fun defaultDeviceName(kind: SourceKind): String = when (kind) {
+        SourceKind.FILE -> "recordings/sample.wav"
+        SourceKind.RTL_TCP -> "127.0.0.1:1234"
+        SourceKind.SPYSERVER -> "spyserver.example:5555"
+        else -> kind.displayName
+    }
+
+    /** 连接状态机。P2 换成 native 回调驱动，接口保持不变。 */
+    fun connect() {
+        val cur = _uiState.value
+        if (cur.connection == ConnectionState.Connecting || cur.connection == ConnectionState.Scanning) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(connection = ConnectionState.Scanning, connectionError = null)
+            delay(700)
+            _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
+            delay(900)
+            _uiState.value = _uiState.value.copy(
+                connection = ConnectionState.Connected,
+                connectionError = null
+            )
+        }
+    }
+
+    fun disconnect() {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(connection = ConnectionState.Disconnected, recording = RecordingState())
+    }
+
+    fun reportError(err: ConnectionError) {
+        _uiState.value = _uiState.value.copy(connection = ConnectionState.Error, connectionError = err)
+    }
+
+    // ---------------------------------------------------------------- 录音
+
+    fun toggleRecording() {
+        val cur = _uiState.value
+        if (cur.connection != ConnectionState.Connected) return
+
+        if (cur.recording.active) {
+            _uiState.value = cur.copy(recording = RecordingState())
+            return
+        }
+
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+            .format(java.util.Date())
+        _uiState.value = cur.copy(
+            recording = RecordingState(active = true, elapsedMs = 0, fileName = "rec_$stamp.wav")
+        )
+        viewModelScope.launch {
+            var ms = 0L
+            while (_uiState.value.recording.active) {
+                delay(200)
+                ms += 200
+                val s = _uiState.value
+                if (!s.recording.active) break
+                _uiState.value = s.copy(recording = s.recording.copy(elapsedMs = ms))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 书签
+
+    fun addBookmark() {
+        val cur = _uiState.value
+        val hz = cur.tuning.vfoHz
+        val name = FreqFormat.compact(hz, 3)
+        val id = (cur.bookmarks.maxOfOrNull { it.id } ?: 0L) + 1
+        _uiState.value = cur.copy(
+            bookmarks = cur.bookmarks + Bookmark(id, hz, name, cur.demod.mode)
+        )
+    }
+
+    fun removeBookmark(id: Long) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(bookmarks = cur.bookmarks.filterNot { it.id == id })
+    }
+
+    fun recallBookmark(b: Bookmark) {
+        gotoFrequency(b.frequencyHz)
+        setDemodMode(b.mode)
+    }
+
+    // ---------------------------------------------------------------- 帧率
+
+    /** 覆盖层（侧边面板/弹层）打开时降低渲染帧率，把资源让给滚动手势。 */
+    fun setLowPowerMode(on: Boolean) {
+        lowPowerMode = on
+    }
+
+    /** 数字输入框解析后跳转，支持 kHz/MHz 后缀。 */
+    fun parseAndGoto(text: String): Boolean {
+        val t = text.trim().lowercase().replace(" ", "")
+        if (t.isEmpty()) return false
+        val mult = when {
+            t.endsWith("ghz") -> 1_000_000_000.0
+            t.endsWith("mhz") -> 1_000_000.0
+            t.endsWith("khz") -> 1_000.0
+            t.endsWith("hz") -> 1.0
+            else -> 1_000_000.0   // 无单位按 MHz 解释，这是最常用的输入习惯
+        }
+        val num = t.removeSuffix("ghz").removeSuffix("mhz").removeSuffix("khz").removeSuffix("hz")
+            .toDoubleOrNull() ?: return false
+        if (num <= 0) return false
+        gotoFrequency((num * mult).toLong())
+        return true
+    }
+
+    /** 按当前跨度换算：1 dp 对应多少 Hz，供手势灵敏度计算。 */
+    fun hzPerDp(axisWidthDp: Float): Float {
+        if (axisWidthDp <= 0f) return 0f
+        return _uiState.value.tuning.spanHz / axisWidthDp
+    }
+
+    override fun onCleared() {
+        renderJob?.cancel()
+        super.onCleared()
+    }
+
+    companion object {
+        /** FFT 点数。1024 在 1080p 宽度下每个 bin 约 1 像素，视觉密度刚好。 */
+        const val FFT_BINS = 1024
+
+        /** 瀑布保留行数。512 行在 60 行/秒下约 8.5 秒历史。 */
+        const val WATERFALL_ROWS = 512
+    }
+}

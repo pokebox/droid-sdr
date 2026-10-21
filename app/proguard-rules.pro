@@ -1,0 +1,2 @@
+-keep class org.sdrpp.nativeapp.** { *; }
+-dontwarn kotlinx.**
