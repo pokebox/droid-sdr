@@ -12,3 +12,6 @@ local.properties
 # IDE
 .idea/
 .DS_Store
+
+# 预编译的 native 依赖由 tools/build_native.sh 拷入，不入库
+app/src/main/jniLibs/

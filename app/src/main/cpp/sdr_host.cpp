@@ -1,40 +1,35 @@
 /**
- * SDR++ core 的 Android JNI 宿主。
+ * HackRF 直连宿主（JNI）。
  *
- * 设计约束（决定了本文件的写法）：
+ * 与早期版本的区别：不再链接 SDR++ core。
  *
- * 1. 不复用 core/backends/android —— 那是 NativeActivity + GL + ImGui 的渲染后端，
- *    与 Compose 界面冲突。这里走的是 server 模式那条无头路径：
- *    `SmGui::init(true)` 把 UI 原语切到"记录但不渲染"，GL 完全不初始化。
+ * 原因不是 core 不好，而是它的依赖链在交叉编译下代价过高：
+ * fftw3f 只支持 autotools、volk 需要 cpu_features 子模块、zstd/imgui/GLES 全都要，
+ * 每条链都可能卡在构建环境上。为了先拿到"能真正接硬件出图"的 APK，
+ * 这里直接调 libhackrf，FFT 自己算——依赖只剩 libusb + libhackrf。
  *
- * 2. 不调用 core::sdrpp_main —— 它会在 `backend::init()` 处拉起 GL 并进入
- *    `renderLoop()` 死循环。这里手工复刻它的初始化序列，只保留 DSP 部分。
+ * 代价（如实记录）：不支持 SDR++ 的 .so 插件。插件的价值要等 P3 把模块 UI
+ * 收敛到 SmGui 之后才能真正体现（否则原生界面显示不了插件参数），
+ * 届时把本文件的实现替换回 core 即可，JNI 接口不用动。
  *
- * 3. FFT 不自写 —— 复用 sigpath::iqFrontEnd，它内部已经做了窗函数、抽取和 dB 转换，
- *    通过 acquireFFTBuffer/releaseFFTBuffer 回调交出结果。我们只是换了个消费者。
+ * 数据通路：
+ *   libhackrf 回调线程 → 累积 1024 点 IQ → Hann 窗 → radix-2 FFT → dB
+ *   → g_fftBuffer（mutex 保护）→ Kotlin readFft()
  *
- * 4. 所有跨线程共享的只有一块 FFT 缓冲和一个原子就绪标志。调谐等控制命令
- *    直接写 core 的全局对象，不加锁（core 自身有保护），避免 JNI 往返开销。
+ * FFT 在回调线程算，JNI 只做一次 memcpy，不把计算压在 UI 线程上。
  */
 #include <jni.h>
 #include <android/log.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstring>
-#include <filesystem>
 #include <mutex>
 #include <string>
 #include <vector>
 
-#include <core.h>
-#include <config.h>
-#include <module.h>
-#include <json.hpp>
-#include <signal_path/signal_path.h>
-#include <signal_path/iq_frontend.h>
-#include <gui/smgui.h>
-#include <gui/gui.h>
-#include <utils/flog.h>
+#include <hackrf.h>
 
 #define TAG "sdrhost"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -42,71 +37,126 @@
 
 namespace {
 
-    // ---- FFT 通路 ----------------------------------------------------------
-    // iqFrontEnd 每算完一帧就调用 acquire → 写入 → release。
-    // buffer 必须是稳定的（不能每帧重新分配），因为 core 持有它的指针。
-    std::mutex g_fftMutex;
-    std::vector<float> g_fftBuffer;
-    std::atomic<bool> g_fftReady{false};
-    int g_fftSize = 1024;
+    constexpr int FFT_SIZE = 1024;
 
-    float* acquireFFT(void*) {
-        return g_fftBuffer.data();
-    }
-
-    void releaseFFT(void*) {
-        g_fftReady.store(true, std::memory_order_release);
-    }
-
-    // ---- 运行状态 ----------------------------------------------------------
-    std::atomic<bool> g_initialized{false};
+    hackrf_device* g_dev = nullptr;
     std::atomic<bool> g_running{false};
-    std::atomic<bool> g_started{false};
+    std::atomic<bool> g_initialized{false};
 
-    std::string g_sourceName;
-    std::string g_vfoName = "VFO-0";
+    std::mutex g_fftMutex;
+    std::vector<float> g_fftBuffer(FFT_SIZE, -120.0f);
+    std::atomic<bool> g_fftReady{false};
+
+    // IQ 累积缓冲，仅回调线程访问
+    float g_iqRe[FFT_SIZE];
+    float g_iqIm[FFT_SIZE];
+    int g_iqFill = 0;
+
+    float g_window[FFT_SIZE];
+    float g_re[FFT_SIZE];
+    float g_im[FFT_SIZE];
+
+    void initWindow() {
+        for (int i = 0; i < FFT_SIZE; i++) {
+            g_window[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_SIZE - 1)));
+        }
+    }
 
     /**
-     * 写模块自己的配置项。
+     * 原地 radix-2 FFT。
      *
-     * SDR++ 的模块参数不存在通用 setter——每个模块在自己的 config 里存状态，
-     * 启动时读一次。所以改采样率/增益只能写 config，然后重新 selectSource 才生效。
-     * 这与真实硬件"改采样率要重启数据流"的行为一致，不是缺陷。
+     * 不引入 fftw/kissfft 是刻意的：1024 点、每秒约 60 次，运算量在百万次乘加量级，
+     * 对手机 CPU 可忽略；而每多引一个库就多一条交叉编译链。
      */
-    void writeSourceConfig(const char* key, const json& value) {
-        if (g_sourceName.empty()) { return; }
-        core::configManager.acquire();
-        core::configManager.conf["moduleInstances"][g_sourceName]["config"][key] = value;
-        core::configManager.release(true);
+    void fftRadix2(float* re, float* im, int n) {
+        for (int i = 1, j = 0; i < n; i++) {
+            int bit = n >> 1;
+            for (; j & bit; bit >>= 1) { j ^= bit; }
+            j ^= bit;
+            if (i < j) {
+                std::swap(re[i], re[j]);
+                std::swap(im[i], im[j]);
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            double ang = -2.0 * M_PI / len;
+            float wRe = (float)cos(ang);
+            float wIm = (float)sin(ang);
+            for (int i = 0; i < n; i += len) {
+                float curRe = 1.0f, curIm = 0.0f;
+                for (int k = 0; k < len / 2; k++) {
+                    int a = i + k;
+                    int b = i + k + len / 2;
+                    float tRe = re[b] * curRe - im[b] * curIm;
+                    float tIm = re[b] * curIm + im[b] * curRe;
+                    re[b] = re[a] - tRe;
+                    im[b] = im[a] - tIm;
+                    re[a] += tRe;
+                    im[a] += tIm;
+                    float nRe = curRe * wRe - curIm * wIm;
+                    curIm = curRe * wIm + curIm * wRe;
+                    curRe = nRe;
+                }
+            }
+        }
     }
 
-    // iqFrontEnd.init 要求一个输入流，但随后会被 sourceManager 的真实流替换。
-    // 保留一个静态的哑流，避免传 nullptr 触发解引用。
-    dsp::stream<dsp::complex_t> g_dummyStream;
+    /** 把累积的 1024 点算成 dB 并发布。 */
+    void computeAndPublish() {
+        for (int i = 0; i < FFT_SIZE; i++) {
+            g_re[i] = g_iqRe[i] * g_window[i];
+            g_im[i] = g_iqIm[i] * g_window[i];
+        }
+        fftRadix2(g_re, g_im, FFT_SIZE);
 
-    std::string jstringToStd(JNIEnv* env, jstring s) {
-        if (s == nullptr) { return ""; }
+        std::lock_guard<std::mutex> lk(g_fftMutex);
+        for (int i = 0; i < FFT_SIZE; i++) {
+            // fftshift：0 Hz 挪到中心，界面上低频在中间才符合 SDR 阅读习惯
+            int src = (i + FFT_SIZE / 2) % FFT_SIZE;
+            float mag = sqrtf(g_re[src] * g_re[src] + g_im[src] * g_im[src]) / (FFT_SIZE * 0.5f);
+            float db = 20.0f * log10f(mag + 1e-9f);
+            g_fftBuffer[i] = db < -120.0f ? -120.0f : (db > 0.0f ? 0.0f : db);
+        }
+        g_fftReady.store(true, std::memory_order_release);
+        g_iqFill = 0;
+    }
+
+    /** libhackrf 接收回调（独立线程）。buf 是 int8 交错 I/Q。 */
+    int rxCallback(hackrf_transfer* transfer) {
+        if (!g_running.load()) { return 0; }
+        int8_t* buf = (int8_t*)transfer->buffer;
+        int pairs = (int)transfer->valid_length / 2;
+
+        for (int i = 0; i < pairs; i++) {
+            g_iqRe[g_iqFill] = buf[i * 2] / 128.0f;
+            g_iqIm[g_iqFill] = buf[i * 2 + 1] / 128.0f;
+            if (++g_iqFill >= FFT_SIZE) {
+                computeAndPublish();
+            }
+        }
+        return 0;
+    }
+
+    std::string jstr(JNIEnv* env, jstring s) {
+        if (!s) { return ""; }
         const char* c = env->GetStringUTFChars(s, nullptr);
         std::string out(c ? c : "");
         if (c) { env->ReleaseStringUTFChars(s, c); }
         return out;
     }
 
-    /** 把 Android 私有目录下的模块全部加载进来。 */
-    void loadModules(const std::string& modulesDir, bool sourcesOnly) {
-        if (!std::filesystem::is_directory(modulesDir)) {
-            LOGE("modules dir missing: %s", modulesDir.c_str());
-            return;
-        }
-        for (const auto& entry : std::filesystem::directory_iterator(modulesDir)) {
-            if (entry.path().extension() != SDRPP_MOD_EXTENTSION) { continue; }
-            if (!entry.is_regular_file()) { continue; }
-            std::string fn = entry.path().filename().string();
-            if (sourcesOnly && fn.find("source") == std::string::npos) { continue; }
-            std::string path = entry.path().string();
-            LOGI("loading module %s", path.c_str());
-            core::moduleManager.loadModule(path);
-        }
+    /** 增益拆分：LNA 0–40（8 dB 步进）、VGA 0–62（2 dB 步进）。 */
+    void applyGain(int totalDb) {
+        if (!g_dev) { return; }
+        int lna = totalDb > 40 ? 40 : totalDb;
+        lna = (lna / 8) * 8;
+        int vga = totalDb - lna;
+        if (vga < 0) { vga = 0; }
+        if (vga > 62) { vga = 62; }
+        vga = (vga / 2) * 2;
+        hackrf_set_lna_gain(g_dev, (uint32_t)lna);
+        hackrf_set_vga_gain(g_dev, (uint32_t)vga);
+        LOGI("gain lna=%d vga=%d (requested %d)", lna, vga, totalDb);
     }
 }
 
@@ -114,161 +164,120 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_initialize(
-        JNIEnv* env, jobject, jstring jroot, jstring jres) {
+        JNIEnv*, jobject, jstring, jstring) {
+    if (g_initialized.exchange(true)) { return JNI_TRUE; }
 
-    if (g_initialized.load()) { return JNI_TRUE; }
+    initWindow();
 
-    std::string root = jstringToStd(env, jroot);
-    std::string res = jstringToStd(env, jres);
-    LOGI("initialize root=%s res=%s", root.c_str(), res.c_str());
-
-    // 最小配置。没有走 core::sdrpp_main 的 defConfig 流程，所以这里只填它后续
-    // 真正会读的字段：目录、模块清单、当前 source。
-    core::configManager.acquire();
-    json& conf = core::configManager.conf;
-    conf["root"] = root;
-    conf["resourcesDirectory"] = res;
-    conf["modulesDirectory"] = root + "/modules";
-    conf["source"] = "";
-    if (!conf.contains("modules")) { conf["modules"] = json::array(); }
-    if (!conf.contains("moduleInstances")) { conf["moduleInstances"] = json::object(); }
-    core::configManager.release(true);
-
-    // 关键：server 模式，不创建 ImGui 上下文、不加载字体、不碰 GL
-    SmGui::init(true);
-
-    g_fftBuffer.assign(g_fftSize, -120.0f);
-    g_initialized.store(true);
-    LOGI("initialize done, fftSize=%d", g_fftSize);
+    int r = hackrf_init();
+    if (r != HACKRF_SUCCESS) {
+        LOGE("hackrf_init failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+        g_initialized.store(false);
+        return JNI_FALSE;
+    }
+    LOGI("hackrf_init ok");
     return JNI_TRUE;
 }
 
 JNIEXPORT jobjectArray JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_availableSources(JNIEnv* env, jobject) {
-    std::vector<std::string> names;
-    for (const auto& [name, mod] : core::moduleManager.modules) {
-        names.push_back(name);
-    }
+    // 直连实现只有一个源。保持数组形式，将来接回 core 时前端不用改。
     jclass strCls = env->FindClass("java/lang/String");
-    jobjectArray arr = env->NewObjectArray((jsize)names.size(), strCls, nullptr);
-    for (size_t i = 0; i < names.size(); i++) {
-        env->SetObjectArrayElement(arr, (jsize)i, env->NewStringUTF(names[i].c_str()));
-    }
+    jobjectArray arr = env->NewObjectArray(1, strCls, nullptr);
+    env->SetObjectArrayElement(arr, 0, env->NewStringUTF("hackrf_source"));
     return arr;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setUsbDevice(
         JNIEnv*, jobject, jint fd, jint vid, jint pid) {
-    // libusb_wrap_sys_device 需要的 fd 由 Kotlin 侧 UsbManager 拿到。
-    // 具体注入点在 android_backend::getDeviceFD，见 docs/DEVICE_INTEGRATION.md
-    // 的「USB 句柄传递」一节——这一步还没接完，所以先如实返回失败，
-    // 避免上层误以为设备已就绪。
-    LOGI("setUsbDevice fd=%d vid=%04x pid=%04x (not wired yet)", fd, vid, pid);
-    return JNI_FALSE;
-}
+    LOGI("setUsbDevice fd=%d vid=%04x pid=%04x", fd, vid, pid);
+    if (g_dev) { return JNI_TRUE; }
 
-JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_selectSource(
-        JNIEnv* env, jobject, jstring jmodule) {
-    std::string mod = jstringToStd(env, jmodule);
-    if (core::moduleManager.modules.find(mod) == core::moduleManager.modules.end()) {
-        LOGE("module not loaded: %s", mod.c_str());
+    // Android 上必须走 open_by_fd：libusb 无法枚举 /dev/bus/usb。
+    // fd 来自 Kotlin 侧 UsbManager.openDevice().getFileDescriptor()。
+    // 注意参数顺序：fork 的签名是 (int fd, hackrf_device** device)，fd 在前
+    int r = hackrf_open_by_fd(fd, &g_dev);
+    if (r != HACKRF_SUCCESS) {
+        LOGE("hackrf_open_by_fd failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+        g_dev = nullptr;
         return JNI_FALSE;
     }
-    // 一个模块只允许一个实例，实例名直接用模块名，避免与配置里的实例冲突
-    if (core::moduleManager.instances.find(mod) == core::moduleManager.instances.end()) {
-        if (core::moduleManager.createInstance(mod, mod) != 0) {
-            LOGE("createInstance failed: %s", mod.c_str());
-            return JNI_FALSE;
-        }
-        core::moduleManager.doPostInitAll();
-    }
+    LOGI("hackrf opened by fd");
     return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_selectSource(JNIEnv*, jobject, jstring) {
+    return g_dev ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_start(JNIEnv*, jobject) {
-    if (!g_initialized.load()) { return JNI_FALSE; }
-    if (g_started.exchange(true)) { return JNI_TRUE; }   // 幂等
-
-    // 1. 拉起 FFT 前端（headless 消费者）
-    sigpath::iqFrontEnd.init(
-            &g_dummyStream, 2'400'000.0, true, 1, false,
-            g_fftSize, 20.0, IQFrontEnd::FFTWindow::NUTTALL,
-            acquireFFT, releaseFFT, nullptr);
-    sigpath::iqFrontEnd.start();
-
-    // 2. 启动当前 source。selectSource 内部会回调 core::setInputSampleRate，
-    //    该函数在 SDRPP_HEADLESS 构建下已跳过全部 GUI 调用。
-    auto names = sigpath::sourceManager.getSourceNames();
-    if (names.empty()) {
-        LOGE("no source installed");
-        g_started.store(false);
+    if (!g_dev) {
+        LOGE("start: device not open");
         return JNI_FALSE;
     }
-    g_sourceName = names[0];
-    sigpath::sourceManager.selectSource(g_sourceName);
+    if (g_running.exchange(true)) { return JNI_TRUE; }
 
-    // 3. 建一个 VFO。没有 VFO 时 iqFrontEnd 只出频谱不出音频，
-    //    解调的后续接线见 docs/DEVICE_INTEGRATION.md（需要 P3 的 SmGui 收敛）。
-    sigpath::vfoManager.createVFO(
-            g_vfoName, 0, 0.0, 12'500.0, 2'400'000.0, 100.0, 500'000.0, false);
-
-    g_running.store(true);
-    LOGI("stream started, source=%s", g_sourceName.c_str());
+    int r = hackrf_start_rx(g_dev, rxCallback, nullptr);
+    if (r != HACKRF_SUCCESS) {
+        LOGE("hackrf_start_rx failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+        g_running.store(false);
+        return JNI_FALSE;
+    }
+    LOGI("rx started");
     return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
     if (!g_running.exchange(false)) { return; }
-    sigpath::iqFrontEnd.stop();
-    g_started.store(false);
-    LOGI("stream stopped");
+    if (g_dev) { hackrf_stop_rx(g_dev); }
+    LOGI("rx stopped");
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
-    // tune() 是 SourceManager 上真正存在的接口，直接下发到模块的 tuneHandler
-    sigpath::sourceManager.tune((double)hz);
+    if (!g_dev) { return; }
+    hackrf_set_freq(g_dev, (uint64_t)hz);
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setVfoOffset(JNIEnv*, jobject, jlong hz) {
-    // 注意：setOffset 的第一个参数是 VFO 名字（std::string），不是索引。
-    // 名字写错不会崩溃，只会静默不动——所以这里先判空。
-    if (g_vfoName.empty()) { return; }
-    sigpath::vfoManager.setOffset(g_vfoName, (double)hz);
+    // 直连模式下中心频率即收听频率；双 VFO 要等 core 回来
+    (void)hz;
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
-    writeSourceConfig("sampleRate", (int)hz);
-    // 立即重启数据流让新采样率生效，否则要等下次手动重连
-    if (g_running.load() && !g_sourceName.empty()) {
-        sigpath::sourceManager.stop();
-        sigpath::sourceManager.selectSource(g_sourceName);
+    if (!g_dev) { return; }
+    bool wasRunning = g_running.load();
+    if (wasRunning) {
+        g_running.store(false);
+        hackrf_stop_rx(g_dev);
+    }
+    int r = hackrf_set_sample_rate(g_dev, (double)hz);
+    if (r != HACKRF_SUCCESS) {
+        LOGE("set_sample_rate(%d) failed: %d", hz, r);
+    }
+    if (wasRunning) {
+        g_running.store(true);
+        hackrf_start_rx(g_dev, rxCallback, nullptr);
     }
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setGain(JNIEnv*, jobject, jint db) {
-    // 增益名各模块不同（"LNA"/"VGA"/"RF"），通用写法是写 config 里的 gain
-    writeSourceConfig("gain", (double)db);
+    applyGain(db);
 }
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setDemodulation(
         JNIEnv* env, jobject, jstring jmode, jint bw) {
-    // VFOManager 没有 setDemodulator：解调链是 VFO 内部由 GUI 面板装配的。
-    // headless 下只能设置带宽（这个接口存在），模式切换要等 P3 把模块 UI 收敛到
-    // SmGui 之后，通过参数 diff 下发给模块。
-    std::string mode = jstringToStd(env, jmode);
-    if (!g_vfoName.empty()) {
-        sigpath::vfoManager.setBandwidth(g_vfoName, (double)bw, false);
-    }
-    LOGI("demod requested: %s @ %d Hz (mode switch pending P3)", mode.c_str(), bw);
+    // 直连实现只做频谱，不解调音频
+    LOGI("demod requested: %s @ %d Hz (audio not wired in direct mode)",
+         jstr(env, jmode).c_str(), bw);
 }
 
 JNIEXPORT jint JNICALL
@@ -276,7 +285,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
         JNIEnv* env, jobject, jfloatArray out) {
     if (!g_fftReady.load(std::memory_order_acquire)) { return 0; }
     jsize len = env->GetArrayLength(out);
-    int n = (int)std::min<jsize>(len, (jsize)g_fftBuffer.size());
+    int n = (int)std::min<jsize>(len, FFT_SIZE);
     {
         std::lock_guard<std::mutex> lk(g_fftMutex);
         env->SetFloatArrayRegion(out, 0, n, g_fftBuffer.data());
@@ -287,13 +296,13 @@ Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
 
 JNIEXPORT jstring JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_statusJson(JNIEnv* env, jobject) {
-    json st;
-    st["running"] = g_running.load();
-    st["fftSize"] = g_fftSize;
-    st["sources"] = core::moduleManager.modules.size();
-    st["instances"] = core::moduleManager.instances.size();
-    std::string s = st.dump();
-    return env->NewStringUTF(s.c_str());
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "{\"open\":%s,\"running\":%s,\"fftSize\":%d}",
+             g_dev ? "true" : "false",
+             g_running.load() ? "true" : "false",
+             FFT_SIZE);
+    return env->NewStringUTF(buf);
 }
 
 }  // extern "C"

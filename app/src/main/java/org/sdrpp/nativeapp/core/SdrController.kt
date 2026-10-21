@@ -1,6 +1,7 @@
 package org.sdrpp.nativeapp.core
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,7 +31,15 @@ import kotlin.math.pow
  * 如果全部塞进一个 StateFlow，瀑布每写一行都会让整个界面重组一次，
  * 360dp 的手机上会直接掉到个位数帧率。
  */
-class SdrController : ViewModel() {
+class SdrController(app: Application) : AndroidViewModel(app) {
+
+    private val usb = UsbAccess(app)
+
+    /**
+     * 必须持有到断开为止。fd 由 UsbDeviceConnection 持有，
+     * 一旦这个引用被回收，native 侧的传输会立刻开始失败。
+     */
+    private var usbHandle: UsbAccess.Handle? = null
 
     private val _uiState = MutableStateFlow(SdrUiState())
     val uiState: StateFlow<SdrUiState> = _uiState.asStateFlow()
@@ -300,13 +309,11 @@ class SdrController : ViewModel() {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(connection = ConnectionState.Scanning, connectionError = null)
 
-            if (SdrNative.available) {
-                // start() 会阻塞到 source 真正出数据，必须离开主线程
-                val ok = withContext(Dispatchers.IO) { SdrNative.start() }
-                if (!ok) {
-                    reportError(ConnectionError.NoDevice)
-                    return@launch
-                }
+            if (!SdrNative.available) {
+                // 无 native 时走演示流程，保证 UI 可完整走查
+                delay(700)
+                _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
+                delay(900)
                 _uiState.value = _uiState.value.copy(
                     connection = ConnectionState.Connected,
                     connectionError = null
@@ -314,10 +321,50 @@ class SdrController : ViewModel() {
                 return@launch
             }
 
-            // 无 native 时走演示流程，保证 UI 可完整走查
-            delay(700)
+            val app = getApplication<Application>()
+            val root = app.filesDir.absolutePath
+            if (!withContext(Dispatchers.IO) { SdrNative.initialize(root, "$root/res") }) {
+                reportError(ConnectionError.Unknown)
+                return@launch
+            }
+
+            val devices = usb.findDevices()
+            if (devices.isEmpty()) {
+                reportError(ConnectionError.NoDevice)
+                return@launch
+            }
+
             _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
-            delay(900)
+
+            // 系统会弹授权框，这里挂起等用户点
+            val opened = usb.requestAndOpen(devices.first())
+            if (opened.isFailure) {
+                reportError(
+                    when (opened.exceptionOrNull()) {
+                        is UsbAccess.Failure.PermissionDenied -> ConnectionError.UsbPermissionDenied
+                        is UsbAccess.Failure.NoDevice -> ConnectionError.NoDevice
+                        else -> ConnectionError.DeviceBusy
+                    }
+                )
+                return@launch
+            }
+
+            val handle = opened.getOrThrow()
+            usbHandle = handle
+
+            val started = withContext(Dispatchers.IO) {
+                // 先把参数下发给硬件，再开流；顺序反了会因为默认采样率不匹配而丢样
+                SdrNative.setSampleRate(_uiState.value.source.sampleRateHz)
+                SdrNative.setCenterFrequency(_uiState.value.tuning.vfoHz)
+                SdrNative.setGain(_uiState.value.source.gainDb)
+                SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)
+                SdrNative.start()
+            }
+
+            if (!started) {
+                reportError(ConnectionError.DeviceBusy)
+                return@launch
+            }
             _uiState.value = _uiState.value.copy(
                 connection = ConnectionState.Connected,
                 connectionError = null
@@ -327,6 +374,12 @@ class SdrController : ViewModel() {
 
     fun disconnect() {
         val cur = _uiState.value
+        if (SdrNative.available) {
+            viewModelScope.launch(Dispatchers.IO) { SdrNative.stop() }
+        }
+        // 主动关闭连接，让 fd 及时释放；否则拔插后再次打开会拿到失效句柄
+        runCatching { usbHandle?.connection?.close() }
+        usbHandle = null
         _uiState.value = cur.copy(connection = ConnectionState.Disconnected, recording = RecordingState())
     }
 
@@ -417,6 +470,11 @@ class SdrController : ViewModel() {
 
     override fun onCleared() {
         renderJob?.cancel()
+        if (SdrNative.available) {
+            runCatching { SdrNative.stop() }
+        }
+        runCatching { usbHandle?.connection?.close() }
+        usbHandle = null
         super.onCleared()
     }
 
