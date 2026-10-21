@@ -6,7 +6,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,25 +50,32 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * 频谱 + 瀑布视图，布局与滚动方式对齐 SDR++ 桌面版。
+ * 频谱 + 瀑布，布局与滚动方式对齐 SDR++ 桌面版。
  *
- * 上下分区，互不重叠：
  * ```
  * ┌──────────────────────────┐
  * │ 频率刻度尺        24dp    │
  * ├──────────────────────────┤
- * │ FFT 频谱曲线      32%     │  黑底 + 青色曲线
+ * │ FFT 频谱曲线      32%     │  黑底 + 曲线
  * ├──────────────────────────┤
- * │ 瀑布             68%     │  新行从顶部进入，整体向下滚
+ * │ 瀑布             68%     │  新行从顶部进入，每帧下移 1 像素
  * └──────────────────────────┘
  * ```
  *
- * 为什么不用环形缓冲：
- * SDR++ 的瀑布是"最新一行在顶部、历史向下推"。环形缓冲若按索引正序绘制，
- * 视觉顺序会变成"最旧在顶部"，于是出现"滚到底又从头开始"的跳变；
- * 要修正就得倒序绘制，而 drawImage 只能正序，做不到。
- * 所以这里用最直接的办法：每帧把整幅位图下移一行，再在顶部写新行。
- * 代价是每帧一次位图自绘（约 1MB 拷贝），换来的是滚动方向绝对正确。
+ * 瀑布的三条硬约束（决定了它看起来像不像原版）：
+ *
+ * 1. **1:1 像素映射**。位图高度 == 瀑布区的实际像素高度，一行数据正好占一个像素。
+ *    如果位图固定 512 行再缩放显示，每行只占 0.7 个像素，位移会在 0/1 像素之间跳动，
+ *    时间轴就不均匀——这是"像闪屏"的直接原因。
+ *
+ * 2. **整体下移，不用环形缓冲**。环形缓冲按索引正序绘制时视觉顺序是"最旧在顶部"，
+ *    绕回一圈必然跳变；要修正得倒序绘制，而 drawImage 只能正序。
+ *    每帧把位图下移 1px 再写顶部，方向绝对正确、没有任何跳变点。
+ *
+ * 3. **ImageBitmap 必须每帧重建包装**。`remember { bmp.asImageBitmap() }` 会让 Skia
+ *    连同上行的 GPU 纹理一起缓存，底层 Bitmap 改了也不重传，表现就是瀑布完全静止。
+ *
+ * 历史时长 = 瀑布像素高度 / FFT 刷新率。400px @ 20fps ≈ 20 秒。
  */
 @Composable
 fun SpectrumWaterfall(
@@ -88,54 +95,59 @@ fun SpectrumWaterfall(
     val textMeasurer = rememberTextMeasurer()
 
     val bins = waterfall.bins
-    val rows = waterfall.maxRows
 
-    val waterfallBmp = remember(bins, rows) {
-        Bitmap.createBitmap(bins, rows, Bitmap.Config.ARGB_8888)
-    }
-    // 用于"整体下移一行"的画布。同一张位图既作源又作目标，Android 会内部走
-    // 临时缓冲，语义上是安全的。
-    val shiftCanvas = remember(waterfallBmp) { android.graphics.Canvas(waterfallBmp) }
-    // 必须以 tick 为 key 重建 ImageBitmap 包装。
-    // remember { bmp.asImageBitmap() } 拿到的是同一个实例，Skia 会连同已上传的
-    // GPU 纹理一起缓存，底层 Bitmap 改了也不会重传——表现就是瀑布完全静止。
-    var tick by remember { mutableLongStateOf(0L) }
-    val waterfallImage = remember(tick) { waterfallBmp.asImageBitmap() }
-
-    val lut = remember(colormap) { Colormaps.lut(colormap) }
-    val linePixels = remember(bins) { IntArray(bins) }
-
+    val rulerH = with(density) { 24.dp.toPx() }
     val edgeAvoidPx = with(density) { 24.dp.toPx() }
     val vfoGrabPx = with(density) { 28.dp.toPx() }
 
-    LaunchedEffect(waterfall) {
-        // 底色填成色图最低端，避免未写满时露出透明像素
-        java.util.Arrays.fill(linePixels, lut.argb[0])
-        for (y in 0 until rows) {
-            waterfallBmp.setPixels(linePixels, 0, bins, 0, y, bins, 1)
+    BoxWithConstraints(modifier = modifier) {
+        // 先算出各区高度，位图按瀑布区的真实像素高度创建（1:1）
+        val totalH = constraints.maxHeight.toFloat()
+        val plotTotal = (totalH - rulerH).coerceAtLeast(1f)
+        val fftH = plotTotal * 0.32f
+        val fftTop = rulerH
+        val wfTop = rulerH + fftH
+        val wfH = (totalH - wfTop).coerceAtLeast(1f)
+        val rows = wfH.roundToInt().coerceAtLeast(8)
+
+        val waterfallBmp = remember(bins, rows) {
+            Bitmap.createBitmap(bins, rows, Bitmap.Config.ARGB_8888)
         }
+        val shiftCanvas = remember(waterfallBmp) { android.graphics.Canvas(waterfallBmp) }
 
-        var lastPushed = waterfall.totalPushed
-        while (true) {
-            withFrameNanos {
-                val pushed = waterfall.totalPushed
-                if (pushed > lastPushed && waterfall.rowCount() > 0) {
-                    val line = waterfall.row(waterfall.rowCount() - 1)
-                    mapLineToArgb(line, lut, linePixels)
+        var tick by remember { mutableLongStateOf(0L) }
+        val waterfallImage = remember(tick) { waterfallBmp.asImageBitmap() }
 
-                    // 1) 整幅位图下移一行
-                    shiftCanvas.drawBitmap(waterfallBmp, 0f, 1f, null)
-                    // 2) 新行写到顶部
-                    waterfallBmp.setPixels(linePixels, 0, bins, 0, 0, bins, 1)
+        val lut = remember(colormap) { Colormaps.lut(colormap) }
+        val linePixels = remember(bins) { IntArray(bins) }
 
-                    lastPushed = pushed
-                    tick++
+        LaunchedEffect(waterfall, rows) {
+            // 底色填成色图最低端，避免未写满时露出透明像素
+            java.util.Arrays.fill(linePixels, lut.argb[0])
+            for (y in 0 until rows) {
+                waterfallBmp.setPixels(linePixels, 0, bins, 0, y, bins, 1)
+            }
+
+            var lastPushed = waterfall.totalPushed
+            while (true) {
+                withFrameNanos {
+                    val pushed = waterfall.totalPushed
+                    if (pushed > lastPushed && waterfall.rowCount() > 0) {
+                        val line = waterfall.row(waterfall.rowCount() - 1)
+                        mapLineToArgb(line, lut, linePixels)
+
+                        // 1) 整幅下移 1 像素（正好一行）
+                        shiftCanvas.drawBitmap(waterfallBmp, 0f, 1f, null)
+                        // 2) 新行写到顶部
+                        waterfallBmp.setPixels(linePixels, 0, bins, 0, 0, bins, 1)
+
+                        lastPushed = pushed
+                        tick++
+                    }
                 }
             }
         }
-    }
 
-    Box(modifier = modifier) {
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -145,6 +157,7 @@ fun SpectrumWaterfall(
                         val width = size.width.toFloat()
                         if (width <= 0f) return@awaitEachGesture
 
+                        // 屏幕左右边缘 24dp 留给系统返回手势，不抢
                         val atEdge = down.position.x < edgeAvoidPx ||
                             down.position.x > width - edgeAvoidPx
                         if (atEdge) {
@@ -203,6 +216,7 @@ fun SpectrumWaterfall(
                             }
                         }
 
+                        // 没拖动就是单击：把频率放到点到的位置
                         if (!wentMulti && totalMove < 8.dp.toPx()) {
                             val frac = (down.position.x / width) - 0.5f
                             controller.setVfoFrequency(
@@ -214,20 +228,14 @@ fun SpectrumWaterfall(
                 }
         ) {
             val w = size.width
-            val h = size.height
-            val rulerH = 24.dp.toPx()
 
-            // ---- 分区：刻度尺 / FFT / 瀑布
-            val plotTotal = (h - rulerH).coerceAtLeast(1f)
-            val fftH = plotTotal * 0.32f
-            val fftTop = rulerH
-            val wfTop = rulerH + fftH
-            val wfH = (h - wfTop).coerceAtLeast(1f)
+            drawRect(color = chart.canvasBg, size = Size(w, size.height))
 
-            drawRect(color = chart.canvasBg, size = Size(w, h))
-
-            // ---- 频率网格（只画 FFT 区，瀑布区域不画，避免干扰信号判读）
-            drawFrequencyGrid(textMeasurer, state, chart, colors.textTertiary, rulerH, fftTop, fftH, w)
+            // ---- 频率刻度与网格（只画在 FFT 区，瀑布区留干净给信号）
+            drawFrequencyGrid(
+                textMeasurer, state, chart, colors.textTertiary,
+                rulerH, fftTop, fftH, w
+            )
 
             // ---- FFT 曲线
             if (connected && spectrum.isNotEmpty()) {
@@ -240,14 +248,14 @@ fun SpectrumWaterfall(
                 drawEmptyLabel(textMeasurer, w, fftTop, fftH, colors.textTertiary)
             }
 
-            // ---- 瀑布（只在有数据时画）
+            // ---- 瀑布（1:1，纵向不缩放）
             if (connected) {
                 drawImage(
                     image = waterfallImage,
                     srcOffset = IntOffset.Zero,
                     srcSize = IntSize(bins, rows),
                     dstOffset = IntOffset(0, wfTop.roundToInt()),
-                    dstSize = IntSize(w.roundToInt(), max(1, wfH.roundToInt())),
+                    dstSize = IntSize(w.roundToInt(), rows),
                     filterQuality = FilterQuality.None
                 )
             }
@@ -260,7 +268,7 @@ fun SpectrumWaterfall(
                 strokeWidth = 1.dp.toPx()
             )
 
-            // ---- 噪声底参考线（只在 FFT 区）
+            // ---- 噪声底参考线
             drawLine(
                 color = chart.threshold.copy(alpha = 0.45f),
                 start = Offset(0f, fftTop + fftH * 0.88f),
@@ -272,7 +280,7 @@ fun SpectrumWaterfall(
             )
 
             if (connected) {
-                // ---- 带宽遮罩：贯穿 FFT 与瀑布，两端一致
+                // ---- 带宽遮罩：贯穿 FFT 与瀑布
                 val bwPx = (state.demod.bandwidthHz.toFloat() / state.tuning.spanHz) * w
                 val vfoX = w / 2f + (state.tuning.vfoOffsetHz.toFloat() / state.tuning.spanHz) * w
                 drawRect(
@@ -281,7 +289,6 @@ fun SpectrumWaterfall(
                     size = Size(bwPx.coerceAtLeast(1f), plotTotal)
                 )
 
-                // ---- VFO 标记
                 drawVfo(vfoX, fftTop, plotTotal, chart.vfo, chart.vfoBright)
             }
 

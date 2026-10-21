@@ -1,6 +1,8 @@
 package org.sdrpp.nativeapp.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -211,6 +213,10 @@ private fun TabletLayout(
     tab: Int,
     onTabChange: (Int) -> Unit,
 ) {
+    // 左栏默认收起：平板上频谱空间最宝贵，要调设备参数时再展开。
+    // 展开后是挤压式（频谱让位），不是覆盖——覆盖会挡住刚看到的波形。
+    var leftOpen by remember { mutableStateOf(false) }
+
     // 三栏各自贴着屏幕边缘，必须自己消费系统栏 inset，否则左栏标题会被状态栏压住
     Row(
         modifier = Modifier
@@ -218,29 +224,35 @@ private fun TabletLayout(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // 左栏：连接与设备
-        ControlSidePanel(
-            state = state,
-            controller = controller,
-            prefs = prefs,
-            onPrefsChange = onPrefsChange,
-            onClose = { },
-            showClose = false,
-            modifier = Modifier
-                .width(SdrTheme.dimen.drawerRailWidth)
-                .fillMaxHeight()
-        )
-
-        Divider(
-            color = SdrTheme.colors.borderSubtle,
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-        )
+        AnimatedVisibility(
+            visible = leftOpen,
+            enter = expandHorizontally(animationSpec = tween(Motion.Md)),
+            exit = shrinkHorizontally(animationSpec = tween(Motion.Md))
+        ) {
+            Row {
+                ControlSidePanel(
+                    state = state,
+                    controller = controller,
+                    prefs = prefs,
+                    onPrefsChange = onPrefsChange,
+                    onClose = { leftOpen = false },
+                    showClose = true,
+                    modifier = Modifier
+                        .width(SdrTheme.dimen.drawerRailWidth)
+                        .fillMaxHeight()
+                )
+                Divider(
+                    color = SdrTheme.colors.borderSubtle,
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                )
+            }
+        }
 
         // 中栏：频谱 + 调谐
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            TopBar(state = state, onMenuClick = { }, menuOpen = false, showMenu = false)
+            TopBar(state = state, onMenuClick = { leftOpen = !leftOpen }, menuOpen = leftOpen, showMenu = true)
             SpectrumWaterfall(
                 state = state,
                 spectrum = spectrum,
