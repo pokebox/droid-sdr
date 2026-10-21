@@ -49,13 +49,27 @@ android {
         jniLibs.useLegacyPackaging = true
     }
 
-    // P2 阶段接入 native core 时取消注释：
-    // externalNativeBuild {
-    //     cmake {
-    //         path = "../src/CMakeLists.txt"
-    //         version = "3.22.1"
-    //     }
-    // }
+    // native 宿主是可选构建：没编译出 libsdrpp_core.so 时不能拖垮 UI 构建。
+    // 需要时用 ./gradlew assembleDebug -PwithNative 开启，
+    // 前提是先跑 tools/build_native.sh 生成 android_build/native/arm64-v8a。
+    if (project.hasProperty("withNative")) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
+        }
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DANDROID_STL=c++_shared",
+                        "-DSDRPP_HEADLESS=1"
+                    )
+                }
+            }
+        }
+    }
 }
 
 dependencies {

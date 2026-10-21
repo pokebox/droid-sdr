@@ -2,8 +2,10 @@ package org.sdrpp.nativeapp.core
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,7 +44,13 @@ class SdrController : ViewModel() {
 
     val waterfall = WaterfallBuffer(FFT_BINS, WATERFALL_ROWS)
 
-    private val producer: SpectrumProducer = MockSpectrumProducer(bins = FFT_BINS)
+    /**
+     * 有 native core 就用真实设备，否则退回演示数据。
+     * 同一个 APK 在两种情况下都能启动，UI 层不需要任何分支。
+     */
+    private val producer: SpectrumProducer =
+        if (SdrNative.available) NativeSpectrumProducer(FFT_BINS)
+        else MockSpectrumProducer(bins = FFT_BINS)
     private val lineBuffer = ByteArray(FFT_BINS)
     private var renderJob: Job? = null
 
@@ -129,6 +137,10 @@ class SdrController : ViewModel() {
         _uiState.value = cur.copy(
             tuning = st.copy(centerHz = center, vfoOffsetHz = offset)
         )
+        if (SdrNative.available) {
+            SdrNative.setCenterFrequency(center)
+            SdrNative.setVfoOffset(offset)
+        }
     }
 
     /** 双指捏合缩放。锚点频率在缩放过程中保持不动，这是"放大某根信号"的必要条件。 */
@@ -196,6 +208,7 @@ class SdrController : ViewModel() {
             DemodMode.RAW -> 200_000
         }
         _uiState.value = cur.copy(demod = cur.demod.copy(mode = mode, bandwidthHz = bw))
+        if (SdrNative.available) SdrNative.setDemodulation(mode.id, bw)
     }
 
     fun setBandwidth(hz: Int) {
@@ -232,13 +245,20 @@ class SdrController : ViewModel() {
     fun setSampleRate(hz: Int) {
         val cur = _uiState.value
         _uiState.value = cur.copy(source = cur.source.copy(sampleRateHz = hz))
-        reconfigureUntilMs = System.currentTimeMillis() + 1_200
+        if (SdrNative.available) {
+            // 真实设备会真的重启数据流，这里不模拟延迟，由 native 状态回报
+            SdrNative.setSampleRate(hz)
+        } else {
+            reconfigureUntilMs = System.currentTimeMillis() + 1_200
+        }
     }
 
     /** 增益是连续参数，不做重配置中断。 */
     fun setGain(db: Int) {
         val cur = _uiState.value
-        _uiState.value = cur.copy(source = cur.source.copy(gainDb = db.coerceIn(cur.gainRange)))
+        val v = db.coerceIn(cur.gainRange)
+        _uiState.value = cur.copy(source = cur.source.copy(gainDb = v))
+        if (SdrNative.available) SdrNative.setGain(v)
     }
 
     fun setAutoGain(on: Boolean) {
@@ -279,6 +299,22 @@ class SdrController : ViewModel() {
 
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(connection = ConnectionState.Scanning, connectionError = null)
+
+            if (SdrNative.available) {
+                // start() 会阻塞到 source 真正出数据，必须离开主线程
+                val ok = withContext(Dispatchers.IO) { SdrNative.start() }
+                if (!ok) {
+                    reportError(ConnectionError.NoDevice)
+                    return@launch
+                }
+                _uiState.value = _uiState.value.copy(
+                    connection = ConnectionState.Connected,
+                    connectionError = null
+                )
+                return@launch
+            }
+
+            // 无 native 时走演示流程，保证 UI 可完整走查
             delay(700)
             _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
             delay(900)

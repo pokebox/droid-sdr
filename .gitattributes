@@ -1,0 +1,10 @@
+# shell 脚本必须保持 LF：Windows 上 checkout 成 CRLF 后
+# bash 会报 $'\r': command not found
+*.sh text eol=lf
+
+# Gradle / Kotlin 源码统一 LF，避免 diff 噪音
+*.kt text eol=lf
+*.kts text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.md text eol=lf

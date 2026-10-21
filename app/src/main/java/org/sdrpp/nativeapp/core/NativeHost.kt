@@ -1,0 +1,94 @@
+package org.sdrpp.nativeapp.core
+
+import android.util.Log
+
+/**
+ * JNI 宿主。SDR++ 的 C++ core 通过这里被 Kotlin 驱动。
+ *
+ * 设计要点：native 库加载失败不能导致应用启动失败。P1 阶段没有编译 native，
+ * 或者用户装了不带 .so 的构建时，必须优雅退化到演示数据，否则界面直接白屏。
+ * 所以 [available] 是启动时算出来的，不是编译期常量。
+ */
+object SdrNative {
+
+    private const val TAG = "SdrNative"
+
+    /** 加载失败的原因，null 表示可用。UI 的"关于"页可以直接显示它，省去猜。 */
+    val loadError: String?
+
+    val available: Boolean
+
+    init {
+        var err: String? = null
+        try {
+            System.loadLibrary("sdrhost")
+        } catch (t: Throwable) {
+            err = t.message ?: t.javaClass.simpleName
+            Log.w(TAG, "native host unavailable, falling back to demo data: $err")
+        }
+        loadError = err
+        available = err == null
+    }
+
+    /**
+     * 初始化 core。
+     *
+     * @param root 应用私有目录（对应 SDR++ 的 root，插件、配置都在其下）
+     * @param resDir 资源目录（colormaps、bandplans）
+     */
+    external fun initialize(root: String, resDir: String): Boolean
+
+    /** 已加载的信号源模块名列表，来自 ModuleManager。 */
+    external fun availableSources(): Array<String>
+
+    /**
+     * USB 设备句柄。
+     *
+     * Android 不允许 native 直接枚举 /dev/bus/usb，必须先由 Kotlin 侧
+     * UsbManager.requestPermission → openDevice → getFileDescriptor，
+     * 再把 fd 交给 libusb_wrap_sys_device。vid/pid 用于匹配驱动。
+     */
+    external fun setUsbDevice(fd: Int, vid: Int, pid: Int): Boolean
+
+    external fun selectSource(moduleName: String): Boolean
+    external fun start(): Boolean
+    external fun stop()
+
+    external fun setCenterFrequency(hz: Long)
+    external fun setVfoOffset(hz: Long)
+    external fun setSampleRate(hz: Int)
+    external fun setGain(db: Int)
+    external fun setDemodulation(mode: String, bandwidthHz: Int)
+
+    /**
+     * 读一帧 FFT（dBFS）。
+     * @return 实际写入的 bin 数；0 表示本帧无新数据（不要当成静音处理）。
+     */
+    external fun readFft(out: FloatArray): Int
+
+    /** 运行时状态，JSON 字符串（掉帧、采样率、错误）。前端轮询频率 1Hz。 */
+    external fun statusJson(): String
+}
+
+/**
+ * 真实设备的数据源。与 [MockSpectrumProducer] 实现同一接口，
+ * 所以 [SdrController] 不需要知道自己拿的是真数据还是演示数据。
+ */
+class NativeSpectrumProducer(
+    override val bins: Int = SdrController.FFT_BINS
+) : SpectrumProducer {
+
+    private val out = FloatArray(bins)
+    private var lastNonZero = 0
+
+    /** core 的 FFT 输出已经是 dB，范围随前端增益浮动，这里给一个够用的标度。 */
+    override val floorDb: Float = -120f
+    override val ceilingDb: Float = 0f
+
+    override fun next(): FloatArray {
+        val n = SdrNative.readFft(out)
+        if (n > 0) lastNonZero = n
+        // 无新数据时返回上一帧：瀑布会静止，但不会闪成噪声底（那会被误读成断流）。
+        return out
+    }
+}
