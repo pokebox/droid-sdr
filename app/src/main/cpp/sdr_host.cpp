@@ -144,20 +144,6 @@ namespace {
         if (c) { env->ReleaseStringUTFChars(s, c); }
         return out;
     }
-
-    /** 增益拆分：LNA 0–40（8 dB 步进）、VGA 0–62（2 dB 步进）。 */
-    void applyGain(int totalDb) {
-        if (!g_dev) { return; }
-        int lna = totalDb > 40 ? 40 : totalDb;
-        lna = (lna / 8) * 8;
-        int vga = totalDb - lna;
-        if (vga < 0) { vga = 0; }
-        if (vga > 62) { vga = 62; }
-        vga = (vga / 2) * 2;
-        hackrf_set_lna_gain(g_dev, (uint32_t)lna);
-        hackrf_set_vga_gain(g_dev, (uint32_t)vga);
-        LOGI("gain lna=%d vga=%d (requested %d)", lna, vga, totalDb);
-    }
 }
 
 extern "C" {
@@ -285,9 +271,39 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz)
     }
 }
 
+/**
+ * LNA / VGA / AMP / Bias Tee 四个独立控件，直接对应 HackRF 的四个硬件设置。
+ *
+ * 不做"总增益"合成：SDR++ 的模块本来就把它们分开暴露，
+ * 应用层再合成一层会导致同一个硬件参数有两个入口，互相覆盖。
+ */
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setGain(JNIEnv*, jobject, jint db) {
-    applyGain(db);
+Java_org_sdrpp_nativeapp_core_SdrNative_setLnaGain(JNIEnv*, jobject, jint db) {
+    if (!g_dev) { return; }
+    hackrf_set_lna_gain(g_dev, (uint32_t)db);
+    LOGI("lna_gain=%d", db);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setVgaGain(JNIEnv*, jobject, jint db) {
+    if (!g_dev) { return; }
+    hackrf_set_vga_gain(g_dev, (uint32_t)db);
+    LOGI("vga_gain=%d", db);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean on) {
+    if (!g_dev) { return; }
+    hackrf_set_amp_enable(g_dev, on ? 1 : 0);
+    LOGI("amp=%d", on ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on) {
+    if (!g_dev) { return; }
+    // HackRF 的 bias tee 就是「天线端口供电」，API 名是 set_antenna_enable
+    hackrf_set_antenna_enable(g_dev, on ? 1 : 0);
+    LOGI("bias_tee=%d", on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL

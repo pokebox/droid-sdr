@@ -65,9 +65,6 @@ fun ControlSidePanel(
     controller: SdrController,
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
-    pluginNodes: List<UiNode>,
-    onPluginValue: (String, Any) -> Unit,
-    onPluginAction: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     /** 平板常驻侧栏时为 false：没有"收起"这个动作，按钮留着只会误导。 */
@@ -134,26 +131,30 @@ fun ControlSidePanel(
                     .coerceAtLeast(0),
                 onSelect = { controller.setSampleRate(state.sampleRates[it]) }
             )
-            LabeledCombo(
-                label = stringResource(R.string.source_antenna),
-                items = state.availableAntennas,
-                selectedIndex = state.availableAntennas.indexOf(state.source.antenna)
-                    .coerceAtLeast(0),
-                onSelect = { controller.setAntenna(state.availableAntennas[it]) }
-            )
-
+            // 增益严格按 HackRF 模块暴露的控件来：LNA / VGA / AMP 三个独立项。
+            // 不提供"总增益"——原版没有这个抽象，加了就会和这里的控件互相覆盖。
             org.sdrpp.nativeapp.ui.panel.ParameterSlider(
-                label = stringResource(R.string.source_gain),
-                value = state.source.gainDb.toFloat(),
-                min = state.gainRange.first.toFloat(),
-                max = state.gainRange.last.toFloat(),
-                valueText = "${state.source.gainDb} dB",
-                onValueChange = { controller.setGain(it.toInt()) }
+                label = stringResource(R.string.source_lna_gain),
+                value = state.source.lnaGainDb.toFloat(),
+                min = 0f,
+                max = 40f,
+                step = 8f,
+                valueText = "${state.source.lnaGainDb} dB",
+                onValueChange = { controller.setLnaGain(it.toInt()) }
+            )
+            org.sdrpp.nativeapp.ui.panel.ParameterSlider(
+                label = stringResource(R.string.source_vga_gain),
+                value = state.source.vgaGainDb.toFloat(),
+                min = 0f,
+                max = 62f,
+                step = 2f,
+                valueText = "${state.source.vgaGainDb} dB",
+                onValueChange = { controller.setVgaGain(it.toInt()) }
             )
             ToggleRow(
-                label = stringResource(R.string.source_gain_auto),
-                checked = state.source.autoGain,
-                onCheckedChange = { controller.setAutoGain(it) }
+                label = stringResource(R.string.source_amp),
+                checked = state.source.ampEnabled,
+                onCheckedChange = { controller.setAmpEnabled(it) }
             )
             ToggleRow(
                 label = stringResource(R.string.source_bias_tee),
@@ -165,16 +166,9 @@ fun ControlSidePanel(
             ConnectButton(state, controller)
             Spacer(Modifier.height(d.spaceLg))
 
-            // ---------------- 插件参数
-            if (pluginNodes.isNotEmpty()) {
-                Divider(color = c.borderSubtle)
-                SectionHeader(stringResource(R.string.plugin_params))
-                DynamicForm(
-                    nodes = pluginNodes,
-                    onValueChange = onPluginValue,
-                    onAction = onPluginAction
-                )
-            }
+            // 插件参数暂不显示：直连模式下没有插件，之前的示例参数树是假的，
+            // 而且它里面的 "Baseband filter" 与解调区的带宽重复，会误导操作。
+            // 等 P3 把模块 UI 收敛到 SmGui 后，这里换成模块自己上报的控件树。
 
             Divider(color = c.borderSubtle)
 

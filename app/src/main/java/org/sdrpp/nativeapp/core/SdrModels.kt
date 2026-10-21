@@ -38,13 +38,28 @@ enum class ConnectionState { Disconnected, Scanning, Connecting, Connected, Erro
 /** 连接层错误，UI 据此显示可恢复的操作路径。 */
 enum class ConnectionError { UsbPermissionDenied, NoDevice, DeviceBusy, AudioFailure, Unknown }
 
+/**
+ * 信号源参数。
+ *
+ * 严格对齐 SDR++ 的模型：**参数属于模块，不属于应用**。
+ * HackRF 模块暴露的就是 LNA / VGA / AMP 与 bias tee 这几个独立控件，
+ * 没有"总增益"这种合成概念——之前我自造了一个总增益滑杆再拆给 LNA/VGA，
+ * 结果和模块自己的两个滑杆互相打架，这是错的。
+ *
+ * 同理没有 antenna / autoGain：HackRF 没有天线切换接口，也没有硬件 AGC。
+ * 其他模块（如 RTL-SDR 有 Tuner AGC）将来接入时应由模块自己上报可用控件，
+ * 而不是在应用层写死。
+ */
 data class SourceConfig(
     val kind: SourceKind = SourceKind.HACKRF,
     val deviceName: String = "",
     val sampleRateHz: Int = 2_400_000,
-    val gainDb: Int = 24,
-    val autoGain: Boolean = false,
-    val antenna: String = "RX",
+    /** LNA：0–40 dB，步进 8 dB（HackRF 硬件只支持这个粒度）。 */
+    val lnaGainDb: Int = 24,
+    /** VGA：0–62 dB，步进 2 dB。 */
+    val vgaGainDb: Int = 20,
+    /** 前端放大器，约 +14 dB，会明显抬噪底。 */
+    val ampEnabled: Boolean = false,
     val biasTee: Boolean = false
 )
 
@@ -112,7 +127,5 @@ data class SdrUiState(
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
     val signalStrengthDb: Float = -90f,
-    val availableAntennas: List<String> = listOf("RX"),
-    val sampleRates: List<Int> = listOf(2_000_000, 2_400_000, 4_000_000, 8_000_000, 10_000_000, 20_000_000),
-    val gainRange: IntRange = 0..62
+    val sampleRates: List<Int> = listOf(2_000_000, 2_400_000, 4_000_000, 8_000_000, 10_000_000, 20_000_000)
 )

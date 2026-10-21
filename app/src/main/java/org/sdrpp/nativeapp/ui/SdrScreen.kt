@@ -46,7 +46,6 @@ import org.sdrpp.nativeapp.R
 import org.sdrpp.nativeapp.core.ConnectionState
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
-import org.sdrpp.nativeapp.core.UiNode
 import org.sdrpp.nativeapp.ui.chart.SpectrumWaterfall
 import org.sdrpp.nativeapp.ui.drawer.ControlSidePanel
 import org.sdrpp.nativeapp.ui.drawer.UiPrefs
@@ -77,7 +76,6 @@ fun SdrApp(controller: SdrController) {
     val tablet = isTabletWidth()
 
     // 插件参数树。P1 用固定样例验证渲染管线；P2 换成从 JNI 收到的 DrawList 解码结果。
-    val pluginNodes = remember { demoPluginNodes() }
 
     SdrTheme(darkTheme = prefs.darkTheme, tablet = tablet) {
         Surface(modifier = Modifier.fillMaxSize(), color = SdrTheme.colors.bgBase) {
@@ -91,7 +89,6 @@ fun SdrApp(controller: SdrController) {
                     onPrefsChange = { prefs = it },
                     tab = tab,
                     onTabChange = { tab = it },
-                    pluginNodes = pluginNodes
                 )
             } else {
                 PhoneLayout(
@@ -103,7 +100,6 @@ fun SdrApp(controller: SdrController) {
                     onPrefsChange = { prefs = it },
                     tab = tab,
                     onTabChange = { tab = it },
-                    pluginNodes = pluginNodes,
                     panelOpen = panelOpen,
                     onPanelOpenChange = {
                         panelOpen = it
@@ -128,7 +124,6 @@ private fun PhoneLayout(
     onPrefsChange: (UiPrefs) -> Unit,
     tab: Int,
     onTabChange: (Int) -> Unit,
-    pluginNodes: List<UiNode>,
     panelOpen: Boolean,
     onPanelOpenChange: (Boolean) -> Unit
 ) {
@@ -194,9 +189,6 @@ private fun PhoneLayout(
                         controller = controller,
                         prefs = prefs,
                         onPrefsChange = onPrefsChange,
-                        pluginNodes = pluginNodes,
-                        onPluginValue = { _, _ -> },
-                        onPluginAction = { },
                         onClose = { onPanelOpenChange(false) },
                         modifier = Modifier.fillMaxSize()
                     )
@@ -218,7 +210,6 @@ private fun TabletLayout(
     onPrefsChange: (UiPrefs) -> Unit,
     tab: Int,
     onTabChange: (Int) -> Unit,
-    pluginNodes: List<UiNode>
 ) {
     // 三栏各自贴着屏幕边缘，必须自己消费系统栏 inset，否则左栏标题会被状态栏压住
     Row(
@@ -233,9 +224,6 @@ private fun TabletLayout(
             controller = controller,
             prefs = prefs,
             onPrefsChange = onPrefsChange,
-            pluginNodes = pluginNodes,
-            onPluginValue = { _, _ -> },
-            onPluginAction = { },
             onClose = { },
             showClose = false,
             modifier = Modifier
@@ -447,58 +435,3 @@ private fun PanelSlide(visible: Boolean, content: @Composable () -> Unit) {
     }
 }
 
-/**
- * 演示用的插件参数树。
- *
- * 结构与后端 DrawList 解码后的结果完全一致，所以 P2 只需把数据源换掉，
- * 渲染逻辑零改动。字段刻意覆盖了全部控件类型（滑杆/整数滑杆/下拉/复选/文本/按钮/表格）。
- */
-private fun demoPluginNodes(): List<UiNode> = listOf(
-    UiNode.Group(
-        id = "hackrf/rf",
-        title = "RF",
-        children = listOf(
-            UiNode.IntSlider("hackrf/lna", "LNA Gain", 24, 0, 40, " dB"),
-            UiNode.IntSlider("hackrf/vga", "VGA Gain", 20, 0, 62, " dB"),
-            UiNode.Combo(
-                "hackrf/amp",
-                "RF Amp",
-                listOf("Off", "On"),
-                0
-            ),
-            UiNode.Checkbox("hackrf/bias", "Bias tee (3.3 V)", false),
-            UiNode.Combo(
-                "hackrf/rate",
-                "Sample rate",
-                listOf("2 MHz", "4 MHz", "8 MHz", "10 MHz", "20 MHz"),
-                0
-            )
-        )
-    ),
-    UiNode.Group(
-        id = "hackrf/advanced",
-        title = "Advanced",
-        initiallyExpanded = false,
-        children = listOf(
-            UiNode.Slider("hackrf/correction", "Frequency correction", 0f, -50f, 50f, 0.5f),
-            UiNode.Combo("hackrf/decim", "Baseband filter", listOf("Auto", "1.75 MHz", "2.5 MHz", "3.5 MHz"), 0),
-            UiNode.Text("hackrf/note", "Firmware v2.4.0 · serial …c3cd", UiNode.Emphasis.Secondary),
-            UiNode.TextInput("hackrf/antenna_name", "Antenna label", "RX", "optional"),
-            UiNode.Text(
-                "hackrf/warn",
-                "20 MHz needs USB3 and will drop samples on this phone",
-                UiNode.Emphasis.Warning
-            ),
-            UiNode.Button("hackrf/reset", "Reset to defaults")
-        )
-    ),
-    UiNode.Table(
-        id = "hackrf/stats",
-        headers = listOf("Counter", "Value"),
-        rows = listOf(
-            listOf("Transfers", "1 284 003"),
-            listOf("Dropped", "12"),
-            listOf("Overruns", "0")
-        )
-    )
-)

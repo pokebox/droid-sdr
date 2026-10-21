@@ -70,7 +70,14 @@ object SdrNative {
     external fun setCenterFrequency(hz: Long)
     external fun setVfoOffset(hz: Long)
     external fun setSampleRate(hz: Int)
-    external fun setGain(db: Int)
+
+    // 增益是三个独立控件，与 HackRF 模块暴露的 LNA/VGA/AMP 一一对应。
+    // 不存在"总增益"——那是应用层自造的抽象，会和模块参数打架。
+    external fun setLnaGain(db: Int)
+    external fun setVgaGain(db: Int)
+    external fun setAmpEnable(on: Boolean)
+    external fun setBiasTee(on: Boolean)
+
     external fun setDemodulation(mode: String, bandwidthHz: Int)
 
     /**

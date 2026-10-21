@@ -279,27 +279,35 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 增益是连续参数，不做重配置中断。 */
-    fun setGain(db: Int) {
+    /**
+     * LNA / VGA / AMP 是 HackRF 模块的三个**独立**控件，互不合成。
+     * 步进取硬件支持的粒度：LNA 8 dB、VGA 2 dB —— 传任意值也不会更细，
+     * 所以在 UI 层就吸附好，避免用户拖到 23 却实际是 24。
+     */
+    fun setLnaGain(db: Int) {
         val cur = _uiState.value
-        val v = db.coerceIn(cur.gainRange)
-        _uiState.value = cur.copy(source = cur.source.copy(gainDb = v))
-        if (SdrNative.available) SdrNative.setGain(v)
+        val v = (db / 8 * 8).coerceIn(0, 40)
+        _uiState.value = cur.copy(source = cur.source.copy(lnaGainDb = v))
+        if (SdrNative.available) SdrNative.setLnaGain(v)
     }
 
-    fun setAutoGain(on: Boolean) {
+    fun setVgaGain(db: Int) {
         val cur = _uiState.value
-        _uiState.value = cur.copy(source = cur.source.copy(autoGain = on))
+        val v = (db / 2 * 2).coerceIn(0, 62)
+        _uiState.value = cur.copy(source = cur.source.copy(vgaGainDb = v))
+        if (SdrNative.available) SdrNative.setVgaGain(v)
     }
 
-    fun setAntenna(name: String) {
+    fun setAmpEnabled(on: Boolean) {
         val cur = _uiState.value
-        _uiState.value = cur.copy(source = cur.source.copy(antenna = name))
+        _uiState.value = cur.copy(source = cur.source.copy(ampEnabled = on))
+        if (SdrNative.available) SdrNative.setAmpEnable(on)
     }
 
     fun setBiasTee(on: Boolean) {
         val cur = _uiState.value
         _uiState.value = cur.copy(source = cur.source.copy(biasTee = on))
+        if (SdrNative.available) SdrNative.setBiasTee(on)
     }
 
     fun selectSourceKind(kind: SourceKind) {
@@ -370,10 +378,14 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             usbHandle = handle
 
             val started = withContext(Dispatchers.IO) {
-                // 先把参数下发给硬件，再开流；顺序反了会因为默认采样率不匹配而丢样
-                SdrNative.setSampleRate(_uiState.value.source.sampleRateHz)
+                // 先下发源参数再开流，顺序反了会有一段用默认参数采的数据
+                val s = _uiState.value.source
+                SdrNative.setSampleRate(s.sampleRateHz)
+                SdrNative.setLnaGain(s.lnaGainDb)
+                SdrNative.setVgaGain(s.vgaGainDb)
+                SdrNative.setAmpEnable(s.ampEnabled)
+                SdrNative.setBiasTee(s.biasTee)
                 SdrNative.setCenterFrequency(_uiState.value.tuning.vfoHz)
-                SdrNative.setGain(_uiState.value.source.gainDb)
                 SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)
                 SdrNative.start()
             }

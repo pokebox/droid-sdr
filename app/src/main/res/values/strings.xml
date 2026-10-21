@@ -17,6 +17,10 @@
     <string name="source_device">Device</string>
     <string name="source_gain">Gain</string>
     <string name="source_gain_auto">Automatic gain</string>
+    <!-- HackRF 模块暴露的三个独立增益控件，不存在"总增益" -->
+    <string name="source_lna_gain">LNA gain</string>
+    <string name="source_vga_gain">VGA gain</string>
+    <string name="source_amp">RF amplifier</string>
     <string name="source_sample_rate">Sample rate</string>
     <string name="source_antenna">Antenna</string>
     <string name="source_bias_tee">Bias tee</string>

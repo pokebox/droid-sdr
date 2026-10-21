@@ -490,6 +490,7 @@ fun ParameterSlider(
     min: Float,
     max: Float,
     valueText: String,
+    step: Float = 0f,
     onValueChange: (Float) -> Unit
 ) {
     val d = SdrTheme.dimen
@@ -538,6 +539,9 @@ fun ParameterSlider(
                 editing[0] = false
             },
             valueRange = min..max,
+            steps = if (step > 0f) {
+                (((max - min) / step).toInt() - 1).coerceAtLeast(0)
+            } else 0,
             colors = SliderDefaults.colors(
                 thumbColor = c.accentPrimary,
                 activeTrackColor = c.accentPrimary,
