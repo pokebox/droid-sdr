@@ -219,7 +219,13 @@ private fun TabletLayout(
     onTabChange: (Int) -> Unit,
     pluginNodes: List<UiNode>
 ) {
-    Row(modifier = Modifier.fillMaxSize()) {
+    // 三栏各自贴着屏幕边缘，必须自己消费系统栏 inset，否则左栏标题会被状态栏压住
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
         // 左栏：连接与设备
         ControlSidePanel(
             state = state,

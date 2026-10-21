@@ -78,7 +78,12 @@ class NativeSpectrumProducer(
     override val bins: Int = SdrController.FFT_BINS
 ) : SpectrumProducer {
 
-    private val out = FloatArray(bins)
+    /**
+     * 初值必须是噪声底而不是 0。
+     * 0 在 dBFS 里等于满量程，映射到色图高端会是一整片高亮色（Turbo 下是红的），
+     * 看起来像"所有频点都有强信号"——这是最容易被误读的假象。
+     */
+    private val out = FloatArray(bins) { -120f }
     private var lastNonZero = 0
 
     /** core 的 FFT 输出已经是 dB，范围随前端增益浮动，这里给一个够用的标度。 */

@@ -57,9 +57,23 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      * 有 native core 就用真实设备，否则退回演示数据。
      * 同一个 APK 在两种情况下都能启动，UI 层不需要任何分支。
      */
-    private val producer: SpectrumProducer =
-        if (SdrNative.available) NativeSpectrumProducer(FFT_BINS)
-        else MockSpectrumProducer(bins = FFT_BINS)
+    /**
+     * 未连接时用演示数据，连接后切到真实设备。
+     *
+     * 不能无条件用 native：没设备时 readFft 永远返回 0 长度，
+     * 界面会变成一片黑（或者更糟，一片满量程的红），
+     * 而演示数据能让用户在接硬件之前就把布局和交互走查完。
+     */
+    private val mockProducer = MockSpectrumProducer(bins = FFT_BINS)
+    private val nativeProducer: SpectrumProducer? =
+        if (SdrNative.available) NativeSpectrumProducer(FFT_BINS) else null
+
+    private fun currentProducer(): SpectrumProducer =
+        if (_uiState.value.connection == ConnectionState.Connected && nativeProducer != null) {
+            nativeProducer
+        } else {
+            mockProducer
+        }
     private val lineBuffer = ByteArray(FFT_BINS)
     private var renderJob: Job? = null
 
@@ -85,9 +99,10 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 val t0 = System.currentTimeMillis()
 
                 if (t0 >= reconfigureUntilMs) {
-                    val bins = producer.next()
+                    val p = currentProducer()
+                    val bins = p.next()
                     _spectrum.value = bins
-                    WaterfallScale.line(bins, producer.floorDb, producer.ceilingDb, lineBuffer)
+                    WaterfallScale.line(bins, p.floorDb, p.ceilingDb, lineBuffer)
                     waterfall.push(lineBuffer)
 
                     // 峰值保持：每 500ms 衰减 1dB，模拟真实仪器的慢回落
@@ -96,7 +111,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                         val peak = _peakHold.value
                         val next = FloatArray(bins.size)
                         for (i in bins.indices) {
-                            next[i] = max(bins[i], peak[i] - 1f).coerceAtLeast(producer.floorDb)
+                            next[i] = max(bins[i], peak[i] - 1f).coerceAtLeast(p.floorDb)
                         }
                         _peakHold.value = next
                     }
