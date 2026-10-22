@@ -85,6 +85,12 @@ object SdrNative {
     external fun vfoSetSquelch(id: Int, db: Float)
     /** 射频静噪门限（通道功率 dBFS，解调前）；<= -120 关闭。 */
     external fun vfoSetRfSquelch(id: Int, db: Float)
+    /** 静音：只停扬声器，解调与录制照常（与静噪是两回事）。 */
+    external fun vfoSetMuted(id: Int, muted: Boolean)
+    /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */
+    external fun vfoSetRecord(id: Int, on: Boolean, rate: Int)
+    /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
+    external fun vfoRecordPull(id: Int, out: ShortArray): Int
     /** 当前通道功率（dBFS），界面上显示与设门限用。 */
     external fun vfoRfLevel(id: Int): Float
     external fun vfoSetDeemp(id: Int, on: Boolean)

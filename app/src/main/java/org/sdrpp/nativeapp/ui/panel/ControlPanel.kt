@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.sdrpp.nativeapp.core.AudioEncoders
 import org.sdrpp.nativeapp.core.BandPlan
 import org.sdrpp.nativeapp.core.Bookmark
 import org.sdrpp.nativeapp.core.DemodMode
@@ -306,6 +308,15 @@ private fun VfoChip(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
+        if (vfo.recording) {
+            // 录制中：红点常亮。多通道各自独立，没在录的通道不显示。
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(c.danger, CircleShape)
+            )
+        }
         Spacer(Modifier.width(4.dp))
         Text(vfo.mode.label, color = if (selected) c.textPrimary else c.textSecondary, fontSize = 11.sp)
         Spacer(Modifier.width(6.dp))
@@ -410,6 +421,27 @@ fun VfoPanel(
                 label = "${(vfo.volume * 100).toInt()}%",
                 onChange = { controller.setVfoVolume(vfo.id, it) }
             )
+            // 静音 ≠ 静噪：静音只关扬声器，解调与录制照常，所以能"静音 + 后台录音"
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = vfo.muted,
+                    onCheckedChange = { controller.setVfoMuted(vfo.id, it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text(
+                        if (vfo.muted) "已静音（不影响录制）" else "静音",
+                        color = SdrTheme.colors.textPrimary,
+                        style = SdrTheme.type.body
+                    )
+                    Text(
+                        "只停扬声器；解调与录制照常，可后台静默录音",
+                        style = SdrTheme.type.caption,
+                        color = SdrTheme.colors.textTertiary
+                    )
+                }
+            }
         }
         PanelSection("静噪") {
             // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
@@ -593,6 +625,8 @@ fun RecordPanel(
     val ctx = LocalContext.current
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        ChannelAudioRecordSection(state, controller)
+
         PanelSection("IQ 录制") {
             Text(
                 "录制的是解调前的基带 IQ（cs16 WAV，双声道 I/Q），" +
@@ -652,6 +686,136 @@ fun RecordPanel(
             )
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * 通道音频录制。
+ *
+ * 与下面的 IQ 录制是两条独立的路：IQ 是解调前的基带（每 MB 只够几十毫秒），
+ * 这里录的是**该通道解码后的音频**，一分钟只有几 MB。
+ */
+@Composable
+private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrController) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    val vfo = state.selectedVfo
+    val rec = state.channelRec
+
+    PanelSection("通道音频录制") {
+        if (vfo == null) {
+            Text("未连接设备", style = t.caption, color = c.textTertiary)
+            return@PanelSection
+        }
+        Text(
+            "录制 ${vfo.slot + 1} 号通道解码后的音频。静音时照样录（后台静默录音）。",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        Spacer(Modifier.height(8.dp))
+
+        // 格式
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AudioEncoders.Format.entries.forEach { f ->
+                val available = AudioEncoders.isAvailable(f)
+                SmallChip(
+                    label = f.label,
+                    active = rec.format == f.label,
+                    enabled = available && !rec.active
+                ) {
+                    controller.setChannelRecFormat(f, rec.sampleRate)
+                }
+            }
+        }
+        AudioEncoders.Format.entries.firstOrNull { it.label == rec.format }?.let { f ->
+            if (!AudioEncoders.isAvailable(f)) {
+                Text(AudioEncoders.unavailableReason(f), style = t.caption, color = c.warning)
+            }
+        }
+
+        // 采样率（OGG 用 Opus，固定 48k）
+        Spacer(Modifier.height(6.dp))
+        val isOgg = rec.format == "OGG"
+        Text(
+            if (isOgg) "采样率：48 kHz（Opus 固定）" else "采样率",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        if (!isOgg) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(48000, 32000, 24000, 16000).forEach { r ->
+                    SmallChip(
+                        label = "${r / 1000}k" + if (r == 48000) "（原样）" else "",
+                        active = rec.sampleRate == r,
+                        enabled = !rec.active
+                    ) {
+                        controller.setChannelRecFormat(
+                            AudioEncoders.Format.entries.firstOrNull { it.label == rec.format }
+                                ?: AudioEncoders.Format.WAV,
+                            r
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RecordButton(rec.active) { controller.toggleChannelRecording() }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(
+                    if (rec.active) "录制中 · ${rec.format}" else "未录制",
+                    color = if (rec.active) c.danger else c.textSecondary,
+                    style = t.body
+                )
+                if (rec.active) {
+                    Text(elapsed(rec.elapsedMs), color = c.textPrimary, fontSize = 20.sp)
+                    Text(rec.fileName, style = t.caption, color = c.textTertiary)
+                }
+            }
+        }
+        if (!rec.active && rec.path.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = { shareFile(ctx, rec.path) }) {
+                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("分享上一个文件")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallChip(label: String, active: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .background(
+                if (active) c.accentSubtle else c.bgSurfaceRaised,
+                RoundedCornerShape(6.dp)
+            )
+            .border(
+                1.dp,
+                if (active) c.accentPrimary else c.borderSubtle,
+                RoundedCornerShape(6.dp)
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = when {
+                !enabled -> c.textDisabled
+                active -> c.accentPrimary
+                else -> c.textSecondary
+            },
+            fontSize = 11.sp,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+        )
     }
 }
 

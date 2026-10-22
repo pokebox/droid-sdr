@@ -73,6 +73,48 @@ struct AudioRing {
         fill = std::min(AUDIO_RING_FRAMES, fill + frames);
     }
 
+    /** 直接写 stereo_t（录制抽头用）。 */
+    void pushStereo(const dsp::stereo_t* in, int frames) {
+        if (frames <= 0) { return; }
+        if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        pushed += (uint64_t)frames;
+        std::lock_guard<std::mutex> lk(mtx);
+        for (int i = 0; i < frames; i++) {
+            float l = in[i].l;
+            float r = in[i].r;
+            l = l > 1.0f ? 1.0f : (l < -1.0f ? -1.0f : l);
+            r = r > 1.0f ? 1.0f : (r < -1.0f ? -1.0f : r);
+            int idx = (head + i) % AUDIO_RING_FRAMES;
+            buf[2 * idx] = (int16_t)lrintf(l * 32767.0f);
+            buf[2 * idx + 1] = (int16_t)lrintf(r * 32767.0f);
+        }
+        head = (head + frames) % AUDIO_RING_FRAMES;
+        fill = std::min(AUDIO_RING_FRAMES, fill + frames);
+    }
+
+    void flush() {
+        std::lock_guard<std::mutex> lk(mtx);
+        head = 0;
+        fill = 0;
+        std::fill(buf.begin(), buf.end(), (int16_t)0);
+    }
+
+    /** 单环读取（录制用，独立于播放混音）。 */
+    int read(int16_t* out, int maxFrames) {
+        if (maxFrames <= 0) { return 0; }
+        std::lock_guard<std::mutex> lk(mtx);
+        const int n = std::min(maxFrames, fill);
+        if (n <= 0) { return 0; }
+        const int base = (head - fill + AUDIO_RING_FRAMES) % AUDIO_RING_FRAMES;
+        for (int i = 0; i < n; i++) {
+            int idx = (base + i) % AUDIO_RING_FRAMES;
+            out[2 * i] = buf[2 * idx];
+            out[2 * i + 1] = buf[2 * idx + 1];
+        }
+        fill -= n;
+        return n;
+    }
+
     void pushSilence(int frames) {
         if (frames <= 0) { return; }
         pushed += (uint64_t)frames;
@@ -310,7 +352,14 @@ struct Engine::Vfo {
     dsp::sink::Handler<dsp::stereo_t>* sink = nullptr;
     dsp::tap<float> hpfTaps;
 
-    AudioRing audio;                 // 本条链的音频环（覆盖写）
+    AudioRing audio;                 // 播放环（静音时写静音）
+    AudioRing record;                // 录制环：**不受静音影响**，静噪之后的解调结果
+    std::atomic<bool> recEnabled{false};
+    std::atomic<bool> muted{false};
+    int recRate = 48000;
+    dsp::multirate::RationalResampler<dsp::stereo_t>* recResamp = nullptr;
+    std::vector<dsp::stereo_t> recOut;
+    std::mutex recMtx;               // 只保护 recResamp 指针的替换
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};
     std::atomic<bool> sawAudio{false};
@@ -318,6 +367,11 @@ struct Engine::Vfo {
 
     void destroy() {
         if (sink) { sink->stop(); delete sink; sink = nullptr; }
+        {
+            std::lock_guard<std::mutex> lk(recMtx);
+            recEnabled.store(false);
+            if (recResamp) { delete recResamp; recResamp = nullptr; }
+        }
         if (deemp) { deemp->stop(); delete deemp; deemp = nullptr; }
         if (hpf) { hpf->stop(); delete hpf; hpf = nullptr; }
         if (afResamp) { afResamp->stop(); delete afResamp; afResamp = nullptr; }
@@ -826,6 +880,43 @@ void Engine::setVfoSquelch(int id, float db) {
     }
 }
 
+void Engine::setVfoMuted(int id, bool muted) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) { v->muted.store(muted); return; }
+    }
+}
+
+void Engine::setVfoRecord(int id, bool on, int rate) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        std::lock_guard<std::mutex> rl(v->recMtx);
+        v->recEnabled.store(false);
+        if (v->recResamp) { delete v->recResamp; v->recResamp = nullptr; }
+        v->recRate = rate > 0 ? rate : 48000;
+        if (on && v->recRate != AUDIO_SAMPLE_RATE) {
+            auto* rs = new dsp::multirate::RationalResampler<dsp::stereo_t>();
+            rs->init(nullptr, (double)AUDIO_SAMPLE_RATE, (double)v->recRate);
+            // 只借用它的 process()，不参与流式调度，把流缓冲还回去省内存
+            rs->out.free();
+            v->recResamp = rs;
+        }
+        v->recOut.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f});
+        v->record.flush();
+        v->recEnabled.store(on);
+        return;
+    }
+}
+
+int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) { return v->record.read(out, maxFrames); }
+    }
+    return 0;
+}
+
 void Engine::setVfoRfSquelch(int id, float db) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -898,17 +989,41 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     if (gate < 0.0005f) { gate = 0.0f; }
     v->gate = gate;
 
-    const float g = gate * v->p.volume;
-    if (g <= 0.0f) {
-        // 仍然要消耗数据，否则上游会阻塞
+    // 先把静噪之后的样本归一化出来：录制与播放都从这里取
+    static thread_local std::vector<dsp::stereo_t> norm;
+    norm.resize((size_t)count);
+    for (int i = 0; i < count; i++) {
+        norm[i].l = data[i].l * gate;
+        norm[i].r = data[i].r * gate;
+    }
+
+    // ---- 录制抽头 ----
+    // 位置：静噪之后、音量与静音之前。
+    //   静音(mute) 只影响扬声器，录下来的内容不变；
+    //   静噪(squelch) 是解调级的决定，录下来自然也静音 —— 两者不是一回事。
+    if (v->recEnabled.load(std::memory_order_relaxed)) {
+        std::lock_guard<std::mutex> lk(v->recMtx);
+        if (v->recResamp) {
+            if (v->recOut.empty()) { v->recOut.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f}); }
+            int outN = v->recResamp->process(count, norm.data(), v->recOut.data());
+            if (outN > 0) { v->record.pushStereo(v->recOut.data(), outN); }
+        } else {
+            v->record.pushStereo(norm.data(), count);
+        }
+    }
+
+    // ---- 播放 ----
+    if (v->muted.load(std::memory_order_relaxed)) {
+        // 静音：照样推进播放环，只是全是 0，避免时间轴错位
         v->audio.pushSilence(count);
         return;
     }
+    const float g = v->p.volume;
     static thread_local std::vector<float> tmp;
     tmp.resize((size_t)count * 2);
     for (int i = 0; i < count; i++) {
-        tmp[2 * i] = data[i].l * g;
-        tmp[2 * i + 1] = data[i].r * g;
+        tmp[2 * i] = norm[i].l * g;
+        tmp[2 * i + 1] = norm[i].r * g;
     }
     v->audio.push(tmp.data(), count);
 }

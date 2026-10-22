@@ -277,6 +277,28 @@ Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetSquelch(JNIEnv*, jobject, jint id,
 }
 
 JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetMuted(JNIEnv*, jobject, jint id, jboolean muted) {
+    sdr::Engine::get().setVfoMuted(id, muted == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetRecord(JNIEnv*, jobject, jint id, jboolean on, jint rate) {
+    sdr::Engine::get().setVfoRecord(id, on == JNI_TRUE, rate);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint id, jshortArray out) {
+    jsize len = env->GetArrayLength(out);
+    int frames = (int)len / 2;
+    if (frames <= 0) { return 0; }
+    std::vector<int16_t> tmp((size_t)len, 0);
+    int n = sdr::Engine::get().vfoRecordPull(id, tmp.data(), frames);
+    if (n <= 0) { return 0; }
+    env->SetShortArrayRegion(out, 0, n * 2, (const jshort*)tmp.data());
+    return n;
+}
+
+JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetRfSquelch(JNIEnv*, jobject, jint id, jfloat db) {
     sdr::Engine::get().setVfoRfSquelch(id, db);
 }

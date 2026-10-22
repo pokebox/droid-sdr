@@ -46,6 +46,8 @@ struct VfoParams {
     double freqHz = 100000000.0;
     double bandwidthHz = 12500.0;
     float volume = 0.7f;
+    /** 静音（只影响扬声器，不影响录制）。 */
+    bool muted = false;
     /** 音频静噪门限（dBFS，解调后 RMS）。<= -120 表示关闭。 */
     float squelchDb = -120.0f;
     /** 射频静噪门限（dBFS，通道功率，解调前）。<= -120 表示关闭。 */
@@ -89,6 +91,12 @@ public:
     void setVfoSquelch(int id, float db);
     /** 射频静噪：解调前按通道功率门限切断信号（对讲机的静噪行为）。 */
     void setVfoRfSquelch(int id, float db);
+    /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
+    void setVfoMuted(int id, bool muted);
+    /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */
+    void setVfoRecord(int id, bool on, int rate);
+    /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
+    int vfoRecordPull(int id, int16_t* out, int maxFrames);
     /** 当前通道功率（dBFS），供界面显示与设门限。 */
     float vfoRfLevel(int id);
     void setVfoDeemp(int id, bool on);

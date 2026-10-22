@@ -95,13 +95,17 @@ data class VfoState(
     val rfSquelchDb: Float = -120f,
     /** 当前通道功率（dBFS），只读，用来看着调门限。 */
     val rfLevelDb: Float = -140f,
+    /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
+    val muted: Boolean = false,
     val deemp: Boolean = true,
     val levelDb: Float = -140f,
     /**
      * 本条通道的调谐粒度（Hz）。拖动/点选频谱时按它吸附，
      * 每个 VFO 独立——多通道时通常一路听广播（100k）、一路对讲（12.5k）。
      */
-    val stepHz: Long = 1_000L
+    val stepHz: Long = 1_000L,
+    /** 本通道是否正在录音频（只读，由控制器按录制器表刷新，给 VFO 条画红点）。 */
+    val recording: Boolean = false
 ) {
     /** 标记在频谱上的实际位置（SSB 要按边带偏移）。 */
     val markerHz: Long
@@ -137,6 +141,21 @@ data class ViewState(
     val startHz: Long get() = centerHz - spanHz / 2
     val endHz: Long get() = centerHz + spanHz / 2
 }
+
+/**
+ * 通道音频录制的状态。
+ *
+ * [format] 与 [sampleRate] 同时也是"下次录制用什么"的选择值，未录制时也有效。
+ */
+data class ChannelRecording(
+    val active: Boolean = false,
+    val vfoId: Int = -1,
+    val fileName: String = "",
+    val path: String = "",
+    val format: String = "WAV",
+    val sampleRate: Int = 48000,
+    val elapsedMs: Long = 0L
+)
 
 data class RecordingState(
     val active: Boolean = false,
@@ -197,6 +216,8 @@ data class SdrUiState(
     val display: DisplayConfig = DisplayConfig(),
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
+    /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
+    val channelRec: ChannelRecording = ChannelRecording(),
     /** 当前选中 VFO 的音频电平，画电平条用。 */
     val selectedLevelDb: Float = -140f,
     /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */

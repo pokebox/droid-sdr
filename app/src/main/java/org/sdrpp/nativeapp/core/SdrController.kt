@@ -42,6 +42,15 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     private val audio = AudioPlayer()
     private val settings = Settings(app)
 
+    /**
+     * 每通道一个音频录制器（WAV / OGG）。
+     *
+     * 用 map 而不是单个实例：几个通道可以**同时**各录各的，
+     * native 侧每条 VFO 本来就有独立的录制环。
+     */
+    private val recorders = HashMap<Int, ChannelRecorder>()
+    private val recorderRoot = app.filesDir
+
     /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
     private var usbHandle: UsbAccess.Handle? = null
 
@@ -195,9 +204,31 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 val vfos = st.vfos.map { v ->
                     val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
                     val rf = runCatching { SdrNative.vfoRfLevel(v.id) }.getOrDefault(-140f)
-                    v.copy(levelDb = lvl, rfLevelDb = rf)
+                    v.copy(
+                        levelDb = lvl,
+                        rfLevelDb = rf,
+                        recording = recorders.containsKey(v.id)
+                    )
                 }
                 val sel = vfos.firstOrNull { it.id == st.selectedVfoId } ?: vfos.firstOrNull()
+
+                // 选中通道的录制进度；其它通道在后台各录各的
+                val selVfo = st.selectedVfo
+                var chRec = st.channelRec
+                val active = selVfo?.let { recorders[it.id] }
+                chRec = if (active != null) {
+                    chRec.copy(
+                        active = true,
+                        vfoId = selVfo.id,
+                        fileName = active.file?.name ?: chRec.fileName,
+                        path = active.file?.absolutePath ?: chRec.path,
+                        format = active.format.label,
+                        sampleRate = active.sampleRate,
+                        elapsedMs = active.framesWritten * 1000L / active.sampleRate.coerceAtLeast(8000)
+                    )
+                } else {
+                    chRec.copy(active = false, elapsedMs = 0L)
+                }
 
                 var rec = st.recording
                 if (rec.active) {
@@ -210,7 +241,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 _uiState.value = st.copy(
                     vfos = vfos,
                     selectedLevelDb = sel?.levelDb ?: -140f,
-                    recording = rec
+                    recording = rec,
+                    channelRec = chRec
                 )
             }
         }
@@ -413,9 +445,11 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val base = st.selectedVfo?.freqHz ?: st.view.centerHz
         // 新 VFO 放在选中 VFO 右侧 50kHz，SDR++ 新建时也是错开的
         val freq = clampHz(base + 50_000, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        // 落点就按频段表定制式：在调频广播段里新建一路却给 NFM，第一耳朵只有噪声
+        val mode = (if (st.autoBandPlan) BandPlan.modeFor(freq) else null) ?: DemodMode.NFM
         val id = if (SdrNative.available) {
             runCatching {
-                SdrNative.vfoAdd(freq.toDouble(), DemodMode.NFM.nativeId, DemodMode.NFM.defaultBw.toDouble())
+                SdrNative.vfoAdd(freq.toDouble(), mode.nativeId, mode.defaultBw.toDouble())
             }.getOrDefault(-1)
         } else -1
         if (id <= 0) return
@@ -424,7 +458,9 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             id = id,
             slot = slot,
             freqHz = freq,
-            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: DemodMode.NFM.snapHz,
+            mode = mode,
+            bandwidthHz = mode.defaultBw,
+            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
             rfSquelchDb = settings.lastRfSquelchDb
         )
         _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
@@ -434,10 +470,18 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     fun removeVfo(id: Int) {
         val st = _uiState.value
         if (st.vfos.size <= 1) return
+        // 通道没了，它的录制器也得收摊：否则文件一直开着、线程还在空转拉数据
+        recorders.remove(id)?.let { runCatching { it.stop() } }
         if (SdrNative.available) runCatching { SdrNative.vfoRemove(id) }
         val left = st.vfos.filterNot { it.id == id }
         val sel = if (st.selectedVfoId == id) left.first().id else st.selectedVfoId
-        _uiState.value = st.copy(vfos = left, selectedVfoId = sel)
+        _uiState.value = st.copy(
+            vfos = left,
+            selectedVfoId = sel,
+            channelRec = if (st.channelRec.vfoId == id) {
+                st.channelRec.copy(active = false, elapsedMs = 0L)
+            } else st.channelRec
+        )
     }
 
     fun selectVfo(id: Int) {
@@ -501,6 +545,69 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * 静音：只让扬声器闭嘴。
+     *
+     * **不是静噪**：解调照常跑，录制抽头在静音之前取数，所以"静音 + 录制"能后台录。
+     */
+    fun setVfoMuted(id: Int, muted: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(muted = muted) else it })
+        if (SdrNative.available) SdrNative.vfoSetMuted(id, muted)
+        persist()
+    }
+
+    /** 选择通道音频录制的格式/采样率（未录制时也能改，作为下次的默认值）。 */
+    fun setChannelRecFormat(format: AudioEncoders.Format, rate: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            channelRec = st.channelRec.copy(format = format.label, sampleRate = rate)
+        )
+    }
+
+    /**
+     * 开始/停止**当前选中通道**的音频录制。
+     *
+     * 其它通道的录制不受影响——每通道一个录制器，可以同时录多路。
+     */
+    fun toggleChannelRecording() {
+        val st = _uiState.value
+        val vfo = st.selectedVfo ?: return
+
+        recorders[vfo.id]?.let { r ->
+            r.stop()
+            recorders.remove(vfo.id)
+            _uiState.value = _uiState.value.copy(
+                channelRec = st.channelRec.copy(active = false, elapsedMs = 0L)
+            )
+            return
+        }
+        if (st.connection != ConnectionState.Connected) return
+
+        val format = AudioEncoders.Format.entries.firstOrNull { it.label == st.channelRec.format }
+            ?: AudioEncoders.Format.WAV
+        if (!AudioEncoders.isAvailable(format)) return
+        // Opus 编码器固定 48k，其它速率对 OGG 无意义
+        val rate = if (format == AudioEncoders.Format.OGG) 48000 else st.channelRec.sampleRate
+
+        val rec = ChannelRecorder(recorderRoot)
+        if (!rec.start(vfo.id, format, rate)) return
+        recorders[vfo.id] = rec
+        _uiState.value = _uiState.value.copy(
+            channelRec = ChannelRecording(
+                active = true,
+                vfoId = vfo.id,
+                fileName = rec.file?.name ?: "",
+                path = rec.file?.absolutePath ?: "",
+                format = format.label,
+                sampleRate = rate
+            )
+        )
+    }
+
+    /** 该通道是否正在录音频（给 VFO 选择条画指示点）。 */
+    fun isChannelRecording(vfoId: Int): Boolean = recorders.containsKey(vfoId)
+
     fun setVfoDeemp(id: Int, on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deemp = on) else it })
@@ -515,6 +622,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetVolume(v.id, v.volume)
         SdrNative.vfoSetSquelch(v.id, v.squelchDb)
         SdrNative.vfoSetRfSquelch(v.id, v.rfSquelchDb)
+        SdrNative.vfoSetMuted(v.id, v.muted)
         SdrNative.vfoSetDeemp(v.id, v.deemp)
     }
 
@@ -752,6 +860,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val handle = usbHandle
         usbHandle = null
         viewModelScope.launch(Dispatchers.IO) {
+            recorders.values.forEach { runCatching { it.stop() } }
+            recorders.clear()
             audio.stop()
             // 顺序：先关设备（hackrf_close，否则句柄一直占着，下次 open_by_fd 报"设备被占用"）
             if (SdrNative.available) {
@@ -845,6 +955,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         renderJob?.cancel()
         levelJob?.cancel()
+        recorders.values.forEach { runCatching { it.stop() } }
+        recorders.clear()
         audio.stop()
         if (SdrNative.available) {
             runCatching { SdrNative.release() }
