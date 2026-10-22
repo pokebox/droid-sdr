@@ -412,6 +412,52 @@ fun VfoPanel(
             )
         }
         PanelSection("静噪") {
+            // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
+            // 弱信号不会先放出一片噪声再压掉。
+            val rfOn = vfo.rfSquelchDb > -119f
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = rfOn,
+                    onCheckedChange = { on ->
+                        if (on) {
+                            // 打开时门限设在当前电平**下方** 6dB：立刻能听到，又有调整余地。
+                            // （写成 +6 就等于把门限设在信号之上，一开就静音）
+                            val t = (vfo.rfLevelDb - 6f).coerceIn(-110f, -20f)
+                            controller.setVfoRfSquelch(vfo.id, t)
+                        } else {
+                            controller.setVfoRfSquelch(vfo.id, -120f)
+                        }
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("射频静噪（信号强度）", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(
+                        "当前 ${FreqFormat.db(vfo.rfLevelDb)}" +
+                            if (rfOn) " · 门限 ${FreqFormat.db(vfo.rfSquelchDb)}" else " · 关闭",
+                        style = SdrTheme.type.caption,
+                        color = SdrTheme.colors.textTertiary
+                    )
+                }
+            }
+            if (rfOn) {
+                ValueSlider(
+                    value = vfo.rfSquelchDb,
+                    range = -120f..-20f,
+                    label = FreqFormat.db(vfo.rfSquelchDb),
+                    onChange = { controller.setVfoRfSquelch(vfo.id, it) }
+                )
+                Text(
+                    "解调前按通道功率判定：低于门限直接把信号切断，不出声也没噪声。",
+                    style = SdrTheme.type.caption,
+                    color = SdrTheme.colors.textTertiary
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 音频静噪：解调之后再压，弱信号会先听到一片噪声，适合"能听到就行"的场景
             val on = vfo.squelchDb > -119f
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(
@@ -422,11 +468,14 @@ fun VfoPanel(
                     colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
                 )
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = if (on) "门限 ${FreqFormat.db(vfo.squelchDb)}" else "关闭",
-                    color = SdrTheme.colors.textSecondary,
-                    style = SdrTheme.type.body
-                )
+                Column {
+                    Text("音频静噪", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(
+                        if (on) "门限 ${FreqFormat.db(vfo.squelchDb)}" else "关闭",
+                        style = SdrTheme.type.caption,
+                        color = SdrTheme.colors.textTertiary
+                    )
+                }
             }
             if (on) {
                 ValueSlider(

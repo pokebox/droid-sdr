@@ -269,6 +269,55 @@ int main() {
     check(rmsEarly > 0.02, "持续信号有音频", buf);
     check(rmsLate < rmsEarly * 1.35, "连播 3 圈幅度不增长（音频环不累加）", buf);
 
+    // 射频静噪：门限高于信号电平时必须安静，调回去必须立刻恢复。
+    // 判据是解调后音频的 rms——静噪在解调前切断，解调器收到的就是零。
+    e.setVfoMode(vfo1, sdr::DEMOD_NFM);
+    e.setVfoBandwidth(vfo1, 12'500);
+    e.setVfoRfSquelch(vfo1, -120.0f);
+    double rmsOpenA = 0.0;
+    for (int i = 0; i < 40; i++) {
+        for (int n = 0; n < perIter; n += block) {
+            genFm(iq, block, t, 100'000.0, 2500.0, 1000.0, 0.35);
+            t += (double)block / SR;
+            e.onIq(iq.data(), block);
+        }
+        double r; int zc;
+        measure(audio, 960, r, zc);
+        if (i >= 20) { rmsOpenA = std::max(rmsOpenA, r); }
+    }
+    snprintf(buf, sizeof(buf), "(rf=%.1f dBFS, rms=%.4f)", e.vfoRfLevel(vfo1), rmsOpenA);
+    check(rmsOpenA > 0.02, "射频静噪关闭时正常出声", buf);
+
+    e.setVfoRfSquelch(vfo1, 0.0f);          // 0 dBFS 门限：任何真实信号都在它之下
+    double rmsMuted = 0.0;
+    for (int i = 0; i < 40; i++) {
+        for (int n = 0; n < perIter; n += block) {
+            genFm(iq, block, t, 100'000.0, 2500.0, 1000.0, 0.35);
+            t += (double)block / SR;
+            e.onIq(iq.data(), block);
+        }
+        double r; int zc;
+        measure(audio, 960, r, zc);
+        if (i >= 30) { rmsMuted = std::max(rmsMuted, r); }
+    }
+    snprintf(buf, sizeof(buf), "(rms=%.5f)", rmsMuted);
+    check(rmsMuted < 0.005, "射频静噪门限高于信号时完全静音", buf);
+
+    e.setVfoRfSquelch(vfo1, -120.0f);
+    double rmsBack = 0.0;
+    for (int i = 0; i < 40; i++) {
+        for (int n = 0; n < perIter; n += block) {
+            genFm(iq, block, t, 100'000.0, 2500.0, 1000.0, 0.35);
+            t += (double)block / SR;
+            e.onIq(iq.data(), block);
+        }
+        double r; int zc;
+        measure(audio, 960, r, zc);
+        if (i >= 20) { rmsBack = std::max(rmsBack, r); }
+    }
+    snprintf(buf, sizeof(buf), "(rms=%.4f)", rmsBack);
+    check(rmsBack > 0.02, "关掉射频静噪后恢复出声", buf);
+
     // 录制
     const char* path = "/tmp/iq_selftest.wav";
     remove(path);

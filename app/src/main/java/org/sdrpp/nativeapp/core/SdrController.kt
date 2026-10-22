@@ -194,7 +194,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
                 val vfos = st.vfos.map { v ->
                     val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
-                    v.copy(levelDb = lvl)
+                    val rf = runCatching { SdrNative.vfoRfLevel(v.id) }.getOrDefault(-140f)
+                    v.copy(levelDb = lvl, rfLevelDb = rf)
                 }
                 val sel = vfos.firstOrNull { it.id == st.selectedVfoId } ?: vfos.firstOrNull()
 
@@ -423,7 +424,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             id = id,
             slot = slot,
             freqHz = freq,
-            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: DemodMode.NFM.snapHz
+            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: DemodMode.NFM.snapHz,
+            rfSquelchDb = settings.lastRfSquelchDb
         )
         _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
         applyVfoSettings(vfo)
@@ -483,6 +485,22 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * 射频静噪门限（解调前的通道功率）。
+     *
+     * 与音频静噪的区别：音频静噪是在"已经解调出来、有噪声"之后再压掉，
+     * 弱信号时仍会先听到一片噪声；射频静噪在解调前就切断，弱信号直接不出声，
+     * 这是对讲机的手感。
+     */
+    fun setVfoRfSquelch(id: Int, db: Float) {
+        val st = _uiState.value
+        val v = db.coerceIn(-120f, -10f)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(rfSquelchDb = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetRfSquelch(id, v)
+        settings.lastRfSquelchDb = v
+        persist()
+    }
+
     fun setVfoDeemp(id: Int, on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deemp = on) else it })
@@ -496,6 +514,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetMode(v.id, v.mode.nativeId)
         SdrNative.vfoSetVolume(v.id, v.volume)
         SdrNative.vfoSetSquelch(v.id, v.squelchDb)
+        SdrNative.vfoSetRfSquelch(v.id, v.rfSquelchDb)
         SdrNative.vfoSetDeemp(v.id, v.deemp)
     }
 

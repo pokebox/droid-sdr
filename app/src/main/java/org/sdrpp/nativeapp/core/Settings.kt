@@ -60,6 +60,11 @@ class Settings(context: Context) {
         get() = sp.getLong("lastStepHz", 1_000L)
         set(v) = sp.edit().putLong("lastStepHz", v).apply()
 
+    /** 上次用过的射频静噪门限，新开的 VFO 继承。 */
+    var lastRfSquelchDb: Float
+        get() = sp.getFloat("lastRfSquelchDb", -120f)
+        set(v) = sp.edit().putFloat("lastRfSquelchDb", v).apply()
+
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()

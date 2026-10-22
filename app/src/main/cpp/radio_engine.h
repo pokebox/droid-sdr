@@ -46,8 +46,10 @@ struct VfoParams {
     double freqHz = 100000000.0;
     double bandwidthHz = 12500.0;
     float volume = 0.7f;
-    /** 静噪门限（dBFS，音频 RMS）。<= -120 表示关闭。 */
+    /** 音频静噪门限（dBFS，解调后 RMS）。<= -120 表示关闭。 */
     float squelchDb = -120.0f;
+    /** 射频静噪门限（dBFS，通道功率，解调前）。<= -120 表示关闭。 */
+    float rfSquelchDb = -120.0f;
     /** 去加重（仅 FM 有）。 */
     bool deemp = true;
 };
@@ -85,6 +87,10 @@ public:
     void setVfoBandwidth(int id, double hz);
     void setVfoVolume(int id, float v);
     void setVfoSquelch(int id, float db);
+    /** 射频静噪：解调前按通道功率门限切断信号（对讲机的静噪行为）。 */
+    void setVfoRfSquelch(int id, float db);
+    /** 当前通道功率（dBFS），供界面显示与设门限。 */
+    float vfoRfLevel(int id);
     void setVfoDeemp(int id, bool on);
     int vfoCount();
     /** 音频 RMS 电平（dBFS），供 UI 电平条与静噪指示。 */

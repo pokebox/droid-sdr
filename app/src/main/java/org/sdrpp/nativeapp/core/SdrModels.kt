@@ -86,8 +86,15 @@ data class VfoState(
     val mode: DemodMode = DemodMode.NFM,
     val bandwidthHz: Int = DemodMode.NFM.defaultBw,
     val volume: Float = 0.7f,
-    /** 静噪门限 dBFS；-120 表示关闭（对应 SDR++ Squelch "off"）。 */
+    /** 音频静噪门限（解调后 RMS，dBFS）；-120 表示关闭。 */
     val squelchDb: Float = -120f,
+    /**
+     * 射频静噪门限（解调前通道功率，dBFS）；-120 表示关闭。
+     * 这是对讲机那种"信号不够强就不出声"，比音频静噪更早切断，不会有噪声尾巴。
+     */
+    val rfSquelchDb: Float = -120f,
+    /** 当前通道功率（dBFS），只读，用来看着调门限。 */
+    val rfLevelDb: Float = -140f,
     val deemp: Boolean = true,
     val levelDb: Float = -140f,
     /**

@@ -83,6 +83,10 @@ object SdrNative {
     external fun vfoSetBandwidth(id: Int, hz: Double)
     external fun vfoSetVolume(id: Int, v: Float)
     external fun vfoSetSquelch(id: Int, db: Float)
+    /** 射频静噪门限（通道功率 dBFS，解调前）；<= -120 关闭。 */
+    external fun vfoSetRfSquelch(id: Int, db: Float)
+    /** 当前通道功率（dBFS），界面上显示与设门限用。 */
+    external fun vfoRfLevel(id: Int): Float
     external fun vfoSetDeemp(id: Int, on: Boolean)
     external fun vfoLevel(id: Int): Float
 

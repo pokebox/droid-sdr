@@ -176,6 +176,78 @@ private:
     std::vector<int> _rev;
 };
 
+/**
+ * 射频静噪（功率静噪）。对应上游 `dsp/noise_reduction/power_squelch.h`，
+ * 但上游那个文件自己标着 "TODO: Rewrite better!!!!!"，有两处必须补：
+ *
+ * 1. 上游用 `10*log10(平均幅度)` 当门限，刻度既不是 dBFS 也不是 dBm，没法在界面上讲清楚。
+ *    这里改成 `10*log10(均方)` = **通道功率 dBFS**，与界面其它电平同一套刻度。
+ * 2. 上游是硬切（整块置零/整块通过），门限附近会"咔咔"响。这里加渐变保持：
+ *    打开快（0.5）、关闭慢（0.08），听感接近对讲机的静噪尾音。
+ *
+ * 关掉时（门限 <= -119）依然统计电平，界面上要一直能看到当前信号强度。
+ */
+class PowerSquelch : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
+    using base_type = dsp::Processor<dsp::complex_t, dsp::complex_t>;
+
+public:
+    void init(dsp::stream<dsp::complex_t>* in) { base_type::init(in); }
+
+    void setThreshold(float db) { _threshold.store(db); }
+
+    float level() const { return _levelDb.load(); }
+
+    int run() override {
+        int count = base_type::_in->read();
+        if (count < 0) { return -1; }
+
+        const dsp::complex_t* in = base_type::_in->readBuf;
+        dsp::complex_t* dst = base_type::out.writeBuf;
+
+        float acc = 0.0f;
+        for (int i = 0; i < count; i++) {
+            acc += in[i].re * in[i].re + in[i].im * in[i].im;
+        }
+        const float power = acc / (float)count;
+        const float db = 10.0f * log10f(power + 1e-12f);
+
+        // 电平做一阶平滑，界面上的数字才不跳
+        float prev = _levelDb.load();
+        _levelDb.store(prev + (db - prev) * 0.35f);
+
+        const float thr = _threshold.load();
+        const bool open = (thr <= -119.0f) || (db > thr);
+        _open.store(open);
+
+        float g = _gate.load();
+        g += ((open ? 1.0f : 0.0f) - g) * (open ? 0.5f : 0.08f);
+        if (g < 0.002f) { g = 0.0f; }
+        if (g > 0.998f) { g = 1.0f; }
+        _gate.store(g);
+
+        if (g >= 1.0f) {
+            memcpy(dst, in, sizeof(dsp::complex_t) * count);
+        } else if (g <= 0.0f) {
+            memset(dst, 0, sizeof(dsp::complex_t) * count);
+        } else {
+            for (int i = 0; i < count; i++) {
+                dst[i].re = in[i].re * g;
+                dst[i].im = in[i].im * g;
+            }
+        }
+
+        base_type::_in->flush();
+        if (!base_type::out.swap(count)) { return -1; }
+        return count;
+    }
+
+private:
+    std::atomic<float> _threshold{-120.0f};
+    std::atomic<float> _levelDb{-140.0f};
+    std::atomic<float> _gate{1.0f};
+    std::atomic<bool> _open{true};
+};
+
 /** SDR++ 的 RAW 解调：把 IQ 直接当双声道放出来（I 左 / Q 右）。 */
 class RawDemod : public dsp::Processor<dsp::complex_t, dsp::stereo_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::stereo_t>;
@@ -230,6 +302,7 @@ struct Engine::Vfo {
     dsp::stream<dsp::complex_t> in;
 
     dsp::channel::RxVFO* rx = nullptr;
+    PowerSquelch* squelch = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
     dsp::multirate::RationalResampler<dsp::stereo_t>* afResamp = nullptr;
     dsp::filter::FIR<dsp::stereo_t, float>* hpf = nullptr;
@@ -238,6 +311,7 @@ struct Engine::Vfo {
     dsp::tap<float> hpfTaps;
 
     AudioRing audio;                 // 本条链的音频环（覆盖写）
+    std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};
     std::atomic<bool> sawAudio{false};
     float gate = 1.0f;
@@ -248,6 +322,7 @@ struct Engine::Vfo {
         if (hpf) { hpf->stop(); delete hpf; hpf = nullptr; }
         if (afResamp) { afResamp->stop(); delete afResamp; afResamp = nullptr; }
         if (demod) { demod->stop(); delete demod; demod = nullptr; }
+        if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
         if (rx) { rx->stop(); delete rx; rx = nullptr; }
         dsp::taps::free(hpfTaps);
     }
@@ -620,6 +695,12 @@ void Engine::rebuildVfo(Vfo* v) {
     v->rx = new dsp::channel::RxVFO();
     v->rx->init(&v->in, sr, ifRate, bw, offset);
 
+    // 射频静噪接在 RxVFO 之后、解调之前（与上游 radio 模块的 IF 链位置一致）
+    v->squelch = new PowerSquelch();
+    v->squelch->init(nullptr);
+    v->squelch->setInput(&v->rx->out);
+    v->squelch->setThreshold(v->p.rfSquelchDb);
+
     switch (v->p.mode) {
         case DEMOD_WFM:
             v->demod = new dsp::demod::BroadcastFM(nullptr, bw / 2.0, ifRate, true, true);
@@ -659,7 +740,7 @@ void Engine::rebuildVfo(Vfo* v) {
             v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, true);
             break;
     }
-    v->demod->setInput(&v->rx->out);
+    v->demod->setInput(&v->squelch->out);
 
     v->afResamp = new dsp::multirate::RationalResampler<dsp::stereo_t>();
     v->afResamp->init(nullptr, ifRate, AUDIO_SAMPLE_RATE);
@@ -680,6 +761,7 @@ void Engine::rebuildVfo(Vfo* v) {
     v->sink->setInput(&v->deemp->out);
 
     v->rx->start();
+    v->squelch->start();
     v->demod->start();
     v->afResamp->start();
     v->hpf->start();
@@ -742,6 +824,26 @@ void Engine::setVfoSquelch(int id, float db) {
     for (auto& v : _vfos) {
         if (v->id == id) { v->p.squelchDb = db; }
     }
+}
+
+void Engine::setVfoRfSquelch(int id, float db) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        v->p.rfSquelchDb = db;
+        if (v->squelch) { v->squelch->setThreshold(db); }
+        return;
+    }
+}
+
+float Engine::vfoRfLevel(int id) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) {
+            return v->squelch ? v->squelch->level() : -140.0f;
+        }
+    }
+    return -140.0f;
 }
 
 void Engine::setVfoDeemp(int id, bool on) {
