@@ -666,7 +666,9 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 vfos = vfos,
                 selectedVfoId = if (id > 0) id else -1,
                 hwCenterHz = hwCenter,
-                view = ViewState(centerHz = firstFreq, spanHz = st.sampleRateHz.toLong())
+                // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
+                // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
+                view = ViewState(centerHz = hwCenter, spanHz = st.sampleRateHz.toLong())
             )
             vfos.firstOrNull()?.let { applyVfoSettings(it) }
 

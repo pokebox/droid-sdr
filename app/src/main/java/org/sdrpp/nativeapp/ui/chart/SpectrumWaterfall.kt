@@ -258,10 +258,18 @@ fun SpectrumWaterfall(
             // 不触发重组与重新测量布局（20Hz 重组整棵树就是"滑动卡"的来源）。
             val f = controller.frame.value
             if (connected && f.bins.size > 1) {
+                // 曲线、瀑布、VFO 标记必须用**同一套坐标**：都从"显示窗口"映射到屏幕。
+                // 之前曲线按整段采样带宽铺满，缩放/平移时就和瀑布、标记错开。
+                val bandStart = st.hwCenterHz - st.sampleRateHz / 2
+                val binsPerHz = f.bins.size.toDouble() / st.sampleRateHz.toDouble().coerceAtLeast(1.0)
+                val binFrom = ((st.view.startHz - bandStart) * binsPerHz).toFloat()
+                val binTo = ((st.view.endHz - bandStart) * binsPerHz).toFloat()
                 if (f.peak.size == f.bins.size) {
-                    drawSpectrumPath(f.peak, f.floorDb, f.ceilDb, chart.peakHold, fftTop, fftH, w, 1f)
+                    drawSpectrumPath(f.peak, f.floorDb, f.ceilDb, binFrom, binTo,
+                        chart.peakHold, fftTop, fftH, w, 1f)
                 }
-                drawSpectrumPath(f.bins, f.floorDb, f.ceilDb, chart.fftLine, fftTop, fftH, w, 1.4f)
+                drawSpectrumPath(f.bins, f.floorDb, f.ceilDb, binFrom, binTo,
+                    chart.fftLine, fftTop, fftH, w, 1.4f)
             } else {
                 drawEmptyLabel(textMeasurer, w, fftTop, fftH, colors.textTertiary)
             }
@@ -394,6 +402,8 @@ private fun DrawScope.drawSpectrumPath(
     data: FloatArray,
     floorDb: Float,
     ceilDb: Float,
+    binFrom: Float,
+    binTo: Float,
     color: Color,
     top: Float,
     height: Float,
@@ -401,22 +411,35 @@ private fun DrawScope.drawSpectrumPath(
     strokeWidth: Float
 ) {
     val n = data.size
-    if (n < 2) return
+    if (n < 2 || binTo <= binFrom || width < 2f) return
 
-    // 每像素列取平均，而不是"隔几个点连一段"。
-    // 4096 点逐点连线时，噪声的逐点起伏会画出密密麻麻的毛刺，看起来像整屏都被线铺满；
-    // 按列平均后一列一个点，趋势清楚、线条也细。
+    // 每像素列取平均：4096 点逐点连线会把噪声画成一片毛刺。
+    // bin 区间用浮点（缩放后一列可能不足一个 bin），越界部分留空而不是画成横线。
     val cols = width.toInt().coerceIn(2, 2048)
-    val per = n.toFloat() / cols
+    val per = (binTo - binFrom) / cols
     val path = Path()
+    var started = false
     for (c in 0 until cols) {
-        val from = (c * per).toInt().coerceIn(0, n - 1)
-        val to = ((c + 1) * per).toInt().coerceIn(from + 1, n)
+        val f0 = binFrom + c * per
+        val f1 = f0 + per
+        val a = kotlin.math.floor(f0).toInt().coerceAtLeast(0)
+        val bRaw = kotlin.math.ceil(f1).toInt().coerceAtLeast(a + 1)
+        val b = bRaw.coerceAtMost(n)
+        if (a >= n || b <= a) {
+            // 视口伸到采样带宽之外：断开，不要连成一条假的基线
+            started = false
+            continue
+        }
         var sum = 0f
-        for (i in from until to) { sum += data[i] }
+        for (i in a until b) { sum += data[i] }
         val x = c.toFloat()
-        val y = dbToY(sum / (to - from), floorDb, ceilDb, top, height)
-        if (c == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        val y = dbToY(sum / (b - a), floorDb, ceilDb, top, height)
+        if (!started) {
+            path.moveTo(x, y)
+            started = true
+        } else {
+            path.lineTo(x, y)
+        }
     }
     drawPath(path, color, style = Stroke(width = strokeWidth))
 }
