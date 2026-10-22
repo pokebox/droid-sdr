@@ -3,13 +3,11 @@ package org.sdrpp.nativeapp.ui.panel
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,596 +19,735 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FiberManualRecord
-import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.sdrpp.nativeapp.R
+import androidx.compose.ui.unit.sp
+import org.sdrpp.nativeapp.core.Bookmark
 import org.sdrpp.nativeapp.core.DemodMode
 import org.sdrpp.nativeapp.core.FreqFormat
-import org.sdrpp.nativeapp.core.STEP_STEPS_HZ
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
-import org.sdrpp.nativeapp.core.stepLabel
+import org.sdrpp.nativeapp.core.VfoState
+import org.sdrpp.nativeapp.core.normalizeDb
+import org.sdrpp.nativeapp.core.vfoColor
 import org.sdrpp.nativeapp.ui.theme.SdrTheme
-import androidx.compose.ui.res.stringResource
-import kotlin.math.roundToLong
+import java.io.File
 
 /**
- * 调谐条：频率大字 + 步进档位 + 加减按钮。
+ * 大字号频率读数 + 步进 + 直接输入。
  *
- * 这是全屏第二重要的区域（第一是频谱），所以放在控制区顶部常驻，
- * 不随 Tab 切换而消失——用户在任何 Tab 下都要能立刻改频率。
+ * 与 SDR++ 一样，读数是最显眼的元素：调台时眼睛盯着的是频率，不是频谱。
+ * 分级字号（MHz 整数 / kHz 小数）让"跨频段"和"细调"都能一眼读出来。
  */
 @Composable
-fun TuningBar(
+fun FrequencyHeader(
     state: SdrUiState,
     controller: SdrController,
     modifier: Modifier = Modifier
 ) {
-    val d = SdrTheme.dimen
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    val vfo = state.selectedVfo
+    val hz = vfo?.freqHz ?: state.view.centerHz
+    val parts = FreqFormat.forDisplay(hz)
 
-    var stepIndex by remember { mutableStateOf(5) }  // 默认 10 kHz
-    var editOpen by remember { mutableStateOf(false) }
-    val step = STEP_STEPS_HZ[stepIndex.coerceIn(0, STEP_STEPS_HZ.lastIndex)]
-
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(c.bgSurface)
-            .padding(horizontal = d.spaceLg, vertical = d.spaceSm)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            // 频率读数：major 与 minor 分级排版，minor 用 0.62 倍字号，噪点少且层级清晰
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { editOpen = true },
-                verticalAlignment = Alignment.Bottom
-            ) {
-                val parts = FreqFormat.forDisplay(state.tuning.vfoHz)
-                Text(
-                    text = parts.major,
-                    style = t.freqDisplay,
-                    color = c.textPrimary,
-                    maxLines = 1
-                )
-                Text(
-                    text = "." + parts.minor,
-                    style = t.freqDisplay.copy(fontSize = t.freqDisplay.fontSize * 0.62f),
-                    color = c.textPrimary.copy(alpha = 0.78f),
-                    maxLines = 1
-                )
-                Spacer(Modifier.width(d.spaceSm))
-                Text(
-                    text = parts.unit,
-                    style = t.label,
-                    color = c.textSecondary,
-                    modifier = Modifier.padding(bottom = d.spaceSm)
-                )
-            }
-
-            IconButton(onClick = { controller.stepBy(-step) }) {
-                Icon(
-                    Icons.Default.Remove,
-                    contentDescription = stringResource(R.string.spectrum_center),
-                    tint = c.textPrimary,
-                    modifier = Modifier.size(d.iconLg)
-                )
-            }
-            IconButton(onClick = { controller.stepBy(step) }) {
-                Icon(
-                    Icons.Default.Add,
-                    contentDescription = stringResource(R.string.spectrum_center),
-                    tint = c.textPrimary,
-                    modifier = Modifier.size(d.iconLg)
-                )
-            }
-        }
-
-        // 步进档位：横向滚动，选中项 12% accent 底
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(d.spaceXs)
-        ) {
-            STEP_STEPS_HZ.forEachIndexed { i, hz ->
-                val selected = i == stepIndex
-                Box(
-                    modifier = Modifier
-                        .height(28.dp)
-                        .background(
-                            if (selected) c.accentPrimary.copy(alpha = 0.12f) else c.bgSurfaceRaised,
-                            RoundedCornerShape(d.radiusXs)
-                        )
-                        .then(
-                            if (selected) Modifier.border(
-                                1.dp, c.accentPrimary.copy(alpha = 0.35f),
-                                RoundedCornerShape(d.radiusXs)
-                            ) else Modifier
-                        )
-                        .clickable { stepIndex = i }
-                        .padding(horizontal = d.spaceSm),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = stepLabel(hz),
-                        style = t.caption.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
-                        color = if (selected) c.accentPrimary else c.textSecondary
-                    )
-                }
-            }
-        }
-    }
-
-    if (editOpen) {
-        FrequencyInputDialog(
-            initial = state.tuning.vfoHz,
-            onDismiss = { editOpen = false },
-            onConfirm = { text ->
-                editOpen = false
-                controller.parseAndGoto(text)
-            }
-        )
-    }
-}
-
-@Composable
-private fun FrequencyInputDialog(
-    initial: Long,
-    onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
-) {
-    var text by remember { mutableStateOf(String.format("%.3f", initial / 1_000_000.0)) }
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.spectrum_center), style = t.title) },
-        text = {
-            Column {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    textStyle = t.freqCompact,
-                    supportingText = {
-                        Text("MHz", style = t.caption, color = c.textTertiary)
-                    }
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(text) }) {
-                Text(stringResource(R.string.action_apply), color = c.accentPrimary)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel), color = c.textSecondary)
-            }
-        },
-        containerColor = c.bgOverlay
-    )
-}
-
-/** 解调模式选择：横向 chips，不做下拉——模式切换是高频操作，两步变一步。 */
-@Composable
-fun ModeSelector(
-    state: SdrUiState,
-    controller: SdrController,
-    modifier: Modifier = Modifier
-) {
-    val d = SdrTheme.dimen
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
+    var stepHz by remember { mutableStateOf(1_000L) }
+    var editing by remember { mutableStateOf(false) }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = d.spaceLg),
-        horizontalArrangement = Arrangement.spacedBy(d.spaceXs),
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        DemodMode.entries.forEach { mode ->
-            val selected = state.demod.mode == mode
-            Box(
-                modifier = Modifier
-                    .height(d.segmentHeight)
-                    .background(
-                        if (selected) c.accentPrimary.copy(alpha = 0.14f) else c.bgSurfaceRaised,
-                        RoundedCornerShape(d.radiusSm)
-                    )
-                    .then(
-                        if (selected) Modifier.border(
-                            1.dp, c.accentPrimary.copy(alpha = 0.4f), RoundedCornerShape(d.radiusSm)
-                        ) else Modifier
-                    )
-                    .clickable { controller.setDemodMode(mode) }
-                    .padding(horizontal = d.spaceMd),
-                contentAlignment = Alignment.Center
-            ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = mode.shortLabel,
-                    style = t.label.copy(
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    ),
-                    color = if (selected) c.accentPrimary else c.textSecondary
+                    text = parts.major,
+                    color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+                Text(
+                    text = "." + parts.minor,
+                    color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+                Text(
+                    text = " " + parts.unit,
+                    color = c.textTertiary,
+                    style = t.caption,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
+                if (vfo != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = vfo.mode.label,
+                        color = c.textSecondary,
+                        style = t.caption,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                }
+            }
+            Text(
+                text = buildString {
+                    append("带宽 ").append(FreqFormat.bandwidth(vfo?.bandwidthHz ?: 0))
+                    append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
+                    append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
+                },
+                color = c.textTertiary,
+                style = t.caption,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        // 步进选择
+        StepSelector(stepHz) { stepHz = it }
+        Spacer(Modifier.width(6.dp))
+        StepButton("−") { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
+        Spacer(Modifier.width(4.dp))
+        StepButton("+") { vfo?.let { controller.stepVfo(it.id, stepHz) } }
+        Spacer(Modifier.width(4.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clickable { editing = true },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+        }
+    }
+
+    if (editing) {
+        var text by remember { mutableStateOf(String.format(java.util.Locale.US, "%.6f", hz / 1e6)) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("输入频率") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        singleLine = true,
+                        label = { Text("MHz / kHz / Hz") },
+                        isError = !controller.parseAndGoto(text) &&
+                            text.isNotBlank() && text.toDoubleOrNull() == null
+                    )
+                    Text(
+                        "直接回车按 MHz 解释；带单位（如 145.5 MHz、433920 kHz）按单位换算。",
+                        style = t.caption,
+                        color = c.textTertiary,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (controller.parseAndGoto(text)) editing = false
+                }) { Text("跳转") }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } }
+        )
+    }
+}
+
+@Composable
+private fun StepButton(label: String, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
+    val c = SdrTheme.colors
+    val options = listOf(100L, 1_000L, 5_000L, 12_500L, 25_000L, 100_000L, 1_000_000L)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            modifier = Modifier
+                .height(36.dp)
+                .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
+                .clickable { open = true }
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(stepShort(stepHz), color = c.textSecondary, fontSize = 11.sp)
+        }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { o ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(stepShort(o)) },
+                    onClick = { onSelect(o); open = false }
                 )
             }
         }
     }
 }
 
-/** 解调 Tab：模式 + 带宽/静噪/音量 + 开关。 */
+private fun stepShort(hz: Long): String = when {
+    hz >= 1_000_000 -> "${hz / 1_000_000}M"
+    hz >= 1_000 -> "${hz / 1_000}k"
+    else -> "$hz"
+}
+
+/**
+ * VFO 选择条。
+ *
+ * 多通道时这块是"哪一路在响"的唯一入口：点选切换、×删除、+新增。
+ * 序号与颜色和瀑布上的标记一一对应。
+ */
 @Composable
-fun DemodTab(
+fun VfoStrip(
     state: SdrUiState,
     controller: SdrController,
     modifier: Modifier = Modifier
 ) {
-    val d = SdrTheme.dimen
-
-    Column(
+    val c = SdrTheme.colors
+    Row(
         modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Spacer(Modifier.height(d.spaceSm))
-        ModeSelector(state, controller)
-        Spacer(Modifier.height(d.spaceSm))
-
-        ParameterSlider(
-            label = stringResource(R.string.demod_bandwidth),
-            value = state.demod.bandwidthHz.toFloat(),
-            min = 100f,
-            max = 250_000f,
-            valueText = FreqFormat.bandwidth(state.demod.bandwidthHz),
-            onValueChange = { controller.setBandwidth(it.roundToLong().toInt()) }
-        )
-        ParameterSlider(
-            label = stringResource(R.string.demod_squelch),
-            value = state.demod.squelchDb,
-            min = -120f,
-            max = 0f,
-            valueText = FreqFormat.db(state.demod.squelchDb),
-            onValueChange = { controller.setSquelch(it) }
-        )
-        ParameterSlider(
-            label = stringResource(R.string.demod_volume),
-            value = state.demod.volume,
-            min = 0f,
-            max = 1f,
-            valueText = FreqFormat.percent(state.demod.volume),
-            onValueChange = { controller.setVolume(it) }
-        )
-
-        ToggleRow(
-            label = stringResource(R.string.demod_agc),
-            checked = state.demod.agc,
-            onCheckedChange = { controller.setAgc(it) }
-        )
-        ToggleRow(
-            label = stringResource(R.string.demod_snap),
-            checked = state.demod.snapToGrid,
-            onCheckedChange = { controller.setSnapToGrid(it) }
-        )
-        Spacer(Modifier.height(d.spaceLg))
+        state.vfos.forEach { v ->
+            VfoChip(
+                vfo = v,
+                selected = v.id == state.selectedVfoId,
+                onClick = { controller.selectVfo(v.id) },
+                onRemove = { controller.removeVfo(v.id) }
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
+                .clickable(enabled = state.vfos.size < SdrController.MAX_VFOS) { controller.addVfo() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.Add,
+                contentDescription = "新增 VFO",
+                tint = if (state.vfos.size < SdrController.MAX_VFOS) c.textSecondary else c.textDisabled,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }
 
-/** 频点 Tab。列表同时是瀑布手势的键盘/读屏等价路径。 */
 @Composable
-fun BookmarksTab(
+private fun VfoChip(
+    vfo: VfoState,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val c = SdrTheme.colors
+    val color = vfoColor(vfo.slot)
+    Row(
+        modifier = Modifier
+            .height(32.dp)
+            .background(if (selected) c.bgSelected else c.bgSurface, RoundedCornerShape(6.dp))
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) color else c.borderSubtle,
+                shape = RoundedCornerShape(6.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(start = 8.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "${vfo.slot + 1}",
+            color = color,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(vfo.mode.label, color = if (selected) c.textPrimary else c.textSecondary, fontSize = 11.sp)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            FreqFormat.compact(vfo.freqHz, 3),
+            color = if (selected) c.textSecondary else c.textTertiary,
+            fontSize = 10.sp
+        )
+        if (selected && vfo.levelDb > -80f) {
+            Spacer(Modifier.width(4.dp))
+            LevelDot(vfo.levelDb)
+        }
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clickable(enabled = selected) { onRemove() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = "删除",
+                tint = if (selected) c.textTertiary else Color.Transparent,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+    }
+}
+
+/** 录音时的小电平点：比数字快，一眼能看出"这一路有没有在响"。 */
+@Composable
+private fun LevelDot(db: Float) {
+    val c = SdrTheme.colors
+    val v = normalizeDb(db, -70f, -10f)
+    Box(
+        modifier = Modifier
+            .size(6.dp)
+            .background(
+                when {
+                    v > 0.85f -> c.danger
+                    v > 0.4f -> c.success
+                    else -> c.textTertiary
+                },
+                RoundedCornerShape(3.dp)
+            )
+    )
+}
+
+/**
+ * 当前 VFO 的解调面板。
+ *
+ * 参数集合与 SDR++ radio 模块严格对应：模式、带宽、静噪、音量、去加重。
+ * 没有 AGC 开关（AGC 是各解调器内部实现，暴露出来只会误导）。
+ */
+@Composable
+fun VfoPanel(
     state: SdrUiState,
     controller: SdrController,
     modifier: Modifier = Modifier
 ) {
-    val d = SdrTheme.dimen
+    val vfo = state.selectedVfo
+    if (vfo == null) {
+        EmptyHint("未连接设备。展开右上角菜单 → 连接 HackRF。")
+        return
+    }
+
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        PanelSection("解调模式") {
+            ModeGrid(vfo.mode) { controller.setVfoMode(vfo.id, it) }
+        }
+        PanelSection("带宽") {
+            ValueSlider(
+                value = vfo.bandwidthHz.toFloat(),
+                range = vfo.mode.minBw.toFloat()..vfo.mode.maxBw.toFloat(),
+                label = FreqFormat.bandwidth(vfo.bandwidthHz),
+                enabled = vfo.mode.minBw != vfo.mode.maxBw,
+                onChange = { controller.setVfoBandwidth(vfo.id, it.toInt()) }
+            )
+        }
+        PanelSection("音量") {
+            ValueSlider(
+                value = vfo.volume,
+                range = 0f..1f,
+                label = "${(vfo.volume * 100).toInt()}%",
+                onChange = { controller.setVfoVolume(vfo.id, it) }
+            )
+        }
+        PanelSection("静噪") {
+            val on = vfo.squelchDb > -119f
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = on,
+                    onCheckedChange = {
+                        controller.setVfoSquelch(vfo.id, if (it) -70f else -120f)
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (on) "门限 ${FreqFormat.db(vfo.squelchDb)}" else "关闭",
+                    color = SdrTheme.colors.textSecondary,
+                    style = SdrTheme.type.body
+                )
+            }
+            if (on) {
+                ValueSlider(
+                    value = vfo.squelchDb,
+                    range = -100f..-20f,
+                    label = FreqFormat.db(vfo.squelchDb),
+                    onChange = { controller.setVfoSquelch(vfo.id, it) }
+                )
+                Text(
+                    "按解调后音频的 RMS 判定，低于门限时静音。",
+                    style = SdrTheme.type.caption,
+                    color = SdrTheme.colors.textTertiary
+                )
+            }
+        }
+        if (vfo.mode.deempAllowed) {
+            PanelSection("去加重") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(
+                        checked = vfo.deemp,
+                        onCheckedChange = { controller.setVfoDeemp(vfo.id, it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        if (vfo.deemp) "50 µs（欧洲/中国 FM 标准）" else "关闭",
+                        color = SdrTheme.colors.textSecondary,
+                        style = SdrTheme.type.body
+                    )
+                }
+            }
+        }
+        PanelSection("电平") {
+            LevelBar(vfo.levelDb)
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun LevelBar(db: Float) {
+    val c = SdrTheme.colors
+    val v = normalizeDb(db, -70f, -10f)
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(6.dp)
+            .background(c.bgSunken, RoundedCornerShape(3.dp))
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(v)
+                .height(6.dp)
+                .background(if (v > 0.85f) c.danger else c.success, RoundedCornerShape(3.dp))
+        )
+    }
+    Text(
+        FreqFormat.db(db),
+        style = SdrTheme.type.caption,
+        color = c.textTertiary,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+/** 模式按钮网格：4 列 × 2 行，与 SDR++ radio 模块的排列一致。 */
+@Composable
+private fun ModeGrid(selected: DemodMode, onSelect: (DemodMode) -> Unit) {
+    val c = SdrTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        DemodMode.entries.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEach { mode ->
+                    val active = mode == selected
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .background(
+                                if (active) c.accentSubtle else c.bgSurfaceRaised,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .border(
+                                1.dp,
+                                if (active) c.accentPrimary else c.borderSubtle,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable { onSelect(mode) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            mode.label,
+                            color = if (active) c.accentPrimary else c.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+                // 最后一行不足 4 个时补空位，保证列宽一致
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 录制
+
+@Composable
+fun RecordPanel(
+    state: SdrUiState,
+    controller: SdrController,
+    modifier: Modifier = Modifier
+) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    val ctx = LocalContext.current
 
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = d.spaceLg, vertical = d.spaceSm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        PanelSection("IQ 录制") {
             Text(
-                text = FreqFormat.compact(state.tuning.vfoHz, 3),
-                style = t.freqSmall,
-                color = c.textSecondary,
-                modifier = Modifier.weight(1f)
+                "录制的是解调前的基带 IQ（cs16 WAV，双声道 I/Q），" +
+                    "中心频率与采样率写在文件名里。这样录下来的信号可以事后用 SDR++ 的 File 源回放，" +
+                    "换带宽、换解调模式重新分析。",
+                style = t.caption,
+                color = c.textTertiary
             )
-            TextButton(onClick = { controller.addBookmark() }) {
-                Icon(
-                    Icons.Default.BookmarkAdd,
-                    contentDescription = null,
-                    modifier = Modifier.size(d.iconSm),
-                    tint = c.accentPrimary
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RecordButton(state.recording.active) { controller.toggleRecording() }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        if (state.recording.active) "录制中" else "空闲",
+                        color = if (state.recording.active) c.danger else c.textSecondary,
+                        style = t.body
+                    )
+                    if (state.recording.active) {
+                        Text(elapsed(state.recording.elapsedMs), color = c.textPrimary, fontSize = 20.sp)
+                    }
+                }
+            }
+            if (state.recording.active) {
+                Spacer(Modifier.height(8.dp))
+                Text(state.recording.fileName, style = t.caption, color = c.textTertiary)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "数据量约 ${estimateMbPerMinute(state.sampleRateHz)} MB/分钟。",
+                    style = t.caption,
+                    color = c.textTertiary
                 )
-                Spacer(Modifier.width(d.spaceXs))
-                Text(stringResource(R.string.action_bookmark_add), color = c.accentPrimary, style = t.label)
             }
         }
 
-        if (state.bookmarks.isEmpty()) {
-            EmptyState(
-                title = stringResource(R.string.action_bookmarks),
-                body = stringResource(R.string.plugin_no_params)
-            )
-        } else {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                state.bookmarks.forEach { b ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = d.listRowTwoLine)
-                            .clickable { controller.recallBookmark(b) }
-                            .padding(horizontal = d.spaceLg),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(FreqFormat.compact(b.frequencyHz, 3), style = t.freqSmall, color = c.textPrimary)
-                            Text(b.mode.shortLabel, style = t.caption, color = c.textTertiary)
-                        }
-                        IconButton(onClick = { controller.removeBookmark(b.id) }) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = null,
-                                tint = c.textTertiary,
-                                modifier = Modifier.size(d.iconMd)
-                            )
-                        }
+        if (state.recording.path.isNotEmpty() && !state.recording.active) {
+            PanelSection("最近一次录制") {
+                Text(File(state.recording.path).name, style = t.caption, color = c.textSecondary)
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { shareFile(ctx, state.recording.path) }) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("分享")
                     }
                 }
             }
         }
+
+        PanelSection("说明") {
+            Text(
+                "· 录制写的是 app 私有目录，不需要存储权限。\n" +
+                    "· 采样率 2 MS/s 时约 23 MB/分钟；提高到 10 MS/s 会到 115 MB/分钟。\n" +
+                    "· 录制与播放并行，录制不影响当前的解调与收听。",
+                style = t.caption,
+                color = c.textTertiary
+            )
+        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
-/** 录音 Tab。 */
+private fun estimateMbPerMinute(sampleRate: Int): Int =
+    (sampleRate.toLong() * 4L * 60L / 1024L / 1024L).toInt()
+
 @Composable
-fun RecordingTab(
+private fun RecordButton(active: Boolean, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Row(
+        modifier = Modifier
+            .height(44.dp)
+            .background(
+                if (active) c.dangerBg else c.bgSurfaceRaised,
+                RoundedCornerShape(8.dp)
+            )
+            .border(1.dp, if (active) c.danger else c.borderDefault, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (active) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+            contentDescription = null,
+            tint = if (active) c.danger else c.textPrimary,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (active) "停止" else "开始录制",
+            color = if (active) c.danger else c.textPrimary,
+            style = SdrTheme.type.body
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 书签
+
+@Composable
+fun BookmarkPanel(
     state: SdrUiState,
     controller: SdrController,
     modifier: Modifier = Modifier
 ) {
-    val d = SdrTheme.dimen
     val c = SdrTheme.colors
     val t = SdrTheme.type
-    val active = state.recording.active
-    val connected = state.connection == org.sdrpp.nativeapp.core.ConnectionState.Connected
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(d.spaceLg),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Spacer(Modifier.height(d.spaceLg))
-        Text(
-            text = if (active) formatElapsed(state.recording.elapsedMs) else "--:--:--",
-            style = t.freqCompact,
-            color = if (active) c.danger else c.textTertiary
-        )
-        if (state.recording.fileName.isNotEmpty()) {
-            Text(
-                text = state.recording.fileName,
-                style = t.caption,
-                color = c.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = d.spaceXs)
-            )
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        PanelSection("书签") {
+            TextButton(onClick = { controller.addBookmark() }) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("保存当前频率")
+            }
+            if (state.bookmarks.isEmpty()) {
+                Text("还没有书签。", style = t.caption, color = c.textTertiary)
+            }
+            state.bookmarks.forEach { b: Bookmark ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { controller.recallBookmark(b) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(FreqFormat.compact(b.frequencyHz, 4), color = c.textPrimary, style = t.body)
+                        Text(b.mode.label, style = t.caption, color = c.textTertiary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clickable { controller.removeBookmark(b.id) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "删除",
+                            tint = c.textTertiary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            }
         }
-        Spacer(Modifier.height(d.spaceLg))
-
-        Row(
-            modifier = Modifier
-                .height(56.dp)
-                .width(200.dp)
-                .background(
-                    if (active) c.dangerBg else c.bgSurfaceRaised,
-                    RoundedCornerShape(d.radiusMd)
-                )
-                .clickable(enabled = connected) { controller.toggleRecording() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            Icon(
-                imageVector = if (active) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                contentDescription = null,
-                tint = when {
-                    !connected -> c.textDisabled
-                    active -> c.danger
-                    else -> c.textPrimary
-                },
-                modifier = Modifier.size(d.iconLg)
-            )
-            Spacer(Modifier.width(d.spaceSm))
-            Text(
-                text = when {
-                    !connected -> stringResource(R.string.spectrum_no_source)
-                    active -> stringResource(R.string.action_stop)
-                    else -> stringResource(R.string.action_record)
-                },
-                style = t.bodyMedium,
-                color = if (!connected) c.textDisabled else c.textPrimary
-            )
-        }
-
-        if (!active && state.recording.fileName.isEmpty()) {
-            Spacer(Modifier.height(d.spaceLg))
-            Text(
-                text = stringResource(R.string.plugin_restart_required),
-                style = t.caption,
-                color = c.textTertiary,
-                textAlign = TextAlign.Center
-            )
-        }
+        Spacer(Modifier.height(24.dp))
     }
 }
 
 // ---------------------------------------------------------------- 复用件
 
 @Composable
-fun ParameterSlider(
-    label: String,
-    value: Float,
-    min: Float,
-    max: Float,
-    valueText: String,
-    step: Float = 0f,
-    onValueChange: (Float) -> Unit
-) {
-    val d = SdrTheme.dimen
+fun PanelSection(title: String, content: @Composable () -> Unit) {
     val c = SdrTheme.colors
-    val t = SdrTheme.type
-    var local by remember(label) { mutableStateOf(value) }
-
-    // 用普通数组而非 mutableStateOf：这个标志不该参与重组，更不该当 LaunchedEffect 的 key。
-    // 之前把它作为 key，松手时它会先于 state 更新触发 effect，
-    // 于是用旧 value 把滑杆重置回去——用户看到的就是"松手回弹"。
-    val editing = remember(label) { booleanArrayOf(false) }
-
-    LaunchedEffect(value) {
-        if (!editing[0] && local != value) local = value
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Text(
+            title,
+            color = c.textTertiary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        content()
     }
+}
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = d.sliderRowHeight)
-            .padding(horizontal = d.spaceLg)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(top = d.spaceSm),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = label,
-                style = t.body,
-                color = c.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(valueText, style = t.freqSmall, color = c.accentPrimary)
-        }
+@Composable
+fun ValueSlider(
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    label: String,
+    enabled: Boolean = true,
+    onChange: (Float) -> Unit
+) {
+    val c = SdrTheme.colors
+    var local by remember(value) { mutableFloatStateOf(value) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Slider(
             value = local,
             onValueChange = {
-                editing[0] = true
                 local = it
+                onChange(it)
             },
-            onValueChangeFinished = {
-                // 先提交再退出编辑态；反序会读到尚未更新的 value
-                onValueChange(local)
-                editing[0] = false
-            },
-            valueRange = min..max,
-            steps = if (step > 0f) {
-                (((max - min) / step).toInt() - 1).coerceAtLeast(0)
-            } else 0,
+            valueRange = range,
+            enabled = enabled,
+            modifier = Modifier.weight(1f),
             colors = SliderDefaults.colors(
                 thumbColor = c.accentPrimary,
                 activeTrackColor = c.accentPrimary,
                 inactiveTrackColor = c.borderDefault
-            ),
-            modifier = Modifier.fillMaxWidth()
+            )
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            label,
+            color = if (enabled) c.textSecondary else c.textDisabled,
+            style = SdrTheme.type.caption,
+            modifier = Modifier.width(74.dp)
         )
     }
 }
 
 @Composable
-fun ToggleRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val d = SdrTheme.dimen
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = d.formRowHeight)
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = d.spaceLg),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = t.body,
-            color = c.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange
-        )
+fun EmptyHint(text: String) {
+    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = SdrTheme.colors.textTertiary, style = SdrTheme.type.body)
     }
 }
 
-@Composable
-fun EmptyState(title: String, body: String) {
-    val d = SdrTheme.dimen
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(d.spaceXl),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(title, style = t.title, color = c.textSecondary)
-        Spacer(Modifier.height(d.spaceSm))
-        Text(
-            body,
-            style = t.body,
-            color = c.textTertiary,
-            textAlign = TextAlign.Center
-        )
-    }
+private fun elapsed(ms: Long): String {
+    val total = ms / 1000
+    return "%02d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60)
 }
 
-private fun formatElapsed(ms: Long): String {
-    val totalSec = ms / 1000
-    val h = totalSec / 3600
-    val m = (totalSec % 3600) / 60
-    val s = totalSec % 60
-    return String.format(java.util.Locale.US, "%02d:%02d:%02d", h, m, s)
+/** 用 FileProvider 分享录音：Android 上 app 私有目录外部无法直接访问。 */
+fun shareFile(ctx: android.content.Context, path: String) {
+    runCatching {
+        val f = File(path)
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            ctx,
+            "${ctx.packageName}.fileprovider",
+            f
+        )
+        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "audio/wav"
+            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(android.content.Intent.createChooser(intent, "分享录音"))
+    }
 }

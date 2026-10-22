@@ -1,32 +1,51 @@
 package org.sdrpp.nativeapp.core
 
+import androidx.compose.ui.graphics.Color
+
 /**
- * 解调模式。与 SDR++ 的 DemodID 一一对应，字符串即后端使用的标识，
- * 不要改用枚举 ordinal 传参，后端按字符串匹配。
+ * 解调模式。
+ *
+ * [nativeId] 必须与 `radio_engine.h` 的 DemodId 完全一致（也等同 SDR++ radio 模块的
+ * DemodID 枚举顺序）——native 侧按 int 分发，重排会静默解错模式。
+ *
+ * 带宽上下限、默认值、VFO 参考点全部抄自 `decoder_modules/radio/src/demodulators` 下的头文件，
+ * 不要按"听起来差不多"自己改：SSB 的 2.8k、CW 的 200Hz、WFM 的 150k 都是有依据的。
  */
-enum class DemodMode(val id: String, val shortLabel: String) {
-    AM("AM", "AM"),
-    NFM("NFM", "NFM"),
-    WFM("WFM", "WFM"),
-    USB("USB", "USB"),
-    LSB("LSB", "LSB"),
-    CW("CW", "CW"),
-    RAW("RAW", "RAW");
+enum class DemodMode(
+    val id: String,
+    val nativeId: Int,
+    val label: String,
+    val defaultBw: Int,
+    val minBw: Int,
+    val maxBw: Int,
+    val deempAllowed: Boolean,
+    val ref: VfoRef,
+    val snapHz: Long
+) {
+    NFM("NFM", 0, "NFM", 12_500, 1_000, 50_000, true, VfoRef.CENTER, 2_500),
+    WFM("WFM", 1, "WFM", 150_000, 50_000, 250_000, true, VfoRef.CENTER, 100_000),
+    AM("AM", 2, "AM", 10_000, 1_000, 15_000, false, VfoRef.CENTER, 1_000),
+    DSB("DSB", 3, "DSB", 4_600, 1_000, 12_000, false, VfoRef.CENTER, 100),
+    USB("USB", 4, "USB", 2_800, 500, 12_000, false, VfoRef.LOWER, 100),
+    CW("CW", 5, "CW", 200, 50, 500, false, VfoRef.CENTER, 100),
+    LSB("LSB", 6, "LSB", 2_800, 500, 12_000, false, VfoRef.UPPER, 100),
+    RAW("RAW", 7, "RAW", 48_000, 48_000, 48_000, false, VfoRef.CENTER, 1_000);
+
+    /** 该模式是否真的能出声（RAW 只是把 IQ 当音频放，不算解调）。 */
+    val audible: Boolean get() = this != RAW
 
     companion object {
-        fun fromId(id: String): DemodMode = entries.firstOrNull { it.id == id } ?: RAW
+        fun fromNative(id: Int): DemodMode = entries.firstOrNull { it.nativeId == id } ?: NFM
+        fun fromId(id: String): DemodMode = entries.firstOrNull { it.id == id } ?: NFM
     }
 }
 
-/** 信号源种类。P2 阶段由 native 侧返回实际可用列表，这里只作为 UI 展示与 mock 用。 */
+/** VFO 标记的参考点：SSB 用边带边沿，其余用中心。与 SDR++ WaterfallVFO 一致。 */
+enum class VfoRef { CENTER, LOWER, UPPER }
+
+/** 信号源种类。直连实现只有 HackRF。 */
 enum class SourceKind(val id: String, val displayName: String) {
-    HACKRF("hackrf_source", "HackRF"),
-    RTL_SDR("rtl_sdr_source", "RTL-SDR"),
-    AIRSPY("airspy_source", "Airspy"),
-    PLUTOSDR("plutosdr_source", "PlutoSDR"),
-    FILE("file_source", "File"),
-    RTL_TCP("rtl_tcp_source", "RTL-TCP"),
-    SPYSERVER("spyserver_source", "SpyServer");
+    HACKRF("hackrf_source", "HackRF");
 
     companion object {
         fun fromId(id: String): SourceKind? = entries.firstOrNull { it.id == id }
@@ -35,78 +54,84 @@ enum class SourceKind(val id: String, val displayName: String) {
 
 enum class ConnectionState { Disconnected, Scanning, Connecting, Connected, Error }
 
-/** 连接层错误，UI 据此显示可恢复的操作路径。 */
 enum class ConnectionError { UsbPermissionDenied, NoDevice, DeviceBusy, AudioFailure, Unknown }
 
 /**
  * 信号源参数。
  *
- * 严格对齐 SDR++ 的模型：**参数属于模块，不属于应用**。
- * HackRF 模块暴露的就是 LNA / VGA / AMP 与 bias tee 这几个独立控件，
- * 没有"总增益"这种合成概念——之前我自造了一个总增益滑杆再拆给 LNA/VGA，
- * 结果和模块自己的两个滑杆互相打架，这是错的。
- *
- * 同理没有 antenna / autoGain：HackRF 没有天线切换接口，也没有硬件 AGC。
- * 其他模块（如 RTL-SDR 有 Tuner AGC）将来接入时应由模块自己上报可用控件，
- * 而不是在应用层写死。
+ * 严格对齐 HackRF 模块的四个独立控件：LNA / VGA / AMP / Bias Tee。
+ * 没有"总增益"，没有天线选择，没有硬件 AGC —— 合成出来的参数会和真实控件互相覆盖。
  */
 data class SourceConfig(
     val kind: SourceKind = SourceKind.HACKRF,
-    val deviceName: String = "",
     val sampleRateHz: Int = 2_000_000,
-    /** LNA：0–40 dB，步进 8 dB（HackRF 硬件只支持这个粒度）。 */
+    /** LNA：0–40 dB，步进 8 dB。 */
     val lnaGainDb: Int = 24,
     /** VGA：0–62 dB，步进 2 dB。 */
     val vgaGainDb: Int = 20,
-    /** 前端放大器，约 +14 dB，会明显抬噪底。 */
     val ampEnabled: Boolean = false,
     val biasTee: Boolean = false
 )
 
-data class DemodConfig(
-    val mode: DemodMode = DemodMode.NFM,
-    val bandwidthHz: Int = 12_500,
-    val squelchDb: Float = -60f,
-    val volume: Float = 0.7f,
-    val agc: Boolean = true,
-    val snapToGrid: Boolean = false
-)
-
 /**
- * 调谐状态。centerHz 是硬件中心频率，vfoOffsetHz 是 VFO 相对中心的偏移，
- * 实际收听频率 = centerHz + vfoOffsetHz。分开存是为了支持"中心不动只动 VFO"的操作，
- * 这决定了瀑布是否重绘——中心不变时可以只移动标记，省一次 FFT 重置。
+ * 一个 VFO（一条独立解调通道）。
+ *
+ * 多 VFO 是 SDR++ 的核心模型：每个 VFO 有自己的频率、模式、带宽、静噪、音量，
+ * native 侧就是一条独立的 RxVFO→demod→resample 链，音频在引擎里混音。
  */
-data class TuningState(
-    val centerHz: Long = 433_920_000L,
-    val spanHz: Long = 2_400_000L,
-    val vfoOffsetHz: Long = 0L
+data class VfoState(
+    val id: Int,
+    val slot: Int,
+    val freqHz: Long,
+    val mode: DemodMode = DemodMode.NFM,
+    val bandwidthHz: Int = DemodMode.NFM.defaultBw,
+    val volume: Float = 0.7f,
+    /** 静噪门限 dBFS；-120 表示关闭（对应 SDR++ Squelch "off"）。 */
+    val squelchDb: Float = -120f,
+    val deemp: Boolean = true,
+    val levelDb: Float = -140f
 ) {
-    val vfoHz: Long get() = centerHz + vfoOffsetHz
-    val minVfoHz: Long get() = centerHz - spanHz / 2
-    val maxVfoHz: Long get() = centerHz + spanHz / 2
+    /** 标记在频谱上的实际位置（SSB 要按边带偏移）。 */
+    val markerHz: Long
+        get() = when (mode.ref) {
+            VfoRef.CENTER -> freqHz
+            VfoRef.LOWER -> freqHz + bandwidthHz / 2
+            VfoRef.UPPER -> freqHz - bandwidthHz / 2
+        }
 }
 
-/**
- * 一帧频谱。bins 已换算为 dBFS（0 为满量程，负值越小信号越弱）。
- * 用 FloatArray 是因为长度通常 ≤ 4096，拷贝成本可接受；瀑布行才必须走 direct buffer。
- */
-class SpectrumFrame(
-    val bins: FloatArray,
-    val floorDb: Float,
-    val peakDb: Float
+/** VFO 配色。SDR++ 给每个 VFO 分配一个颜色，多通道时靠颜色区分。 */
+val VFO_COLORS: List<Color> = listOf(
+    Color(0xFFFF9E3D),
+    Color(0xFF58C8E8),
+    Color(0xFF9CE86F),
+    Color(0xFFE86FD8),
+    Color(0xFFF7C948),
+    Color(0xFF7F9CFF)
 )
 
-data class RuntimeStats(
-    val droppedSamples: Long = 0,
-    val cpuPercent: Float = 0f,
-    val audioActive: Boolean = false
-)
+fun vfoColor(slot: Int): Color = VFO_COLORS[slot % VFO_COLORS.size]
+
+/**
+ * 显示窗口。
+ *
+ * [centerHz]/[spanHz] 是**屏幕上看得到的范围**，可以比硬件带宽窄（缩放）也可以平移。
+ * 硬件中心频率在 [SdrUiState.hwCenterHz]，两者分离是缩放能成立的前提。
+ */
+data class ViewState(
+    val centerHz: Long = 100_000_000L,
+    val spanHz: Long = 2_000_000L
+) {
+    val startHz: Long get() = centerHz - spanHz / 2
+    val endHz: Long get() = centerHz + spanHz / 2
+}
 
 data class RecordingState(
     val active: Boolean = false,
     val elapsedMs: Long = 0L,
-    val fileName: String = ""
+    val fileName: String = "",
+    val frames: Long = 0L,
+    val path: String = ""
 )
 
 data class Bookmark(
@@ -116,25 +141,57 @@ data class Bookmark(
     val mode: DemodMode
 )
 
-/** 顶层 UI 状态。所有可变字段都通过 copy 更新，保证 Compose 能正确触发重组。 */
+/** 显示参数。对应 SDR++ 的 Display 菜单。 */
+data class DisplayConfig(
+    /** FFT 点数。决定缩放上限与横向分辨率。 */
+    val fftSize: Int = 4096,
+    /** 瀑布刷新率（行/秒）。决定瀑布的时间跨度，不是性能选项。 */
+    val fftRateHz: Int = 20,
+    /** 自动量程：按噪声底自适应（SDR++ Display→Waterfall→Auto range）。 */
+    val autoRange: Boolean = true,
+    /** 手动量程的跨度（dB）。 */
+    val rangeDb: Float = 60f,
+    /** 自动量程算出来的噪声底，UI 只读。 */
+    val floorDb: Float = -110f,
+    val ceilDb: Float = -50f
+)
+
+/** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */
 data class SdrUiState(
     val connection: ConnectionState = ConnectionState.Disconnected,
     val connectionError: ConnectionError? = null,
     val source: SourceConfig = SourceConfig(),
-    val demod: DemodConfig = DemodConfig(),
-    val tuning: TuningState = TuningState(),
-    val stats: RuntimeStats = RuntimeStats(),
+    val hwCenterHz: Long = 100_000_000L,
+    val view: ViewState = ViewState(),
+    val vfos: List<VfoState> = emptyList(),
+    val selectedVfoId: Int = -1,
+    val display: DisplayConfig = DisplayConfig(),
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
-    val signalStrengthDb: Float = -90f,
-    /**
-     * FFT / 瀑布刷新率（fps）。对应 SDR++ 的 Display→FFT rate。
-     *
-     * 这个值直接决定瀑布的"时间感"：60 fps 时 512 行只覆盖 8.5 秒，
-     * 每行 16ms 一闪而过，看起来像闪屏而不是历史累积；
-     * 20 fps 时覆盖 25 秒，纹理才连得起来。
-     */
-    val fftRateHz: Int = 20,
-    /** HackRF 的常用采样率档位（硬件支持 2–20 MHz 连续可调，这些是常用值）。 */
-    val sampleRates: List<Int> = listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
+    /** 当前选中 VFO 的音频电平，画电平条用。 */
+    val selectedLevelDb: Float = -140f
+) {
+    val selectedVfo: VfoState? get() = vfos.firstOrNull { it.id == selectedVfoId } ?: vfos.firstOrNull()
+    val sampleRateHz: Int get() = source.sampleRateHz
+
+    /** 显示窗口中心在硬件带宽内可平移的范围。 */
+    val panLimitHz: Long
+        get() {
+            val halfBand = sampleRateHz / 2L
+            val halfSpan = view.spanHz / 2
+            val room = halfBand - halfSpan
+            return if (room <= 0) 0L else room
+        }
+}
+
+/** 采样率档位：HackRF 支持 2–20 MHz 连续可调，这些是常用值。 */
+val SAMPLE_RATES: List<Int> =
+    listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
+
+/** FFT 点数档位。8192/16384 只在需要极限缩放时才用，CPU 与内存代价明显更高。 */
+val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384)
+
+/** 步进档位，调谐条与旋钮共用。 */
+val STEP_STEPS_HZ: List<Long> = listOf(
+    1L, 10L, 100L, 1_000L, 5_000L, 10_000L, 12_500L, 25_000L, 100_000L, 500_000L, 1_000_000L
 )

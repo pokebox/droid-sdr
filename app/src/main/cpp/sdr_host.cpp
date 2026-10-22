@@ -1,35 +1,26 @@
 /**
  * HackRF 直连宿主（JNI）。
  *
- * 与早期版本的区别：不再链接 SDR++ core。
+ * 不链接 SDR++ core：那套依赖（fftw/volk/zstd/imgui/GLES）在交叉编译下代价过高。
+ * 但**信号处理不自己写**——`sdrpp/dsp` 是 `src/core/src/dsp` 的原样拷贝，
+ * 解调器、FIR、多相重采样、AGC、去加重全部走上游实现，只把 VOLK 换成标量桩。
+ * 应用层负责：设备参数下发、VFO 管理、音频/录制搬运。
  *
- * 原因不是 core 不好，而是它的依赖链在交叉编译下代价过高：
- * fftw3f 只支持 autotools、volk 需要 cpu_features 子模块、zstd/imgui/GLES 全都要，
- * 每条链都可能卡在构建环境上。为了先拿到"能真正接硬件出图"的 APK，
- * 这里直接调 libhackrf，FFT 自己算——依赖只剩 libusb + libhackrf。
- *
- * 代价（如实记录）：不支持 SDR++ 的 .so 插件。插件的价值要等 P3 把模块 UI
- * 收敛到 SmGui 之后才能真正体现（否则原生界面显示不了插件参数），
- * 届时把本文件的实现替换回 core 即可，JNI 接口不用动。
- *
- * 数据通路：
- *   libhackrf 回调线程 → 累积 1024 点 IQ → Hann 窗 → radix-2 FFT → dB
- *   → g_fftBuffer（mutex 保护）→ Kotlin readFft()
- *
- * FFT 在回调线程算，JNI 只做一次 memcpy，不把计算压在 UI 线程上。
+ * 数据通路见 radio_engine.h。
  */
 #include <jni.h>
 #include <android/log.h>
 
-#include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
-#include <mutex>
 #include <string>
 #include <vector>
 
 #include <hackrf.h>
+
+#include "radio_engine.h"
 
 #define TAG "sdrhost"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -37,112 +28,9 @@
 
 namespace {
 
-    constexpr int FFT_SIZE = 1024;
-
     hackrf_device* g_dev = nullptr;
-    std::atomic<bool> g_running{false};
+    std::atomic<bool> g_rxRunning{false};
     std::atomic<bool> g_initialized{false};
-
-    std::mutex g_fftMutex;
-    std::vector<float> g_fftBuffer(FFT_SIZE, -120.0f);
-    std::atomic<bool> g_fftReady{false};
-
-    // IQ 累积缓冲，仅回调线程访问
-    float g_iqRe[FFT_SIZE];
-    float g_iqIm[FFT_SIZE];
-    int g_iqFill = 0;
-
-    float g_window[FFT_SIZE];
-    float g_re[FFT_SIZE];
-    float g_im[FFT_SIZE];
-
-    void initWindow() {
-        for (int i = 0; i < FFT_SIZE; i++) {
-            g_window[i] = 0.5f * (1.0f - cosf(2.0f * (float)M_PI * i / (FFT_SIZE - 1)));
-        }
-    }
-
-    /**
-     * 原地 radix-2 FFT。
-     *
-     * 不引入 fftw/kissfft 是刻意的：1024 点、每秒约 60 次，运算量在百万次乘加量级，
-     * 对手机 CPU 可忽略；而每多引一个库就多一条交叉编译链。
-     */
-    void fftRadix2(float* re, float* im, int n) {
-        for (int i = 1, j = 0; i < n; i++) {
-            int bit = n >> 1;
-            for (; j & bit; bit >>= 1) { j ^= bit; }
-            j ^= bit;
-            if (i < j) {
-                std::swap(re[i], re[j]);
-                std::swap(im[i], im[j]);
-            }
-        }
-        for (int len = 2; len <= n; len <<= 1) {
-            double ang = -2.0 * M_PI / len;
-            float wRe = (float)cos(ang);
-            float wIm = (float)sin(ang);
-            for (int i = 0; i < n; i += len) {
-                float curRe = 1.0f, curIm = 0.0f;
-                for (int k = 0; k < len / 2; k++) {
-                    int a = i + k;
-                    int b = i + k + len / 2;
-                    float tRe = re[b] * curRe - im[b] * curIm;
-                    float tIm = re[b] * curIm + im[b] * curRe;
-                    re[b] = re[a] - tRe;
-                    im[b] = im[a] - tIm;
-                    re[a] += tRe;
-                    im[a] += tIm;
-                    float nRe = curRe * wRe - curIm * wIm;
-                    curIm = curRe * wIm + curIm * wRe;
-                    curRe = nRe;
-                }
-            }
-        }
-    }
-
-    /** 把累积的 1024 点算成 dB 并发布。 */
-    void computeAndPublish() {
-        for (int i = 0; i < FFT_SIZE; i++) {
-            g_re[i] = g_iqRe[i] * g_window[i];
-            g_im[i] = g_iqIm[i] * g_window[i];
-        }
-        fftRadix2(g_re, g_im, FFT_SIZE);
-
-        static std::atomic<int> pubCount{0};
-        std::lock_guard<std::mutex> lk(g_fftMutex);
-        for (int i = 0; i < FFT_SIZE; i++) {
-            // fftshift：0 Hz 挪到中心，界面上低频在中间才符合 SDR 阅读习惯
-            int src = (i + FFT_SIZE / 2) % FFT_SIZE;
-            float mag = sqrtf(g_re[src] * g_re[src] + g_im[src] * g_im[src]) / (FFT_SIZE * 0.5f);
-            float db = 20.0f * log10f(mag + 1e-9f);
-            g_fftBuffer[i] = db < -120.0f ? -120.0f : (db > 0.0f ? 0.0f : db);
-        }
-        // 诊断：如果这几个 bin 每帧都不变，说明 IQ 数据是死的（瀑布会显示成竖线）
-        int c = pubCount.fetch_add(1);
-        if ((c % 300) == 0) {
-            LOGI("fft#%d b128=%.1f b512=%.1f b900=%.1f",
-                 c, g_fftBuffer[128], g_fftBuffer[512], g_fftBuffer[900]);
-        }
-        g_fftReady.store(true, std::memory_order_release);
-        g_iqFill = 0;
-    }
-
-    /** libhackrf 接收回调（独立线程）。buf 是 int8 交错 I/Q。 */
-    int rxCallback(hackrf_transfer* transfer) {
-        if (!g_running.load()) { return 0; }
-        int8_t* buf = (int8_t*)transfer->buffer;
-        int pairs = (int)transfer->valid_length / 2;
-
-        for (int i = 0; i < pairs; i++) {
-            g_iqRe[g_iqFill] = buf[i * 2] / 128.0f;
-            g_iqIm[g_iqFill] = buf[i * 2 + 1] / 128.0f;
-            if (++g_iqFill >= FFT_SIZE) {
-                computeAndPublish();
-            }
-        }
-        return 0;
-    }
 
     std::string jstr(JNIEnv* env, jstring s) {
         if (!s) { return ""; }
@@ -151,16 +39,23 @@ namespace {
         if (c) { env->ReleaseStringUTFChars(s, c); }
         return out;
     }
+
+    int rxCallback(hackrf_transfer* transfer) {
+        if (!g_rxRunning.load()) { return 0; }
+        sdr::Engine::get().onIq((const int8_t*)transfer->buffer,
+                                (int)transfer->valid_length / 2);
+        return 0;
+    }
 }
 
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_initialize(
-        JNIEnv*, jobject, jstring, jstring) {
+        JNIEnv* env, jobject, jstring root, jstring) {
     if (g_initialized.exchange(true)) { return JNI_TRUE; }
 
-    initWindow();
+    sdr::Engine::get().init(jstr(env, root));
 
     int r = hackrf_init();
     if (r != HACKRF_SUCCESS) {
@@ -188,7 +83,6 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setUsbDevice(
     if (g_dev) { return JNI_TRUE; }
 
     // Android 上必须走 open_by_fd：libusb 无法枚举 /dev/bus/usb。
-    // fd 来自 Kotlin 侧 UsbManager.openDevice().getFileDescriptor()。
     // 注意参数顺序：fork 的签名是 (int fd, hackrf_device** device)，fd 在前
     int r = hackrf_open_by_fd(fd, &g_dev);
     if (r != HACKRF_SUCCESS) {
@@ -211,12 +105,15 @@ Java_org_sdrpp_nativeapp_core_SdrNative_start(JNIEnv*, jobject) {
         LOGE("start: device not open");
         return JNI_FALSE;
     }
-    if (g_running.exchange(true)) { return JNI_TRUE; }
+    if (g_rxRunning.exchange(true)) { return JNI_TRUE; }
 
+    // 先起引擎再起接收：引擎的分发线程就是 IQ 的消费者
+    sdr::Engine::get().start();
     int r = hackrf_start_rx(g_dev, rxCallback, nullptr);
     if (r != HACKRF_SUCCESS) {
         LOGE("hackrf_start_rx failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
-        g_running.store(false);
+        g_rxRunning.store(false);
+        sdr::Engine::get().stop();
         return JNI_FALSE;
     }
     LOGI("rx started");
@@ -225,8 +122,9 @@ Java_org_sdrpp_nativeapp_core_SdrNative_start(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
-    if (!g_running.exchange(false)) { return; }
+    if (!g_rxRunning.exchange(false)) { return; }
     if (g_dev) { hackrf_stop_rx(g_dev); }
+    sdr::Engine::get().stop();
     LOGI("rx stopped");
 }
 
@@ -238,9 +136,10 @@ Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
  */
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_release(JNIEnv*, jobject) {
-    if (g_running.exchange(false) && g_dev) {
+    if (g_rxRunning.exchange(false) && g_dev) {
         hackrf_stop_rx(g_dev);
     }
+    sdr::Engine::get().stop();
     if (g_dev) {
         int r = hackrf_close(g_dev);
         g_dev = nullptr;
@@ -250,42 +149,36 @@ Java_org_sdrpp_nativeapp_core_SdrNative_release(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
+    sdr::Engine::get().setCenter((double)hz);
     if (!g_dev) { return; }
     hackrf_set_freq(g_dev, (uint64_t)hz);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setVfoOffset(JNIEnv*, jobject, jlong hz) {
-    // 直连模式下中心频率即收听频率；双 VFO 要等 core 回来
-    (void)hz;
-}
-
-JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
     if (!g_dev) { return; }
-    bool wasRunning = g_running.load();
+    bool wasRunning = g_rxRunning.load();
     if (wasRunning) {
-        g_running.store(false);
+        g_rxRunning.store(false);
         hackrf_stop_rx(g_dev);
     }
     int r = hackrf_set_sample_rate(g_dev, (double)hz);
     if (r != HACKRF_SUCCESS) {
         LOGE("set_sample_rate(%d) failed: %d (%s)", hz, r, hackrf_error_name((hackrf_error)r));
     } else {
-        // 打日志是为了能在真机上确认采样率真的生效，而不是只改了 UI
         LOGI("sample_rate=%d Hz ok", hz);
     }
+    sdr::Engine::get().setSampleRate((double)hz);
     if (wasRunning) {
-        g_running.store(true);
+        g_rxRunning.store(true);
         hackrf_start_rx(g_dev, rxCallback, nullptr);
     }
 }
 
 /**
  * LNA / VGA / AMP / Bias Tee 四个独立控件，直接对应 HackRF 的四个硬件设置。
- *
- * 不做"总增益"合成：SDR++ 的模块本来就把它们分开暴露，
- * 应用层再合成一层会导致同一个硬件参数有两个入口，互相覆盖。
+ * 不做"总增益"合成：模块本来就把它们分开暴露，应用层再合成会导致
+ * 同一个硬件参数有两个入口，互相覆盖。
  */
 JNIEXPORT void JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_setLnaGain(JNIEnv*, jobject, jint db) {
@@ -316,36 +209,143 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on
     LOGI("bias_tee=%d", on ? 1 : 0);
 }
 
-JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setDemodulation(
-        JNIEnv* env, jobject, jstring jmode, jint bw) {
-    // 直连实现只做频谱，不解调音频
-    LOGI("demod requested: %s @ %d Hz (audio not wired in direct mode)",
-         jstr(env, jmode).c_str(), bw);
+// ---------------------------------------------------------------- FFT
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setFftSize(JNIEnv*, jobject, jint n) {
+    sdr::Engine::get().setFftSize(n);
+    return sdr::Engine::get().fftSize();
+}
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setFftRate(JNIEnv*, jobject, jint hz) {
+    sdr::Engine::get().setFftRate(hz);
+    return sdr::Engine::get().fftRate();
 }
 
 JNIEXPORT jint JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
         JNIEnv* env, jobject, jfloatArray out) {
-    if (!g_fftReady.load(std::memory_order_acquire)) { return 0; }
     jsize len = env->GetArrayLength(out);
-    int n = (int)std::min<jsize>(len, FFT_SIZE);
-    {
-        std::lock_guard<std::mutex> lk(g_fftMutex);
-        env->SetFloatArrayRegion(out, 0, n, g_fftBuffer.data());
-        g_fftReady.store(false, std::memory_order_release);
-    }
+    std::vector<float> tmp((size_t)len, -140.0f);
+    int n = sdr::Engine::get().readFft(tmp.data(), (int)len);
+    if (n <= 0) { return 0; }
+    env->SetFloatArrayRegion(out, 0, n, tmp.data());
     return n;
+}
+
+// ---------------------------------------------------------------- VFO
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoAdd(
+        JNIEnv*, jobject, jdouble freqHz, jint mode, jdouble bandwidthHz) {
+    sdr::VfoParams p;
+    p.freqHz = freqHz;
+    p.mode = mode;
+    p.bandwidthHz = bandwidthHz;
+    return sdr::Engine::get().addVfo(p);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoRemove(JNIEnv*, jobject, jint id) {
+    sdr::Engine::get().removeVfo(id);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetFreq(JNIEnv*, jobject, jint id, jdouble hz) {
+    sdr::Engine::get().setVfoFreq(id, hz);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetMode(JNIEnv*, jobject, jint id, jint mode) {
+    sdr::Engine::get().setVfoMode(id, mode);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetBandwidth(JNIEnv*, jobject, jint id, jdouble hz) {
+    sdr::Engine::get().setVfoBandwidth(id, hz);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetVolume(JNIEnv*, jobject, jint id, jfloat v) {
+    sdr::Engine::get().setVfoVolume(id, v);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetSquelch(JNIEnv*, jobject, jint id, jfloat db) {
+    sdr::Engine::get().setVfoSquelch(id, db);
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetDeemp(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoDeemp(id, on);
+}
+
+JNIEXPORT jfloat JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoLevel(JNIEnv*, jobject, jint id) {
+    return sdr::Engine::get().vfoLevel(id);
+}
+
+// ---------------------------------------------------------------- 音频
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_audioSampleRate(JNIEnv*, jobject) {
+    return sdr::Engine::AUDIO_SAMPLE_RATE;
+}
+
+JNIEXPORT jint JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_readAudio(
+        JNIEnv* env, jobject, jshortArray out) {
+    jsize len = env->GetArrayLength(out);
+    int frames = (int)len / 2;
+    if (frames <= 0) { return 0; }
+    std::vector<int16_t> tmp((size_t)len, 0);
+    int got = sdr::Engine::get().readAudio(tmp.data(), frames);
+    if (got <= 0) { return 0; }
+    env->SetShortArrayRegion(out, 0, got * 2, (const jshort*)tmp.data());
+    return got;
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_flushAudio(JNIEnv*, jobject) {
+    sdr::Engine::get().flushAudio();
+}
+
+// ---------------------------------------------------------------- 录制
+
+JNIEXPORT jboolean JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_recordStart(JNIEnv* env, jobject, jstring path) {
+    return sdr::Engine::get().startRecord(jstr(env, path)) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_recordStop(JNIEnv*, jobject) {
+    sdr::Engine::get().stopRecord();
+}
+
+JNIEXPORT jlong JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_recordedFrames(JNIEnv*, jobject) {
+    return (jlong)sdr::Engine::get().recordedFrames();
 }
 
 JNIEXPORT jstring JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_statusJson(JNIEnv* env, jobject) {
-    char buf[160];
+    auto& e = sdr::Engine::get();
+    char buf[320];
     snprintf(buf, sizeof(buf),
-             "{\"open\":%s,\"running\":%s,\"fftSize\":%d}",
+             "{\"open\":%s,\"running\":%s,\"fftSize\":%d,\"fftRate\":%d,\"center\":%.0f,"
+             "\"sampleRate\":%.0f,\"vfos\":%d,\"underruns\":%d,"
+             "\"recording\":%s,\"recFrames\":%lld}",
              g_dev ? "true" : "false",
-             g_running.load() ? "true" : "false",
-             FFT_SIZE);
+             g_rxRunning.load() ? "true" : "false",
+             e.fftSize(),
+             e.fftRate(),
+             e.center(),
+             e.sampleRate(),
+             e.vfoCount(),
+             e.audioUnderruns(),
+             e.recording() ? "true" : "false",
+             (long long)e.recordedFrames());
     return env->NewStringUTF(buf);
 }
 

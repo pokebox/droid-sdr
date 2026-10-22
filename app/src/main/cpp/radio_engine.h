@@ -1,0 +1,160 @@
+#pragma once
+/**
+ * 接收引擎：把 libhackrf 的 IQ 流分发给「FFT / 每个 VFO 的解调链 / 录制器」。
+ *
+ * 结构与 SDR++ 的 signal_path 一致，只是去掉了模块系统：
+ *
+ *   hackrf callback ──► 队列 ──► 分发线程 ──┬─► FFT 环形缓冲 ──► dB 频谱
+ *                                          ├─► VFO[0] chain ──► 音频环
+ *                                          ├─► VFO[1] chain ──► 音频环
+ *                                          └─► 录制器（IQ WAV, cs16）
+ *
+ * 单条 VFO 链（与 radio 模块一致，DSP 全部来自 src/core/src/dsp）：
+ *
+ *   RxVFO(xlator → rational resampler → lowpass)
+ *     → demod (FM / BroadcastFM / AM / SSB / CW / RAW)
+ *     → RationalResampler(IF → 48k) → highpass 300Hz → deemphasis
+ *     → Handler sink（电平表 / 静噪 / 音量 / 混音）
+ *
+ * 所有 offset 都以「绝对频率」对外，内部再算 `freq - center`，
+ * 这样改中心频率时 VFO 不会跟着漂。
+ */
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace sdr {
+
+// 与 SDR++ radio 模块的 DemodID 顺序一致，JNI 侧按 int 传，不要重排。
+enum DemodId {
+    DEMOD_NFM = 0,
+    DEMOD_WFM = 1,
+    DEMOD_AM = 2,
+    DEMOD_DSB = 3,
+    DEMOD_USB = 4,
+    DEMOD_CW = 5,
+    DEMOD_LSB = 6,
+    DEMOD_RAW = 7,
+    DEMOD_COUNT = 8
+};
+
+struct VfoParams {
+    int mode = DEMOD_NFM;
+    double freqHz = 100000000.0;
+    double bandwidthHz = 12500.0;
+    float volume = 0.7f;
+    /** 静噪门限（dBFS，音频 RMS）。<= -120 表示关闭。 */
+    float squelchDb = -120.0f;
+    /** 去加重（仅 FM 有）。 */
+    bool deemp = true;
+};
+
+class Engine {
+public:
+    static Engine& get();
+
+    bool init(const std::string& root);
+    void shutdown();
+
+    void setSampleRate(double sr);
+    void setCenter(double hz);
+    /** hackrf 回调线程调用，只做转换入队，不做重活。 */
+    void onIq(const int8_t* buf, int pairs);
+
+    void start();
+    void stop();
+    bool running() const { return _running.load(); }
+
+    // ---- FFT ----
+    void setFftSize(int n);
+    int fftSize() const { return _fftSize.load(); }
+    /** 频谱刷新率（帧/秒）。它决定瀑布的时间跨度，不是性能选项。 */
+    void setFftRate(int hz);
+    int fftRate() const { return _fftRate.load(); }
+    /** 有新帧返回 bin 数，否则 0（UI 据此判断"这一帧是新的"）。 */
+    int readFft(float* out, int maxLen);
+
+    // ---- VFO ----
+    int addVfo(const VfoParams& p);
+    void removeVfo(int id);
+    void setVfoFreq(int id, double hz);
+    void setVfoMode(int id, int mode);
+    void setVfoBandwidth(int id, double hz);
+    void setVfoVolume(int id, float v);
+    void setVfoSquelch(int id, float db);
+    void setVfoDeemp(int id, bool on);
+    int vfoCount();
+    /** 音频 RMS 电平（dBFS），供 UI 电平条与静噪指示。 */
+    float vfoLevel(int id);
+
+    // ---- 音频 ----
+    static constexpr int AUDIO_SAMPLE_RATE = 48000;
+    /** 读取交错立体声 int16；不足部分补零（静音），返回实际写入的帧数。 */
+    int readAudio(int16_t* out, int maxFrames);
+    void flushAudio();
+
+    // ---- 录制（IQ，cs16 WAV，与 SDR++ Recorder 同格式）----
+    bool startRecord(const std::string& path);
+    void stopRecord();
+    bool recording() const { return _recActive.load(); }
+    int64_t recordedFrames() const { return _recFrames.load(); }
+    std::string recordPath();
+
+    double center() const { return _center.load(); }
+    double sampleRate() const { return _sampleRate.load(); }
+    int audioUnderruns() const { return _audioUnderruns.load(); }
+
+    /** 每条 VFO 链的尾部 sink 调用，把解调结果混进音频环。 */
+    struct Vfo;
+    void pushAudio(const float* interleaved, int frames);
+    void pushSilence(int frames);
+
+private:
+    Engine() = default;
+    ~Engine();
+    Engine(const Engine&) = delete;
+    Engine& operator=(const Engine&) = delete;
+
+    struct Impl;
+
+    void workerLoop();
+    void feedVfos(const float (*iq)[2], int count);
+    void writeRecord(const float (*iq)[2], int count);
+    void publishFft(const float* iqInterleaved, int available);
+    void rebuildVfo(Vfo* v);
+
+    std::atomic<bool> _inited{false};
+    std::atomic<bool> _running{false};
+    std::atomic<double> _center{100000000.0};
+    std::atomic<double> _sampleRate{2000000.0};
+    std::atomic<int> _fftSize{4096};
+    std::atomic<int> _fftRate{20};
+
+    /**
+     * 喂数据与"重建/删除链"必须互斥：feedVfos 会在 stream::swap 上阻塞等待消费者，
+     * 而消费者正是要被重建停掉的那条链。只用一把锁就会死锁（重建等锁 → 没人消费 → 喂不动）。
+     * 所以分成两把：_feedMtx 串行化"读写数据通路"，_vfoMtx 只保护列表结构。
+     */
+    std::mutex _feedMtx;
+    std::mutex _vfoMtx;
+    std::vector<std::unique_ptr<Vfo>> _vfos;
+    int _nextVfoId = 0;
+
+    std::mutex _fftMtx;
+    std::vector<float> _fftOut;
+    std::atomic<uint32_t> _fftSeq{0};
+    uint32_t _fftReadSeq = 0;
+
+    std::mutex _audioMtx;
+    std::atomic<int> _audioUnderruns{0};
+
+    std::mutex _recMtx;
+    std::atomic<bool> _recActive{false};
+    std::atomic<int64_t> _recFrames{0};
+    std::unique_ptr<Impl> _impl;
+};
+
+}  // namespace sdr

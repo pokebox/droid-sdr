@@ -1,13 +1,13 @@
 package org.sdrpp.nativeapp.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -40,21 +40,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import org.sdrpp.nativeapp.R
 import org.sdrpp.nativeapp.core.ConnectionState
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
 import org.sdrpp.nativeapp.ui.chart.SpectrumWaterfall
 import org.sdrpp.nativeapp.ui.drawer.ControlSidePanel
 import org.sdrpp.nativeapp.ui.drawer.UiPrefs
-import org.sdrpp.nativeapp.ui.panel.BookmarksTab
-import org.sdrpp.nativeapp.ui.panel.DemodTab
-import org.sdrpp.nativeapp.ui.panel.RecordingTab
-import org.sdrpp.nativeapp.ui.panel.TuningBar
+import org.sdrpp.nativeapp.ui.panel.BookmarkPanel
+import org.sdrpp.nativeapp.ui.panel.FrequencyHeader
+import org.sdrpp.nativeapp.ui.panel.RecordPanel
+import org.sdrpp.nativeapp.ui.panel.VfoPanel
+import org.sdrpp.nativeapp.ui.panel.VfoStrip
 import org.sdrpp.nativeapp.ui.theme.Motion
 import org.sdrpp.nativeapp.ui.theme.SdrTheme
 import org.sdrpp.nativeapp.ui.theme.isTabletWidth
@@ -62,8 +61,9 @@ import org.sdrpp.nativeapp.ui.theme.isTabletWidth
 /**
  * 应用根。
  *
- * 布局切换只发生在这里：三个 Tab、频谱、抽屉都是同一份实现，
- * 手机与平板的差异仅体现在"区域如何摆放"和"间距档位"，不复制 UI 逻辑。
+ * 布局只在这里分支：手机竖屏 = 频谱在上、VFO 与解调在下、菜单覆盖式抽屉；
+ * 平板 = 中间频谱、左栏解调、右栏设备与显示参数。
+ * 两种布局共用同一批组件，不复制任何交互逻辑。
  */
 @Composable
 fun SdrApp(controller: SdrController) {
@@ -77,8 +77,6 @@ fun SdrApp(controller: SdrController) {
 
     val tablet = isTabletWidth()
 
-    // 插件参数树。P1 用固定样例验证渲染管线；P2 换成从 JNI 收到的 DrawList 解码结果。
-
     SdrTheme(darkTheme = prefs.darkTheme, tablet = tablet) {
         Surface(modifier = Modifier.fillMaxSize(), color = SdrTheme.colors.bgBase) {
             if (tablet) {
@@ -90,7 +88,7 @@ fun SdrApp(controller: SdrController) {
                     prefs = prefs,
                     onPrefsChange = { prefs = it },
                     tab = tab,
-                    onTabChange = { tab = it },
+                    onTabChange = { tab = it }
                 )
             } else {
                 PhoneLayout(
@@ -103,11 +101,7 @@ fun SdrApp(controller: SdrController) {
                     tab = tab,
                     onTabChange = { tab = it },
                     panelOpen = panelOpen,
-                    onPanelOpenChange = {
-                        panelOpen = it
-                        // 面板打开时降到 30fps，把算力让给滚动与手势
-                        controller.setLowPowerMode(it)
-                    }
+                    onPanelOpenChange = { panelOpen = it }
                 )
             }
         }
@@ -129,63 +123,63 @@ private fun PhoneLayout(
     panelOpen: Boolean,
     onPanelOpenChange: (Boolean) -> Unit
 ) {
-    val d = SdrTheme.dimen
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        TopBar(
-            state = state,
-            onMenuClick = { onPanelOpenChange(!panelOpen) },
-            menuOpen = panelOpen
-        )
-
-        // 上半屏：频谱 + 瀑布。比例固定 46%，保证"一眼看到信号"的垂直空间。
-        SpectrumWaterfall(
-            state = state,
-            spectrum = spectrum,
-            peakHold = peak,
-            waterfall = controller.waterfall,
-            colormap = prefs.colormap,
-            connected = state.connection == ConnectionState.Connected,
-            controller = controller,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.46f)
-        )
-
-        Divider(color = SdrTheme.colors.borderSubtle)
-
-        // 调谐条常驻：任何 Tab 下都必须能立刻改频率
-        TuningBar(state = state, controller = controller)
-
-        Divider(color = SdrTheme.colors.borderSubtle)
-
-        // TabRow 是控制区的兄弟节点，不随内容滚动
-        SdrTabRow(tab = tab, onTabChange = onTabChange)
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(0.54f)
-                // 手势导航条会压住最后一行控件，必须让出高度
-                .navigationBarsPadding()
-        ) {
-            TabContent(
-                tab = tab,
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            TopBar(
                 state = state,
+                onMenuClick = { onPanelOpenChange(!panelOpen) },
+                menuOpen = panelOpen
+            )
+            FrequencyHeader(state = state, controller = controller)
+
+            // 频谱 + 瀑布占上半屏：调台时看的是它，不能被控制区挤掉
+            SpectrumWaterfall(
+                state = state,
+                spectrum = spectrum,
+                peakHold = peak,
+                waterfall = controller.waterfall,
+                colormap = prefs.colormap,
+                connected = state.connection == ConnectionState.Connected,
                 controller = controller,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(0.50f)
             )
 
-            // 侧边面板只在控制区内展开，上半屏频谱保持可见
+            Divider(color = SdrTheme.colors.borderSubtle)
+            VfoStrip(state = state, controller = controller)
+            Divider(color = SdrTheme.colors.borderSubtle)
+
+            SdrTabRow(tab = tab, onTabChange = onTabChange)
+
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    // 控制区的 86%，露出一条内容暗示"可收起"
-                    .fillMaxWidth(0.86f)
-                    .padding(start = d.spaceSm)
+                    .fillMaxWidth()
+                    .weight(0.50f)
+                    // 手势导航条会压住最后一行控件，必须让出高度
+                    .navigationBarsPadding()
             ) {
-                PanelSlide(visible = panelOpen) {
+                TabContent(tab, state, controller, Modifier.fillMaxSize())
+            }
+        }
+
+        // 抽屉覆盖在频谱之上（不是挤压布局）：调参数时仍能看到波形变化
+        if (panelOpen) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                    .clickable { onPanelOpenChange(false) }
+            )
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .fillMaxWidth(0.86f)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                ) {
                     ControlSidePanel(
                         state = state,
                         controller = controller,
@@ -211,48 +205,40 @@ private fun TabletLayout(
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
     tab: Int,
-    onTabChange: (Int) -> Unit,
+    onTabChange: (Int) -> Unit
 ) {
-    // 左栏默认收起：平板上频谱空间最宝贵，要调设备参数时再展开。
-    // 展开后是挤压式（频谱让位），不是覆盖——覆盖会挡住刚看到的波形。
-    var leftOpen by remember { mutableStateOf(false) }
-
-    // 三栏各自贴着屏幕边缘，必须自己消费系统栏 inset，否则左栏标题会被状态栏压住
     Row(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        AnimatedVisibility(
-            visible = leftOpen,
-            enter = expandHorizontally(animationSpec = tween(Motion.Md)),
-            exit = shrinkHorizontally(animationSpec = tween(Motion.Md))
+        // 左：解调控制（常驻，平板空间够）
+        Column(
+            modifier = Modifier
+                .width(300.dp)
+                .fillMaxHeight()
+                .background(SdrTheme.colors.bgBase)
         ) {
-            Row {
-                ControlSidePanel(
-                    state = state,
-                    controller = controller,
-                    prefs = prefs,
-                    onPrefsChange = onPrefsChange,
-                    onClose = { leftOpen = false },
-                    showClose = true,
-                    modifier = Modifier
-                        .width(SdrTheme.dimen.drawerRailWidth)
-                        .fillMaxHeight()
-                )
-                Divider(
-                    color = SdrTheme.colors.borderSubtle,
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight()
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("解调", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.title)
             }
+            SdrTabRow(tab = tab, onTabChange = onTabChange)
+            TabContent(tab, state, controller, Modifier.fillMaxSize())
         }
 
-        // 中栏：频谱 + 调谐
+        Divider(color = SdrTheme.colors.borderSubtle, modifier = Modifier.width(1.dp).fillMaxHeight())
+
+        // 中：频谱 + VFO
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            TopBar(state = state, onMenuClick = { leftOpen = !leftOpen }, menuOpen = leftOpen, showMenu = true)
+            TopBar(state = state, onMenuClick = {}, menuOpen = false, showMenu = false)
+            FrequencyHeader(state = state, controller = controller)
             SpectrumWaterfall(
                 state = state,
                 spectrum = spectrum,
@@ -261,32 +247,23 @@ private fun TabletLayout(
                 colormap = prefs.colormap,
                 connected = state.connection == ConnectionState.Connected,
                 controller = controller,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxWidth().weight(1f)
             )
             Divider(color = SdrTheme.colors.borderSubtle)
-            TuningBar(state = state, controller = controller)
+            VfoStrip(state = state, controller = controller)
         }
 
-        Divider(
-            color = SdrTheme.colors.borderSubtle,
-            modifier = Modifier
-                .width(1.dp)
-                .fillMaxHeight()
-        )
+        Divider(color = SdrTheme.colors.borderSubtle, modifier = Modifier.width(1.dp).fillMaxHeight())
 
-        // 右栏：解调与控制
-        Column(
-            modifier = Modifier
-                .width(SdrTheme.dimen.drawerRailWidth)
-                .fillMaxHeight()
-        ) {
-            SdrTabRow(tab = tab, onTabChange = onTabChange)
-            TabContent(
-                tab = tab,
+        // 右：设备与显示参数
+        Column(modifier = Modifier.width(320.dp).fillMaxHeight()) {
+            ControlSidePanel(
                 state = state,
                 controller = controller,
+                prefs = prefs,
+                onPrefsChange = onPrefsChange,
+                onClose = {},
+                showClose = false,
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -299,11 +276,7 @@ private fun TabletLayout(
 private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
-    val tabs = listOf(
-        stringResource(R.string.demod_title),
-        stringResource(R.string.action_bookmarks),
-        stringResource(R.string.action_record)
-    )
+    val tabs = listOf("解调", "录制", "书签")
 
     TabRow(
         selectedTabIndex = tab,
@@ -317,14 +290,7 @@ private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
                 onClick = { onTabChange(i) },
                 selectedContentColor = c.accentPrimary,
                 unselectedContentColor = c.textTertiary,
-                text = {
-                    Text(
-                        text = title,
-                        style = t.label,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                text = { Text(title, style = t.label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             )
         }
     }
@@ -339,9 +305,9 @@ private fun TabContent(
 ) {
     Box(modifier = modifier) {
         when (tab) {
-            0 -> DemodTab(state, controller)
-            1 -> BookmarksTab(state, controller)
-            else -> RecordingTab(state, controller)
+            0 -> VfoPanel(state, controller)
+            1 -> RecordPanel(state, controller)
+            else -> BookmarkPanel(state, controller)
         }
     }
 }
@@ -353,38 +319,34 @@ private fun TopBar(
     menuOpen: Boolean,
     showMenu: Boolean = true
 ) {
-    val d = SdrTheme.dimen
     val c = SdrTheme.colors
     val t = SdrTheme.type
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            // targetSdk 35 下系统强制 edge-to-edge，不加这个会让标题压在状态栏时间上
+            // targetSdk 35 强制 edge-to-edge，不加这个标题会被状态栏覆盖
             .statusBarsPadding()
-            .height(d.appBarHeight)
+            .height(44.dp)
             .background(c.bgBase)
-            .padding(start = d.spaceLg, end = d.spaceSm),
+            .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = stringResource(R.string.app_name),
-            style = t.title,
-            color = c.textPrimary
-        )
-        Spacer(Modifier.width(d.spaceSm))
+        Text("SDR++", style = t.title, color = c.textPrimary)
+        Spacer(Modifier.width(10.dp))
 
-        // 连接状态点
-        val dot = when (state.connection) {
-            ConnectionState.Connected -> c.success
-            ConnectionState.Connecting, ConnectionState.Scanning -> c.warning
-            ConnectionState.Error -> c.danger
-            ConnectionState.Disconnected -> c.textTertiary
-        }
         Box(
             modifier = Modifier
                 .size(6.dp)
-                .background(dot, RoundedCornerShape(d.radiusFull))
+                .background(
+                    when (state.connection) {
+                        ConnectionState.Connected -> c.success
+                        ConnectionState.Connecting, ConnectionState.Scanning -> c.warning
+                        ConnectionState.Error -> c.danger
+                        ConnectionState.Disconnected -> c.textTertiary
+                    },
+                    RoundedCornerShape(3.dp)
+                )
         )
 
         Spacer(Modifier.weight(1f))
@@ -393,30 +355,27 @@ private fun TopBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Default.FiberManualRecord,
-                    contentDescription = stringResource(R.string.action_recording),
+                    contentDescription = "录制中",
                     tint = c.danger,
-                    modifier = Modifier.size(d.iconSm)
+                    modifier = Modifier.size(14.dp)
                 )
-                Spacer(Modifier.width(d.spaceXs))
+                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = state.recording.fileName.ifEmpty { stringResource(R.string.action_recording) },
+                    text = "REC",
                     style = t.caption,
-                    color = c.danger,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(120.dp)
+                    color = c.danger
                 )
             }
-            Spacer(Modifier.width(d.spaceSm))
+            Spacer(Modifier.width(8.dp))
         }
 
         if (showMenu) {
             IconButton(onClick = onMenuClick) {
                 Icon(
                     Icons.Default.Menu,
-                    contentDescription = stringResource(if (menuOpen) R.string.drawer_close else R.string.drawer_open),
+                    contentDescription = if (menuOpen) "关闭菜单" else "打开菜单",
                     tint = if (menuOpen) c.accentPrimary else c.textSecondary,
-                    modifier = Modifier.size(d.iconLg)
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
@@ -424,26 +383,17 @@ private fun TopBar(
 }
 
 /**
- * 侧边面板的滑入 / 滑出。
+ * 侧栏展开/收起。
  *
- * 必须独立成函数：在 ColumnScope 里直接调用 AnimatedVisibility 时，编译器会选中
- * `ColumnScope.AnimatedVisibility` 重载，而当下的接收者是 BoxScope，直接编译失败。
- * 放到顶层函数后只剩下通用重载，作用域问题消失。
+ * 必须独立成函数：在 ColumnScope 里直接调用会选中 ColumnScope 重载，接收者不匹配会编译失败。
  */
 @Composable
 private fun PanelSlide(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = slideInHorizontally(
-            initialOffsetX = { it },
-            animationSpec = tween(Motion.Md)
-        ),
-        exit = slideOutHorizontally(
-            targetOffsetX = { it },
-            animationSpec = tween(Motion.Md)
-        )
+        enter = slideInHorizontally(initialOffsetX = { it }, animationSpec = tween(Motion.Md)),
+        exit = slideOutHorizontally(targetOffsetX = { it }, animationSpec = tween(Motion.Md))
     ) {
         content()
     }
 }
-

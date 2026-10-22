@@ -1,8 +1,7 @@
 # sdrhost —— HackRF 直连宿主
 #
-# 只依赖 libusb + libhackrf 两个预编译库，不链接 SDR++ core。
-# core 的依赖链（fftw3f/volk/zstd/imgui/GLES）留到 P3 需要插件时再引入，
-# 届时把 sdr_host.cpp 换成 core 版本、在这里加回 sdrpp_core 即可。
+# 只依赖 libusb + libhackrf 两个预编译库；信号处理来自 sdrpp/dsp（上游 dsp 原样拷贝），
+# VOLK 用 sdrpp/volk/volk.h 的标量桩替代，不需要 volk/fftw 的交叉编译链。
 cmake_minimum_required(VERSION 3.22)
 project(sdrhost CXX)
 
@@ -31,9 +30,14 @@ set_target_properties(hackrf PROPERTIES IMPORTED_LOCATION "${HAKRF_LIB}")
 add_library(usb-1.0 SHARED IMPORTED)
 set_target_properties(usb-1.0 PROPERTIES IMPORTED_LOCATION "${USB_LIB}")
 
-add_library(sdrhost SHARED sdr_host.cpp)
+add_library(sdrhost SHARED
+        sdr_host.cpp
+        radio_engine.cpp)
 
-target_include_directories(sdrhost PRIVATE "${SDRPP_NATIVE_PREFIX}/include")
+# sdrpp/ 是 include 根（<dsp/...> 与 <volk/volk.h> 都从这里解析）
+target_include_directories(sdrhost PRIVATE
+        "${SDRPP_NATIVE_PREFIX}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp")
 
 target_link_libraries(sdrhost
         hackrf

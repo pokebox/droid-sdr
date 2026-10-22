@@ -216,3 +216,58 @@ data class LayoutMode(
 
 - 完成 P0 + P1：可运行的原生 UI 骨架（不自绘、全 Material 3 控件），含竖屏/平板双布局、可收起抽屉、中英双语、瀑布与频谱视图、插件动态表单渲染器（接 mock 控件树）。
 - 不包含：真实 SDR 硬件接入、SmGui 改造、模块编译。这些属于 P2/P3。
+
+---
+
+## 10. 实现现状（2026-10-22 更新，此节优先于前文的计划）
+
+前文 §1–§9 是立项时的方案推演（SmGui 收敛 + 双后端）。实际落地时改走了一条更短的路径，
+**结论记在这里，避免后来人按旧方案返工**：
+
+### 10.1 没有链接 SDR++ core，但也没有重写 DSP
+
+- `core` 的依赖链在交叉编译下不可控：fftw3f 只有 autotools、volk 需要 cpu_features 子模块、
+  zstd/imgui/GLES 全要。所以主程序仍然直接调 `libhackrf`，依赖只有 libusb + libhackrf。
+- 但**信号处理全部来自上游**：`app/src/main/cpp/sdrpp/dsp/` 是
+  `src/core/src/dsp/` 的原样拷贝（去掉 `noise_reduction/` 与 `bench/`，它们依赖 fftw）。
+  解调器（FM / BroadcastFM / AM / SSB / CW）、FIR、多相重采样、AGC、DC blocker、去加重
+  都是 SDR++ 自己的代码。
+- 唯一改动：`sdrpp/volk/volk.h` 用标量实现替换 VOLK 的 SIMD 内核（只实现被用到的那 20 个），
+  以及 `sdrpp/dsp/stream.h` 的缓冲从 1 MSample 降到 32 kSample
+  （移动端一条 VFO 链有 5–6 个 stream，1 M 会吃掉上百 MB）。
+
+### 10.2 数据通路（`radio_engine.cpp`）
+
+```
+hackrf callback ─► 队列(2M 采样) ─► 分发线程 ─┬─► FFT 环形缓冲 → dB 频谱（20 fps 默认）
+                                            ├─► VFO[0]: RxVFO → demod → resamp(48k) → hpf → deemp → sink
+                                            ├─► VFO[n]  …  同上，音频在引擎里混音
+                                            └─► 录制器（IQ WAV, cs16）
+```
+
+- `RxVFO(xlator → rational resampler → lowpass)`、`hpf(300Hz)`、`deemp(50µs)` 的
+  参数与 `radio_module.h` 里的链路逐项对齐；各模式的 IF 采样率、默认/最小/最大带宽
+  抄自 `decoder_modules/radio/src/demodulators/`。
+- 调谐模型与桌面版一致：**硬件中心频率 + 每个 VFO 的绝对频率**，
+  偏移由 native 侧算 `freq - center`，所以改中心不会让 VFO 漂移。
+- 音频输出走 Kotlin 的 `AudioTrack`（48k 立体声流模式），native 只把混音结果放进环形缓冲。
+  `readAudio` **不补零**：补零等于在数据之间插静音，听感是持续断续。
+
+### 10.3 为什么必须两把锁
+
+`feedVfos` 会在 `dsp::stream::swap()` 上阻塞等消费者，而消费者正是"换模式时要停掉"的那条链。
+只用一把锁时：换模式线程等锁 → 没人消费 → 喂数据的线程永远出不来 → 死锁。
+所以 `_feedMtx` 串行化"数据通路读写"，`_vfoMtx` 只保护 VFO 列表结构。
+
+### 10.4 验证方式：主机侧 DSP 自测
+
+`tools/dsp_selftest.cpp` 不需要手机也不需要 HackRF：合成 FM/AM 基带喂给引擎，检查
+解调音频的 RMS 与过零率、FFT 峰值是否落在预期 bin、双 VFO 混音、模式切换、WAV 录制。
+
+```
+cd android-native/app/src/main/cpp
+g++ -std=c++17 -O2 -I . -I sdrpp ../../tools/dsp_selftest.cpp radio_engine.cpp -o /tmp/dsp_selftest -lpthread
+/tmp/dsp_selftest
+```
+
+2026-10-22 实测全部通过（NFM 1kHz 单音、AM 1kHz 包络、FFT 峰值 bin 误差 ≤2、双通道混音、WAV 头正确）。
