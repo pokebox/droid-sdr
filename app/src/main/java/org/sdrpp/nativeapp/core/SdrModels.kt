@@ -89,7 +89,12 @@ data class VfoState(
     /** 静噪门限 dBFS；-120 表示关闭（对应 SDR++ Squelch "off"）。 */
     val squelchDb: Float = -120f,
     val deemp: Boolean = true,
-    val levelDb: Float = -140f
+    val levelDb: Float = -140f,
+    /**
+     * 本条通道的调谐粒度（Hz）。拖动/点选频谱时按它吸附，
+     * 每个 VFO 独立——多通道时通常一路听广播（100k）、一路对讲（12.5k）。
+     */
+    val stepHz: Long = 1_000L
 ) {
     /** 标记在频谱上的实际位置（SSB 要按边带偏移）。 */
     val markerHz: Long
@@ -210,9 +215,9 @@ val SAMPLE_RATES: List<Int> =
 /** FFT 点数档位。8192/16384 只在需要极限缩放时才用，CPU 与内存代价明显更高。 */
 val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384)
 
-/** 步进档位，调谐条与旋钮共用。 */
+/** 步进档位。1 Hz 用于精确对齐，1 MHz 用于粗调。 */
 val STEP_STEPS_HZ: List<Long> = listOf(
-    1L, 10L, 100L, 1_000L, 5_000L, 10_000L, 12_500L, 25_000L, 100_000L, 500_000L, 1_000_000L
+    1L, 10L, 100L, 1_000L, 5_000L, 10_000L, 12_500L, 25_000L, 50_000L, 100_000L, 500_000L, 1_000_000L
 )
 
 /**

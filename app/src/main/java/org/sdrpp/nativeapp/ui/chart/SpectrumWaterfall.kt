@@ -226,6 +226,9 @@ fun SpectrumWaterfall(
                             }
                         }
 
+                        // 手势结束：让控制器的拖动累加器复位，下次从当前位置重新起算
+                        controller.endTuneGesture()
+
                         // 没有拖动 = 单击：把选中 VFO 移到点到的位置；
                         // 300ms 内的第二次单击视为双击 → 复位缩放
                         if (!multi && moved < 8.dp.toPx()) {

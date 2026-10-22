@@ -106,7 +106,9 @@ fun estimateFloor(frame: FloatArray): Float {
 
 fun stepLabel(hz: Long): String = when {
     hz >= 1_000_000 -> "${hz / 1_000_000} MHz"
-    hz >= 1_000 -> "${hz / 1_000} kHz"
+    hz >= 1_000 && hz % 1_000 == 0L -> "${hz / 1_000} kHz"
+    // 12.5 kHz 这类档位必须保留小数，整除会显示成 12 kHz，误导用户
+    hz >= 1_000 -> "${hz / 1_000.0} kHz"
     else -> "$hz Hz"
 }
 

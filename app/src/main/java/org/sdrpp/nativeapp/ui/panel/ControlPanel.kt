@@ -52,7 +52,9 @@ import org.sdrpp.nativeapp.core.Bookmark
 import org.sdrpp.nativeapp.core.DemodMode
 import org.sdrpp.nativeapp.core.FreqFormat
 import org.sdrpp.nativeapp.core.SdrController
+import org.sdrpp.nativeapp.core.STEP_STEPS_HZ
 import org.sdrpp.nativeapp.core.SdrUiState
+import org.sdrpp.nativeapp.core.stepLabel
 import org.sdrpp.nativeapp.core.VfoState
 import org.sdrpp.nativeapp.core.normalizeDb
 import org.sdrpp.nativeapp.core.vfoColor
@@ -77,7 +79,8 @@ fun FrequencyHeader(
     val hz = vfo?.freqHz ?: state.view.centerHz
     val parts = FreqFormat.forDisplay(hz)
 
-    var stepHz by remember { mutableStateOf(1_000L) }
+    // 粒度属于通道，不是全局：多通道时一路广播(100k)、一路对讲(12.5k) 是常态
+    val stepHz = vfo?.stepHz ?: 1_000L
     var editing by remember { mutableStateOf(false) }
 
     Row(
@@ -133,8 +136,8 @@ fun FrequencyHeader(
             )
         }
 
-        // 步进选择
-        StepSelector(stepHz) { stepHz = it }
+        // 步进选择（写入当前通道）
+        StepSelector(stepHz) { vfo?.let { v -> controller.setVfoStep(v.id, it) } }
         Spacer(Modifier.width(6.dp))
         StepButton("−") { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
         Spacer(Modifier.width(4.dp))
@@ -200,7 +203,6 @@ private fun StepButton(label: String, onClick: () -> Unit) {
 @Composable
 private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
     val c = SdrTheme.colors
-    val options = listOf(100L, 1_000L, 5_000L, 12_500L, 25_000L, 100_000L, 1_000_000L)
     var open by remember { mutableStateOf(false) }
     Box {
         Box(
@@ -211,12 +213,17 @@ private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(stepShort(stepHz), color = c.textSecondary, fontSize = 11.sp)
+            Text(stepLabel(stepHz), color = c.textSecondary, fontSize = 11.sp)
         }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { o ->
+            STEP_STEPS_HZ.forEach { o ->
                 androidx.compose.material3.DropdownMenuItem(
-                    text = { Text(stepShort(o)) },
+                    text = {
+                        Text(
+                            stepLabel(o),
+                            color = if (o == stepHz) c.accentPrimary else c.textPrimary
+                        )
+                    },
                     onClick = { onSelect(o); open = false }
                 )
             }
@@ -224,11 +231,7 @@ private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
     }
 }
 
-private fun stepShort(hz: Long): String = when {
-    hz >= 1_000_000 -> "${hz / 1_000_000}M"
-    hz >= 1_000 -> "${hz / 1_000}k"
-    else -> "$hz"
-}
+
 
 /**
  * VFO 选择条。

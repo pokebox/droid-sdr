@@ -55,6 +55,11 @@ class Settings(context: Context) {
         get() = sp.getFloat("rangeDb", 80f)
         set(v) = sp.edit().putFloat("rangeDb", v).apply()
 
+    /** 上次用过的调谐粒度，新开的 VFO 继承它。 */
+    var lastStepHz: Long
+        get() = sp.getLong("lastStepHz", 1_000L)
+        set(v) = sp.edit().putLong("lastStepHz", v).apply()
+
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()

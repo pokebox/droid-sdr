@@ -80,6 +80,16 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     private var levelJob: Job? = null
     private var saveJob: Job? = null
 
+    /**
+     * 拖动调谐的累加器。
+     *
+     * 吸附到步进时不能把每个手势事件的小增量各自吸附——100Hz 的位移按 25kHz 步进吸附
+     * 会四舍五入回原频率，永远拖不动。所以按"起点 + 累计位移"算绝对目标再吸附。
+     */
+    private var dragVfoId = -1
+    private var dragBaseHz = 0L
+    private var dragAccumHz = 0.0
+
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
@@ -216,10 +226,10 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      *    VFO 正好压上去就只剩"突突"声——这是"选中了信号却听不清"的典型原因。
      *    所以把目标信号放在带宽的 -25% 处，再把显示窗口对回目标频率。
      */
-    fun setVfoFreq(id: Int, hz: Long, snap: Boolean = false, autoMode: Boolean = true) {
+    fun setVfoFreq(id: Int, hz: Long, snap: Boolean = true, autoMode: Boolean = true) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
-        val target = if (snap) snapToStep(hz, vfo.mode.snapHz) else hz
+        val target = if (snap) snapToStep(hz, vfo.stepHz) else hz
         val clamped = clampHz(target, MIN_FREQ_HZ, MAX_FREQ_HZ)
         if (clamped == vfo.freqHz) return
 
@@ -266,16 +276,46 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         setVfoFreq(id, vfo.freqHz + stepHz)
     }
 
-    /** 按屏幕比例拖动 VFO。拖动中不按频段切模式，松手后的点选才切。 */
+    /**
+     * 按屏幕比例拖动 VFO，**按该通道自己的步进吸附**。
+     *
+     * 用"起点 + 累计位移"算绝对目标：直接对每个事件的增量吸附会四舍五入回原频率，
+     * 小幅度拖动就再也拖不动了。
+     */
     fun tuneVfoByFraction(id: Int, fraction: Float) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
-        val delta = (st.view.spanHz * fraction).toLong()
-        if (delta == 0L) return
-        setVfoFreq(id, vfo.freqHz + delta, autoMode = false)
+        if (dragVfoId != id) {
+            dragVfoId = id
+            dragBaseHz = vfo.freqHz
+            dragAccumHz = 0.0
+        }
+        dragAccumHz += st.view.spanHz.toDouble() * fraction
+        val raw = (dragBaseHz + dragAccumHz).toLong()
+        val target = snapToStep(raw, vfo.stepHz)
+        if (target == vfo.freqHz) return
+        setVfoFreq(id, target, snap = false, autoMode = false)
     }
 
-    /** 点击频谱：把选中 VFO 移到该频率。 */
+    /** 手势结束：清掉拖动累加器，下次从当前位置重新起算。 */
+    fun endTuneGesture() {
+        dragVfoId = -1
+        dragAccumHz = 0.0
+    }
+
+    /** 设置某条通道的调谐粒度（会顺带把当前频率对齐到新网格）。 */
+    fun setVfoStep(id: Int, hz: Long) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val step = hz.coerceAtLeast(1L)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(stepHz = step) else it })
+        settings.lastStepHz = step
+        // 换粒度后立刻把频率吸附过去，避免"选了 25k 但停在 100.0037"这种别扭状态
+        val aligned = snapToStep(vfo.freqHz, step)
+        if (aligned != vfo.freqHz) setVfoFreq(id, aligned, snap = false)
+    }
+
+    /** 点击频谱：把选中 VFO 移到该频率（按通道粒度吸附）。 */
     fun tapAt(hz: Long) {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return
@@ -379,7 +419,12 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         } else -1
         if (id <= 0) return
 
-        val vfo = VfoState(id = id, slot = slot, freqHz = freq)
+        val vfo = VfoState(
+            id = id,
+            slot = slot,
+            freqHz = freq,
+            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: DemodMode.NFM.snapHz
+        )
         _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
         applyVfoSettings(vfo)
     }
@@ -751,7 +796,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     fun recallBookmark(b: Bookmark) {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return
-        setVfoFreq(vfo.id, b.frequencyHz)
+        // 书签里存的是精确频率，回访时不应被粒度吸附
+        setVfoFreq(vfo.id, b.frequencyHz, snap = false)
         setVfoMode(vfo.id, b.mode)
     }
 
@@ -772,7 +818,8 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val hz = (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
-        setVfoFreq(vfo.id, hz)
+        // 手输的是精确值，按粒度吸附会把它改掉
+        setVfoFreq(vfo.id, hz, snap = false)
         return true
     }
 
