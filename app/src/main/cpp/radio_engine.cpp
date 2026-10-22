@@ -38,6 +38,66 @@ constexpr int IQ_QUEUE_SAMPLES = 1 << 21;   // 2M 采样 ≈ 1 秒 @2MS/s
 constexpr int FEED_BLOCK = 4096;            // 单次送入 VFO 链的样本上限（< stream 缓冲）
 constexpr int AUDIO_RING_FRAMES = 96000;    // 2 秒 @48k
 
+/**
+ * 每个 VFO 一个音频环形缓冲。
+ *
+ * **必须覆盖写，绝不能累加**：之前所有 VFO 共用一个环、写入时把新样本加到环里残留的
+ * 旧值上，于是每一圈都在叠上一圈的声音——听感就是"回声 + 越叠越吵最后变成噪音"。
+ * 多路混音放到读取端做（readAudio 里按帧求和）。
+ */
+struct AudioRing {
+    std::mutex mtx;
+    std::vector<int16_t> buf;
+    int head = 0;
+    int fill = 0;
+
+    AudioRing() : buf((size_t)AUDIO_RING_FRAMES * 2, 0) {}
+
+    uint64_t pushed = 0;      // 累计写入帧数，用来量"解调链产出是否跟得上实时"
+
+    void push(const float* in, int frames) {
+        if (frames <= 0) { return; }
+        pushed += (uint64_t)frames;
+        if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        std::lock_guard<std::mutex> lk(mtx);
+        for (int i = 0; i < frames; i++) {
+            float l = in[2 * i];
+            float r = in[2 * i + 1];
+            l = l > 1.0f ? 1.0f : (l < -1.0f ? -1.0f : l);
+            r = r > 1.0f ? 1.0f : (r < -1.0f ? -1.0f : r);
+            int idx = (head + i) % AUDIO_RING_FRAMES;
+            buf[2 * idx] = (int16_t)lrintf(l * 32767.0f);
+            buf[2 * idx + 1] = (int16_t)lrintf(r * 32767.0f);
+        }
+        head = (head + frames) % AUDIO_RING_FRAMES;
+        fill = std::min(AUDIO_RING_FRAMES, fill + frames);
+    }
+
+    void pushSilence(int frames) {
+        if (frames <= 0) { return; }
+        pushed += (uint64_t)frames;
+        if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        std::lock_guard<std::mutex> lk(mtx);
+        for (int i = 0; i < frames; i++) {
+            int idx = (head + i) % AUDIO_RING_FRAMES;
+            buf[2 * idx] = 0;
+            buf[2 * idx + 1] = 0;
+        }
+        head = (head + frames) % AUDIO_RING_FRAMES;
+        fill = std::min(AUDIO_RING_FRAMES, fill + frames);
+    }
+};
+
+/** int8 → float 查表。-128..127 只有 256 种取值，省掉每秒数百万次除法。 */
+float kIqToFloat[256];
+
+/** 环形缓冲里已用的元素数（head/tail 都取过模）。 */
+inline int ringUsed(int head, int tail) {
+    int used = head - tail;
+    if (used < 0) { used += IQ_QUEUE_SAMPLES; }
+    return used;
+}
+
 /** 迭代 radix-2 FFT。点数 1024–16384，20 fps 下开销可忽略，不引 fftw。 */
 class Fft {
 public:
@@ -177,7 +237,9 @@ struct Engine::Vfo {
     dsp::sink::Handler<dsp::stereo_t>* sink = nullptr;
     dsp::tap<float> hpfTaps;
 
+    AudioRing audio;                 // 本条链的音频环（覆盖写）
     std::atomic<float> levelDb{-140.0f};
+    std::atomic<bool> sawAudio{false};
     float gate = 1.0f;
 
     void destroy() {
@@ -193,6 +255,7 @@ struct Engine::Vfo {
 
 struct Engine::Impl {
     Fft fft;
+    std::vector<float> fftSmooth;    // 平滑后的 dB（显示用）
     std::vector<float> fftRing;      // 最近 fftSize 个复数，环形
     int fftWrite = 0;
     int sinceFft = 0;
@@ -204,11 +267,9 @@ struct Engine::Impl {
     int qHead = 0;
     int qTail = 0;
     bool quit = false;
+    uint64_t dropped = 0;            // 队列满丢掉的采样数
     std::thread worker;
 
-    std::vector<int16_t> audioRing;  // 交错立体声
-    int audioHead = 0;
-    int audioFill = 0;
 
     FILE* rec = nullptr;
     uint64_t recBytes = 0;
@@ -218,7 +279,6 @@ struct Engine::Impl {
         fftRing.assign((size_t)MAX_FFT_SIZE * 2, 0.0f);
         snapshot.assign((size_t)MAX_FFT_SIZE * 2, 0.0f);
         queue.assign((size_t)IQ_QUEUE_SAMPLES * 2, 0.0f);
-        audioRing.assign((size_t)AUDIO_RING_FRAMES * 2, 0);
     }
 };
 
@@ -231,6 +291,9 @@ Engine& Engine::get() {
 
 bool Engine::init(const std::string&) {
     if (_inited.exchange(true)) { return true; }
+    for (int i = 0; i < 256; i++) {
+        kIqToFloat[i] = (i < 128 ? (float)i : (float)(i - 256)) / 128.0f;
+    }
     _impl = std::make_unique<Impl>();
     _impl->fft.configure(4096);
     _fftOut.assign(MAX_FFT_SIZE, -140.0f);
@@ -304,20 +367,26 @@ void Engine::onIq(const int8_t* buf, int pairs) {
         int n;
         {
             std::lock_guard<std::mutex> lk(q.qMtx);
-            int used = q.qHead - q.qTail;
-            if (used >= IQ_QUEUE_SAMPLES) {
-                // 队列满说明下游跟不上；丢最旧的，保证 UI 永远看到最新频谱
-                q.qTail += used / 2;
-                used = q.qHead - q.qTail;
+            int used = ringUsed(q.qHead, q.qTail);
+            if (used >= IQ_QUEUE_SAMPLES - 1) {
+                // 队列满说明下游跟不上；丢最旧的一半，保证 UI 永远看到最新频谱
+                q.qTail = (q.qHead + IQ_QUEUE_SAMPLES / 2) % IQ_QUEUE_SAMPLES;
+                used = IQ_QUEUE_SAMPLES / 2;
+                q.dropped += (uint64_t)(IQ_QUEUE_SAMPLES / 2);
             }
-            n = std::min(pairs - written, IQ_QUEUE_SAMPLES - used);
+            n = std::min(pairs - written, IQ_QUEUE_SAMPLES - 1 - used);
             if (n <= 0) { break; }
             for (int i = 0; i < n; i++) {
-                int idx = (q.qHead + i) % IQ_QUEUE_SAMPLES;
-                q.queue[2 * idx] = buf[2 * (written + i)] / 128.0f;
-                q.queue[2 * idx + 1] = buf[2 * (written + i) + 1] / 128.0f;
+                // 索引必须**有界**：head/tail 一直自增会在 17 分钟后溢出 int，
+                // 溢出后 (qHead+i)%N 变负数，写到环形缓冲之前 → SIGSEGV。
+                int idx = q.qHead + i;
+                if (idx >= IQ_QUEUE_SAMPLES) { idx -= IQ_QUEUE_SAMPLES; }
+                const int8_t vi = buf[2 * (written + i)];
+                const int8_t vq = buf[2 * (written + i) + 1];
+                q.queue[2 * idx] = kIqToFloat[(uint8_t)vi];
+                q.queue[2 * idx + 1] = kIqToFloat[(uint8_t)vq];
             }
-            q.qHead += n;
+            q.qHead = (q.qHead + n) % IQ_QUEUE_SAMPLES;
         }
         written += n;
     }
@@ -352,16 +421,17 @@ void Engine::workerLoop() {
         {
             std::unique_lock<std::mutex> lk(q.qMtx);
             q.qCv.wait_for(lk, std::chrono::milliseconds(200),
-                           [&] { return q.qHead > q.qTail || q.quit; });
-            if (q.quit && q.qHead == q.qTail) { break; }
-            n = std::min(FEED_BLOCK, q.qHead - q.qTail);
+                           [&] { return ringUsed(q.qHead, q.qTail) > 0 || q.quit; });
+            n = std::min(FEED_BLOCK, ringUsed(q.qHead, q.qTail));
+            if (q.quit && n <= 0) { break; }
             if (n <= 0) { continue; }
             for (int i = 0; i < n; i++) {
-                int idx = (q.qTail + i) % IQ_QUEUE_SAMPLES;
+                int idx = q.qTail + i;
+                if (idx >= IQ_QUEUE_SAMPLES) { idx -= IQ_QUEUE_SAMPLES; }
                 block[2 * i] = q.queue[2 * idx];
                 block[2 * i + 1] = q.queue[2 * idx + 1];
             }
-            q.qTail += n;
+            q.qTail = (q.qTail + n) % IQ_QUEUE_SAMPLES;
         }
         const float(*iq)[2] = reinterpret_cast<const float(*)[2]>(block.data());
         feedVfos(iq, n);
@@ -426,7 +496,54 @@ void Engine::publishFft(const float* iq, int count) {
     std::lock_guard<std::mutex> lk(_fftMtx);
     if ((int)_fftOut.size() != fftSize) { _fftOut.assign(fftSize, -140.0f); }
     q.fft.compute(q.snapshot.data(), _fftOut.data());
+
+    // 一阶平滑（dB 域）。8bit ADC 的单帧噪声起伏有十几 dB，直接画会变成一片"毛刺"；
+    // 平滑只压抖动，强信号是稳定值几乎不变。
+    if ((int)q.fftSmooth.size() != fftSize) {
+        q.fftSmooth.assign(_fftOut.begin(), _fftOut.end());
+    } else {
+        for (int i = 0; i < fftSize; i++) {
+            q.fftSmooth[i] = q.fftSmooth[i] * 0.45f + _fftOut[i] * 0.55f;
+        }
+    }
+    memcpy(_fftOut.data(), q.fftSmooth.data(), sizeof(float) * fftSize);
     _fftSeq.fetch_add(1, std::memory_order_release);
+
+    // 每 2 秒打一行诊断：出问题时（没声音/卡）先看这里
+    static std::atomic<int> dbg{0};
+    if ((dbg.fetch_add(1) % (int)std::max(1, _fftRate.load() * 2)) == 0) {
+        int used;
+        uint64_t dropped;
+        {
+            std::lock_guard<std::mutex> ql(q.qMtx);
+            used = ringUsed(q.qHead, q.qTail);
+            dropped = q.dropped;
+        }
+        double v0freq = 0.0;
+        double v0off = 0.0;
+        {
+            std::lock_guard<std::mutex> vl(_vfoMtx);
+            if (!_vfos.empty()) {
+                v0freq = _vfos[0]->p.freqHz;
+                v0off = v0freq - _center.load();
+            }
+        }
+        uint64_t aproduced = 0;
+        int afill = 0;
+        {
+            std::lock_guard<std::mutex> vl(_vfoMtx);
+            if (!_vfos.empty()) {
+                std::lock_guard<std::mutex> al(_vfos[0]->audio.mtx);
+                aproduced = _vfos[0]->audio.pushed;
+                afill = _vfos[0]->audio.fill;
+            }
+        }
+        LOGI("status: center=%.0f sr=%.0f fft=%d vfos=%d vfo0=%.0f(off %.0f) q=%d drop=%llu "
+             "idle=%d afill=%d aframes=%llu",
+             _center.load(), _sampleRate.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
+             (unsigned long long)dropped, _audioUnderruns.load(), afill,
+             (unsigned long long)aproduced);
+    }
 }
 
 int Engine::readFft(float* out, int maxLen) {
@@ -455,7 +572,9 @@ int Engine::addVfo(const VfoParams& p) {
     Vfo* raw = v.get();
     _vfos.push_back(std::move(v));
     rebuildVfo(raw);
-    LOGI("vfo %d added: %.0f Hz mode %d bw %.0f", raw->id, p.freqHz, p.mode, p.bandwidthHz);
+    _liveVfos.store((int)_vfos.size());
+    LOGI("vfo %d added: %.0f Hz mode %d bw %.0f offset=%.0f",
+         raw->id, p.freqHz, p.mode, p.bandwidthHz, p.freqHz - _center.load());
     return raw->id;
 }
 
@@ -469,6 +588,7 @@ void Engine::removeVfo(int id) {
                 (*it)->destroy();
                 dead = std::move(*it);
                 _vfos.erase(it);
+                _liveVfos.store((int)_vfos.size());
                 break;
             }
         }
@@ -665,6 +785,10 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     float prev = v->levelDb.load();
     v->levelDb.store(prev + (db - prev) * 0.35f);
 
+    if (db > -60.0f && !v->sawAudio.exchange(true)) {
+        LOGI("vfo %d: 首次解调出音频 (%.1f dBFS)", v->id, db);
+    }
+
     // 静噪：门限以下把音频压掉，用增益渐变代替硬切（硬切会有"啪"声）
     bool open = v->p.squelchDb <= -119.0f || db > v->p.squelchDb;
     float target = open ? 1.0f : 0.0f;
@@ -675,7 +799,7 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     const float g = gate * v->p.volume;
     if (g <= 0.0f) {
         // 仍然要消耗数据，否则上游会阻塞
-        Engine::get().pushSilence(count);
+        v->audio.pushSilence(count);
         return;
     }
     static thread_local std::vector<float> tmp;
@@ -684,77 +808,67 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         tmp[2 * i] = data[i].l * g;
         tmp[2 * i + 1] = data[i].r * g;
     }
-    Engine::get().pushAudio(tmp.data(), count);
+    v->audio.push(tmp.data(), count);
 }
 
-void Engine::pushSilence(int frames) {
-    if (!_impl || frames <= 0) { return; }
-    auto& q = *_impl;
-    std::lock_guard<std::mutex> lk(_audioMtx);
-    for (int i = 0; i < frames; i++) {
-        int idx = (q.audioHead + i) % AUDIO_RING_FRAMES;
-        q.audioRing[2 * idx] = 0;
-        q.audioRing[2 * idx + 1] = 0;
-    }
-    q.audioHead = (q.audioHead + frames) % AUDIO_RING_FRAMES;
-    q.audioFill = std::min(AUDIO_RING_FRAMES, q.audioFill + frames);
-}
-
-void Engine::pushAudio(const float* interleaved, int frames) {
-    if (!_impl || frames <= 0) { return; }
-    auto& q = *_impl;
-    std::lock_guard<std::mutex> lk(_audioMtx);
-    for (int i = 0; i < frames; i++) {
-        // 混音：多个 VFO 直接相加，软限幅避免削顶爆音
-        int idx = (q.audioHead + i) % AUDIO_RING_FRAMES;
-        float l = q.audioRing[2 * idx] / 32768.0f + interleaved[2 * i];
-        float r = q.audioRing[2 * idx + 1] / 32768.0f + interleaved[2 * i + 1];
-        l = std::max(-1.0f, std::min(1.0f, l));
-        r = std::max(-1.0f, std::min(1.0f, r));
-        q.audioRing[2 * idx] = (int16_t)lrintf(l * 32767.0f);
-        q.audioRing[2 * idx + 1] = (int16_t)lrintf(r * 32767.0f);
-    }
-    q.audioHead = (q.audioHead + frames) % AUDIO_RING_FRAMES;
-    q.audioFill = std::min(AUDIO_RING_FRAMES, q.audioFill + frames);
-}
-
-/**
- * 取音频。
- *
- * **不补零**：补零等于在两次真实数据之间插一段静音，听感是持续的"沙沙"断续。
- * 返回真正有多少就给多少，Kotlin 侧按 got 写 AudioTrack（部分写是允许的），
- * 节奏由 AudioTrack 的缓冲自然反压。
- */
 int Engine::readAudio(int16_t* out, int maxFrames) {
     if (!_impl || maxFrames <= 0) { return 0; }
-    auto& q = *_impl;
-    int got = 0;
-    {
-        std::lock_guard<std::mutex> lk(_audioMtx);
-        got = std::min(maxFrames, q.audioFill);
-        int start = (q.audioHead - q.audioFill + AUDIO_RING_FRAMES) % AUDIO_RING_FRAMES;
-        for (int i = 0; i < got; i++) {
-            int idx = (start + i) % AUDIO_RING_FRAMES;
-            out[2 * i] = q.audioRing[2 * idx];
-            out[2 * i + 1] = q.audioRing[2 * idx + 1];
-        }
-        q.audioFill -= got;
-        if (got < maxFrames) { _audioUnderruns.fetch_add(1); }
 
-        // 积压超过 0.5s 说明生产快于消费（重采样不可能完全精确），丢掉最旧的，
-        // 否则延迟会一直涨，最后变成"按一下过两秒才听到"。
-        if (q.audioFill > AUDIO_SAMPLE_RATE / 2) {
-            q.audioFill = AUDIO_SAMPLE_RATE / 2;
+    std::lock_guard<std::mutex> vl(_vfoMtx);
+    if (_vfos.empty()) { return 0; }
+
+    // 各环的可读帧数取最小：所有链都由同一个 48k 时钟驱动，差不超过一个 block
+    int avail = maxFrames;
+    for (auto& v : _vfos) {
+        std::lock_guard<std::mutex> lk(v->audio.mtx);
+        if (v->audio.fill < avail) { avail = v->audio.fill; }
+    }
+    if (avail <= 0) {
+        _audioUnderruns.fetch_add(1);
+        return 0;
+    }
+
+    // 混音：同一帧上把所有 VFO 相加后软限幅
+    const size_t n = _vfos.size();
+    for (int i = 0; i < avail; i++) {
+        int l = 0;
+        int r = 0;
+        for (size_t k = 0; k < n; k++) {
+            auto& a = _vfos[k]->audio;
+            int idx = (a.head - a.fill + i + AUDIO_RING_FRAMES) % AUDIO_RING_FRAMES;
+            l += a.buf[2 * idx];
+            r += a.buf[2 * idx + 1];
+        }
+        l = l > 32767 ? 32767 : (l < -32768 ? -32768 : l);
+        r = r > 32767 ? 32767 : (r < -32768 ? -32768 : r);
+        out[2 * i] = (int16_t)l;
+        out[2 * i + 1] = (int16_t)r;
+    }
+    for (auto& v : _vfos) {
+        std::lock_guard<std::mutex> lk(v->audio.mtx);
+        v->audio.fill -= avail;
+    }
+
+    // 积压超过 0.5s 说明生产快于消费（重采样不可能完全精确），丢掉最旧的，
+    // 否则延迟会一直涨，最后变成"按一下过两秒才听到"。
+    for (auto& v : _vfos) {
+        std::lock_guard<std::mutex> lk(v->audio.mtx);
+        if (v->audio.fill > AUDIO_SAMPLE_RATE / 2) {
+            v->audio.fill = AUDIO_SAMPLE_RATE / 2;
         }
     }
-    return got;
+    return avail;
 }
 
 void Engine::flushAudio() {
     if (!_impl) { return; }
-    std::lock_guard<std::mutex> lk(_audioMtx);
-    _impl->audioFill = 0;
-    _impl->audioHead = 0;
+    std::lock_guard<std::mutex> vl(_vfoMtx);
+    for (auto& v : _vfos) {
+        std::lock_guard<std::mutex> lk(v->audio.mtx);
+        v->audio.fill = 0;
+        v->audio.head = 0;
+        std::fill(v->audio.buf.begin(), v->audio.buf.end(), (int16_t)0);
+    }
 }
 
 // ---------------------------------------------------------------- 录制

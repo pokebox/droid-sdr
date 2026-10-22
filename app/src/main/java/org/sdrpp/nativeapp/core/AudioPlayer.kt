@@ -45,6 +45,7 @@ class AudioPlayer {
             return false
         }
 
+        Log.i(TAG, "start: sr=$sr minBuf=$minBuf")
         val t = try {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -75,25 +76,57 @@ class AudioPlayer {
         track = t
         running = true
 
+        Log.i(TAG, "AudioTrack playing")
         thread = Thread({
-            val buf = ShortArray(CHUNK_FRAMES * 2)
+            // native 每 2ms 只产出几十帧（解调链的块很小），直接一首一首写会让
+            // AudioTrack 几乎持续处于欠载状态（表现为轻微断续/爆音）。
+            // 这里先攒满一个 20ms 的整块再写，写出去的是均匀的块。
+            val chunk = ShortArray(CHUNK_FRAMES * 2)
+            val tmp = ShortArray(CHUNK_FRAMES * 2)
+            var acc = 0
+            var totalFrames = 0L
+            var emptyReads = 0
+            var lastReport = System.currentTimeMillis()
+
             while (running) {
                 val got = try {
-                    SdrNative.readAudio(buf)
+                    SdrNative.readAudio(tmp)
                 } catch (t2: Throwable) {
                     0
                 }
                 if (got <= 0) {
-                    // 没有数据就等下一轮：这里不能写 0 长度，也不能拿旧数据重复写，
-                    // 否则音频会被拉长成慢放
-                    Thread.sleep(5)
+                    if (++emptyReads % 200 == 1) {
+                        Log.w(TAG, "no audio from engine (empty reads=$emptyReads, frames=$totalFrames)")
+                    }
+                    Thread.sleep(3)
                     continue
                 }
-                // 只写真实有效的部分：write 会按 AudioTrack 的缓冲反压，节奏自然对齐
-                val written = track?.write(buf, 0, got * 2) ?: -1
-                if (written < 0) {
-                    Log.w(TAG, "write failed: $written")
-                    break
+                // 每 5 秒报一次 AudioTrack 自己的欠载计数：这是"有没有爆音/断续"的唯一可信指标
+                val now = System.currentTimeMillis()
+                if (now - lastReport > 5000) {
+                    lastReport = now
+                    val ur = try {
+                        if (android.os.Build.VERSION.SDK_INT >= 24) track?.underrunCount ?: -1 else -1
+                    } catch (t3: Throwable) {
+                        -1
+                    }
+                    Log.i(TAG, "audio: frames=$totalFrames trackUnderrun=$ur idlePolls=$emptyReads")
+                }
+                var copied = 0
+                while (copied < got) {
+                    val n = minOf(got - copied, CHUNK_FRAMES - acc)
+                    System.arraycopy(tmp, copied * 2, chunk, acc * 2, n * 2)
+                    acc += n
+                    copied += n
+                    if (acc == CHUNK_FRAMES) {
+                        val written = track?.write(chunk, 0, chunk.size) ?: -1
+                        if (written < 0) {
+                            Log.w(TAG, "write failed: $written")
+                            return@Thread
+                        }
+                        acc = 0
+                        totalFrames += CHUNK_FRAMES
+                    }
                 }
             }
         }, "sdr-audio").apply { start() }

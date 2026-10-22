@@ -47,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.sdrpp.nativeapp.core.BandPlan
 import org.sdrpp.nativeapp.core.Bookmark
 import org.sdrpp.nativeapp.core.DemodMode
 import org.sdrpp.nativeapp.core.FreqFormat
@@ -121,7 +122,7 @@ fun FrequencyHeader(
             }
             Text(
                 text = buildString {
-                    append("带宽 ").append(FreqFormat.bandwidth(vfo?.bandwidthHz ?: 0))
+                    append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
                     append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
                     append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
                 },
@@ -369,6 +370,25 @@ fun VfoPanel(
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         PanelSection("解调模式") {
+            // 频段表自动选模式：用 NFM 去听 200kHz 宽的调频广播只会听到噪声，
+            // 这类"听不到"经常被误判成频率不对，所以给个开关让它自动对齐。
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = state.autoBandPlan,
+                    onCheckedChange = { controller.setAutoBandPlan(it) },
+                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("按频段自动选模式", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(
+                        BandPlan.nameFor(vfo.freqHz)?.let { "当前 $it 频段" } ?: "当前频段无推荐",
+                        style = SdrTheme.type.caption,
+                        color = SdrTheme.colors.textTertiary
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             ModeGrid(vfo.mode) { controller.setVfoMode(vfo.id, it) }
         }
         PanelSection("带宽") {

@@ -107,10 +107,8 @@ public:
     double sampleRate() const { return _sampleRate.load(); }
     int audioUnderruns() const { return _audioUnderruns.load(); }
 
-    /** 每条 VFO 链的尾部 sink 调用，把解调结果混进音频环。 */
+    /** 每条 VFO 链的尾部 sink 与它自己的音频环。 */
     struct Vfo;
-    void pushAudio(const float* interleaved, int frames);
-    void pushSilence(int frames);
 
 private:
     Engine() = default;
@@ -141,6 +139,8 @@ private:
     std::mutex _feedMtx;
     std::mutex _vfoMtx;
     std::vector<std::unique_ptr<Vfo>> _vfos;
+    /** 给诊断日志用：_vfos.size() 不能在别的线程裸读（vector 可能正在扩容）。 */
+    std::atomic<int> _liveVfos{0};
     int _nextVfoId = 0;
 
     std::mutex _fftMtx;
@@ -148,7 +148,6 @@ private:
     std::atomic<uint32_t> _fftSeq{0};
     uint32_t _fftReadSeq = 0;
 
-    std::mutex _audioMtx;
     std::atomic<int> _audioUnderruns{0};
 
     std::mutex _recMtx;

@@ -149,11 +149,28 @@ data class DisplayConfig(
     val fftRateHz: Int = 20,
     /** 自动量程：按噪声底自适应（SDR++ Display→Waterfall→Auto range）。 */
     val autoRange: Boolean = true,
-    /** 手动量程的跨度（dB）。 */
-    val rangeDb: Float = 60f,
+    /**
+     * 量程跨度（dB）。60 dB 时 8bit ADC 的噪声抖动会占掉小半个屏幕，
+     * 曲线看着像一片毛刺；80 dB 才是这个动态范围下"一条线"的观感，也与 SDR++ 的默认接近。
+     */
+    val rangeDb: Float = 80f,
     /** 自动量程算出来的噪声底，UI 只读。 */
-    val floorDb: Float = -110f,
-    val ceilDb: Float = -50f
+    val floorDb: Float = -100f,
+    val ceilDb: Float = -20f
+)
+
+/**
+ * 一帧频谱数据。
+ *
+ * 曲线、峰值、量程**必须打包成一个对象**：它们在绘制时要用同一组量程，
+ * 分成三个 State 会出现"曲线已换、量程还是上一帧"的撕裂。
+ * 这也是唯一在 20Hz 更新的状态，界面靠它在**绘制阶段**读取来避免整棵树重组。
+ */
+class SpectrumFrame(
+    val bins: FloatArray,
+    val peak: FloatArray,
+    val floorDb: Float,
+    val ceilDb: Float
 )
 
 /** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */
@@ -169,7 +186,9 @@ data class SdrUiState(
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
     /** 当前选中 VFO 的音频电平，画电平条用。 */
-    val selectedLevelDb: Float = -140f
+    val selectedLevelDb: Float = -140f,
+    /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */
+    val autoBandPlan: Boolean = true
 ) {
     val selectedVfo: VfoState? get() = vfos.firstOrNull { it.id == selectedVfoId } ?: vfos.firstOrNull()
     val sampleRateHz: Int get() = source.sampleRateHz
@@ -195,3 +214,36 @@ val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384)
 val STEP_STEPS_HZ: List<Long> = listOf(
     1L, 10L, 100L, 1_000L, 5_000L, 10_000L, 12_500L, 25_000L, 100_000L, 500_000L, 1_000_000L
 )
+
+/**
+ * 频段表 → 默认解调模式。
+ *
+ * 这是 SDR++ band plan 机制的最小版本（它用 res/bandplans 下的 JSON）。
+ * 存在的理由很实际：用 NFM（12.5kHz）去听 200kHz 宽的调频广播，
+ * 听到的只会是噪声，用户会误判成"频率对不上"。按频段自动切模式可以把这类误判消掉。
+ *
+ * 只收窄带/广播这类"模式几乎确定"的频段；不确定的频段返回 null，不改用户的选择。
+ */
+object BandPlan {
+
+    private data class Entry(val startHz: Long, val endHz: Long, val mode: DemodMode, val name: String)
+
+    private val entries = listOf(
+        Entry(87_500_000, 108_000_000, DemodMode.WFM, "调频广播"),
+        Entry(108_000_000, 137_000_000, DemodMode.AM, "航空"),
+        Entry(144_000_000, 148_000_000, DemodMode.NFM, "业余 2m"),
+        Entry(430_000_000, 440_000_000, DemodMode.NFM, "业余 70cm"),
+        Entry(446_000_000, 446_200_000, DemodMode.NFM, "公众对讲"),
+        Entry(156_000_000, 163_000_000, DemodMode.NFM, "海事 VHF"),
+        Entry(462_000_000, 468_000_000, DemodMode.NFM, "公众对讲/对讲机"),
+        Entry(863_000_000, 870_000_000, DemodMode.NFM, "无线话筒"),
+        Entry(1_088_000_000, 1_092_000_000, DemodMode.AM, "ADS-B")
+    )
+
+    /** 该频率推荐的模式；没有匹配返回 null（表示"不干预"）。 */
+    fun modeFor(hz: Long): DemodMode? =
+        entries.firstOrNull { hz >= it.startHz && hz < it.endHz }?.mode
+
+    fun nameFor(hz: Long): String? =
+        entries.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
+}

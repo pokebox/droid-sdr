@@ -1,0 +1,135 @@
+package org.sdrpp.nativeapp.core
+
+import android.content.Context
+
+/**
+ * 设置持久化。
+ *
+ * 用 SharedPreferences 而不是自己写 JSON：这是 Android 原生组件的标准做法，
+ * 原子写入、App 升级不丢、也不用处理文件损坏。
+ *
+ * 存的是"下次启动还要用"的东西：设备参数、上次听的频率、显示参数、书签。
+ * **不存运行期状态**（连接与否、录制与否）——那属于用户每次的显式操作。
+ */
+class Settings(context: Context) {
+
+    private val sp = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    var lastFreqHz: Long
+        get() = sp.getLong("lastFreqHz", 100_000_000L)
+        set(v) = sp.edit().putLong("lastFreqHz", v).apply()
+
+    var sampleRate: Int
+        get() = sp.getInt("sampleRate", 2_000_000)
+        set(v) = sp.edit().putInt("sampleRate", v).apply()
+
+    var lnaGain: Int
+        get() = sp.getInt("lnaGain", 24)
+        set(v) = sp.edit().putInt("lnaGain", v).apply()
+
+    var vgaGain: Int
+        get() = sp.getInt("vgaGain", 20)
+        set(v) = sp.edit().putInt("vgaGain", v).apply()
+
+    var ampEnabled: Boolean
+        get() = sp.getBoolean("ampEnabled", false)
+        set(v) = sp.edit().putBoolean("ampEnabled", v).apply()
+
+    var biasTee: Boolean
+        get() = sp.getBoolean("biasTee", false)
+        set(v) = sp.edit().putBoolean("biasTee", v).apply()
+
+    var fftSize: Int
+        get() = sp.getInt("fftSize", 4096)
+        set(v) = sp.edit().putInt("fftSize", v).apply()
+
+    var fftRate: Int
+        get() = sp.getInt("fftRate", 20)
+        set(v) = sp.edit().putInt("fftRate", v).apply()
+
+    var autoRange: Boolean
+        get() = sp.getBoolean("autoRange", true)
+        set(v) = sp.edit().putBoolean("autoRange", v).apply()
+
+    var rangeDb: Float
+        get() = sp.getFloat("rangeDb", 80f)
+        set(v) = sp.edit().putFloat("rangeDb", v).apply()
+
+    var autoBandPlan: Boolean
+        get() = sp.getBoolean("autoBandPlan", true)
+        set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
+
+    var colormap: String
+        get() = sp.getString("colormap", "turbo") ?: "turbo"
+        set(v) = sp.edit().putString("colormap", v).apply()
+
+    var darkTheme: Boolean
+        get() = sp.getBoolean("darkTheme", true)
+        set(v) = sp.edit().putBoolean("darkTheme", v).apply()
+
+    /** 书签用一行一条的文本存，避免为几个字段引 JSON 依赖。 */
+    var bookmarks: List<Bookmark>
+        get() = sp.getString("bookmarks", "")
+            .orEmpty()
+            .lineSequence()
+            .mapNotNull { line ->
+                val p = line.split('\u0001')
+                if (p.size < 4) return@mapNotNull null
+                val id = p[0].toLongOrNull() ?: return@mapNotNull null
+                val hz = p[1].toLongOrNull() ?: return@mapNotNull null
+                Bookmark(id, hz, p[2], DemodMode.fromId(p[3]))
+            }
+            .toList()
+        set(v) = sp.edit().putString(
+            "bookmarks",
+            v.joinToString("\n") { "${it.id}\u0001${it.frequencyHz}\u0001${it.name}\u0001${it.mode.id}" }
+        ).apply()
+
+    /** 把当前状态整体写入。频率单独存，因为它更新最频繁、也最需要"上次听到哪"。 */
+    fun save(state: SdrUiState) {
+        val sp = this.sp.edit()
+        sp.putLong("lastFreqHz", state.selectedVfo?.freqHz ?: state.hwCenterHz)
+        sp.putInt("sampleRate", state.source.sampleRateHz)
+        sp.putInt("lnaGain", state.source.lnaGainDb)
+        sp.putInt("vgaGain", state.source.vgaGainDb)
+        sp.putBoolean("ampEnabled", state.source.ampEnabled)
+        sp.putBoolean("biasTee", state.source.biasTee)
+        sp.putInt("fftSize", state.display.fftSize)
+        sp.putInt("fftRate", state.display.fftRateHz)
+        sp.putBoolean("autoRange", state.display.autoRange)
+        sp.putFloat("rangeDb", state.display.rangeDb)
+        sp.putBoolean("autoBandPlan", state.autoBandPlan)
+        sp.apply()
+        this.bookmarks = state.bookmarks
+    }
+
+    /** 启动时把存下来的参数还原成初始状态。 */
+    fun toInitialState(): SdrUiState {
+        val freq = lastFreqHz
+        return SdrUiState(
+            source = SourceConfig(
+                sampleRateHz = sampleRate,
+                lnaGainDb = lnaGain,
+                vgaGainDb = vgaGain,
+                ampEnabled = ampEnabled,
+                biasTee = biasTee
+            ),
+            hwCenterHz = freq,
+            view = ViewState(centerHz = freq, spanHz = sampleRate.toLong()),
+            display = DisplayConfig(
+                fftSize = fftSize,
+                fftRateHz = fftRate,
+                autoRange = autoRange,
+                rangeDb = rangeDb,
+                floorDb = -100f,
+                ceilDb = -100f + rangeDb
+            ),
+            autoBandPlan = autoBandPlan,
+            bookmarks = bookmarks
+        )
+    }
+
+    companion object {
+        private const val FILE = "sdrpp_native"
+    }
+}

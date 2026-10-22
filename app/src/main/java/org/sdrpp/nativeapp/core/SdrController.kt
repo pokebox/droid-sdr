@@ -1,6 +1,8 @@
 package org.sdrpp.nativeapp.core
 
 import android.app.Application
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +40,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
     private val usb = UsbAccess(app)
     private val audio = AudioPlayer()
+    private val settings = Settings(app)
 
     /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
     private var usbHandle: UsbAccess.Handle? = null
@@ -55,12 +58,17 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     private var specB = FloatArray(4096) { -140f }
     private var specFlip = false
 
-    private val _spectrum = MutableStateFlow(specA)
-    val spectrum: StateFlow<FloatArray> = _spectrum.asStateFlow()
-
     private var peakA = FloatArray(4096) { -140f }
-    private val _peakHold = MutableStateFlow(peakA)
-    val peakHold: StateFlow<FloatArray> = _peakHold.asStateFlow()
+
+    /**
+     * 当前帧，**只允许在绘制阶段读取**。
+     *
+     * 之前用 StateFlow 由 SdrApp collect，结果每帧（20Hz）整棵界面树重组 + 重新测量布局，
+     * 这才是"滑动很卡"的主因。Compose 的快照状态在 draw lambda 里读，只会让绘制失效，
+     * 不触发重组与测量。
+     */
+    private val _frame = mutableStateOf(SpectrumFrame(specA, peakA, -110f, -50f))
+    val frame: State<SpectrumFrame> = _frame
 
     @Volatile
     var waterfall = WaterfallBuffer(4096, 512)
@@ -70,8 +78,11 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     private var lineBuffer = ByteArray(4096)
     private var renderJob: Job? = null
     private var levelJob: Job? = null
+    private var saveJob: Job? = null
 
     init {
+        // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
+        _uiState.value = settings.toInitialState()
         startStreaming()
         startLevelPolling()
     }
@@ -95,15 +106,16 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                         specA = FloatArray(fftSize) { -140f }
                         specB = FloatArray(fftSize) { -140f }
                         peakA = FloatArray(fftSize) { -140f }
-                        _peakHold.value = peakA
                         lineBuffer = ByteArray(fftSize)
                         waterfall = WaterfallBuffer(fftSize, 512)
+                        _frame.value = SpectrumFrame(specA, peakA, -110f, -50f)
                     }
                     val target = if (specFlip) specB else specA
                     val n = runCatching { SdrNative.readFft(target) }.getOrDefault(0)
                     if (n > 0 && n == fftSize) {
                         specFlip = !specFlip
-                        _spectrum.value = target
+                        val dispNow = st.display
+                        _frame.value = SpectrumFrame(target, peakA, dispNow.floorDb, dispNow.ceilDb)
                         lastSeqSeen = n
 
                         // 自动量程：跟随噪声底，避免换增益后瀑布整片一个颜色
@@ -124,28 +136,40 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                         // 峰值保持：500ms 衰减 1dB，模拟仪器的慢回落
                         if (t0 - lastPeakDecay > 500) {
                             lastPeakDecay = t0
-                            val peak = _peakHold.value
+                            val peak = peakA
                             val floorDb = _uiState.value.display.floorDb
                             val next = FloatArray(fftSize)
                             for (i in 0 until fftSize) {
                                 next[i] = max(target[i], peak[i] - 1f).coerceAtLeast(floorDb)
                             }
                             peakA = next
-                            _peakHold.value = next
+                            _frame.value = SpectrumFrame(target, next, dispNow.floorDb, dispNow.ceilDb)
                         }
 
                         // 瀑布只在有新帧时进一行——这是时间轴均匀的前提
                         val disp = _uiState.value.display
                         WaterfallScale.line(target, disp.floorDb, disp.ceilDb, lineBuffer)
                         waterfall.push(lineBuffer)
-                    } else if (n == 0 && lastSeqSeen < 0) {
-                        // 还没收到第一帧
                     }
                 }
                 val period = 1000L / 30L
                 val elapsed = System.currentTimeMillis() - t0
                 delay((period - elapsed).coerceAtLeast(4))
             }
+        }
+    }
+
+    /**
+     * 保存设置（防抖 800ms）。
+     *
+     * 拖动调谐时 freqHz 每秒变化上百次，不能每次都落盘；但松手后 800ms 一定会写进去，
+     * 所以"下次启动回到上次听的频率"是成立的。
+     */
+    private fun persist() {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(800)
+            runCatching { settings.save(_uiState.value) }
         }
     }
 
@@ -186,10 +210,13 @@ class SdrController(app: Application) : AndroidViewModel(app) {
     /**
      * 设置某个 VFO 的绝对频率。
      *
-     * VFO 超出硬件带宽时会**平移硬件中心**（保持 VFO 在带内），
-     * 否则 RxVFO 的 offset 超出 ±sr/2 之后解调输出就是噪声——这是直连架构的硬约束。
+     * 两条硬约束：
+     * 1. VFO 超出硬件带宽时要平移硬件中心，否则 RxVFO 的 offset 超出 ±sr/2 后解调只有噪声。
+     * 2. **重新调谐时绝不能把 VFO 停在 DC 上**。HackRF 在调谐频率处有 LO 泄漏尖峰，
+     *    VFO 正好压上去就只剩"突突"声——这是"选中了信号却听不清"的典型原因。
+     *    所以把目标信号放在带宽的 -25% 处，再把显示窗口对回目标频率。
      */
-    fun setVfoFreq(id: Int, hz: Long, snap: Boolean = false) {
+    fun setVfoFreq(id: Int, hz: Long, snap: Boolean = false, autoMode: Boolean = true) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val target = if (snap) snapToStep(hz, vfo.mode.snapHz) else hz
@@ -198,22 +225,23 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
         val sr = st.sampleRateHz
         val half = sr / 2L
+        val room = (half - st.view.spanHz / 2).coerceAtLeast(0L)
         var hwCenter = st.hwCenterHz
-        var viewCenter = st.view.centerHz
+        var viewCenter = clampHz(st.view.centerHz, hwCenter - room, hwCenter + room)
 
         // 留 10% 余量：贴着带边时 RxVFO 的滤波器会被截断，听起来像"信号被削掉一半"
         val limit = (half * 0.9).toLong()
         if (abs(clamped - hwCenter) > limit) {
-            hwCenter = clamped
-            viewCenter = clamped
+            hwCenter = clampHz(
+                clamped + (half * DC_AVOID_RATIO).toLong(),
+                MIN_FREQ_HZ + half,
+                MAX_FREQ_HZ - half
+            )
             pushCenter(hwCenter)
+            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
         } else if (abs(clamped - viewCenter) > st.view.spanHz / 2 - st.view.spanHz / 10) {
             // VFO 拖出可视窗口时窗口跟随
-            viewCenter = clampHz(
-                clamped,
-                hwCenter - (half - st.view.spanHz / 2),
-                hwCenter + (half - st.view.spanHz / 2)
-            )
+            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
         }
 
         val vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = clamped) else it }
@@ -223,6 +251,13 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             view = st.view.copy(centerHz = viewCenter)
         )
         if (SdrNative.available) SdrNative.vfoSetFreq(id, clamped.toDouble())
+        persist()
+
+        // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
+        if (autoMode && st.autoBandPlan) {
+            val rec = BandPlan.modeFor(clamped)
+            if (rec != null && rec != vfo.mode) setVfoMode(id, rec)
+        }
     }
 
     /** 步进调谐（+/- 按钮、旋钮）。 */
@@ -231,13 +266,13 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         setVfoFreq(id, vfo.freqHz + stepHz)
     }
 
-    /** 按屏幕比例拖动 VFO。 */
+    /** 按屏幕比例拖动 VFO。拖动中不按频段切模式，松手后的点选才切。 */
     fun tuneVfoByFraction(id: Int, fraction: Float) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val delta = (st.view.spanHz * fraction).toLong()
         if (delta == 0L) return
-        setVfoFreq(id, vfo.freqHz + delta)
+        setVfoFreq(id, vfo.freqHz + delta, autoMode = false)
     }
 
     /** 点击频谱：把选中 VFO 移到该频率。 */
@@ -376,6 +411,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             SdrNative.vfoSetMode(id, mode.nativeId)
             SdrNative.vfoSetDeemp(id, updated.deemp)
         }
+        persist()
     }
 
     fun setVfoBandwidth(id: Int, hz: Int) {
@@ -385,18 +421,21 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         if (bw == vfo.bandwidthHz) return
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(bandwidthHz = bw) else it })
         if (SdrNative.available) SdrNative.vfoSetBandwidth(id, bw.toDouble())
+        persist()
     }
 
     fun setVfoVolume(id: Int, v: Float) {
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(volume = v) else it })
         if (SdrNative.available) SdrNative.vfoSetVolume(id, v)
+        persist()
     }
 
     fun setVfoSquelch(id: Int, db: Float) {
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(squelchDb = db) else it })
         if (SdrNative.available) SdrNative.vfoSetSquelch(id, db)
+        persist()
     }
 
     fun setVfoDeemp(id: Int, on: Boolean) {
@@ -424,6 +463,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             source = st.source.copy(sampleRateHz = hz),
             view = ViewState(hwCenterFallback(st), span)
         )
+        persist()
         if (!SdrNative.available) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
@@ -438,6 +478,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val v = (db / 8 * 8).coerceIn(0, 40)
         _uiState.value = st.copy(source = st.source.copy(lnaGainDb = v))
+        persist()
         if (SdrNative.available) SdrNative.setLnaGain(v)
     }
 
@@ -445,18 +486,21 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val v = (db / 2 * 2).coerceIn(0, 62)
         _uiState.value = st.copy(source = st.source.copy(vgaGainDb = v))
+        persist()
         if (SdrNative.available) SdrNative.setVgaGain(v)
     }
 
     fun setAmpEnabled(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(source = st.source.copy(ampEnabled = on))
+        persist()
         if (SdrNative.available) SdrNative.setAmpEnable(on)
     }
 
     fun setBiasTee(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(source = st.source.copy(biasTee = on))
+        persist()
         if (SdrNative.available) SdrNative.setBiasTee(on)
     }
 
@@ -472,6 +516,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         // 缩放窗口的像素分辨率变了，跨度上限跟着回退，避免超过硬件带宽
         val span = clampSpan(st.view.spanHz, st.sampleRateHz)
         _uiState.value = _uiState.value.copy(view = _uiState.value.view.copy(spanHz = span))
+        persist()
     }
 
     fun setFftRate(hz: Int) {
@@ -481,6 +526,14 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(display = st.display.copy(fftRateHz = v))
         // 这个值决定 native 侧"每多少个新样本出一帧"，也就是瀑布的时间跨度
         if (SdrNative.available) runCatching { SdrNative.setFftRate(v) }
+        persist()
+    }
+
+    /** 按频段自动选解调模式（对应 SDR++ 的 band plan 自动模式）。 */
+    fun setAutoBandPlan(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(autoBandPlan = on)
+        persist()
     }
 
     fun setAutoRange(on: Boolean) {
@@ -491,6 +544,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 ceilDb = st.display.floorDb + st.display.rangeDb
             )
         )
+        persist()
     }
 
     fun setRangeDb(db: Float) {
@@ -499,6 +553,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(
             display = st.display.copy(rangeDb = v, ceilDb = st.display.floorDb + v)
         )
+        persist()
     }
 
     // ---------------------------------------------------------------- 连接
@@ -548,9 +603,16 @@ class SdrController(app: Application) : AndroidViewModel(app) {
             val handle = opened.getOrThrow()
             usbHandle = handle
 
+            // 硬件中心刻意偏离目标频率 25% 带宽：HackRF 在调谐频率上有 LO 泄漏尖峰，
+            // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
+            val stBefore = _uiState.value
+            val firstFreq = stBefore.hwCenterHz
+            val halfBand = stBefore.sampleRateHz / 2L
+            val hwCenter = firstFreq + (halfBand * DC_AVOID_RATIO).toLong()
+
             val started = withContext(Dispatchers.IO) {
-                val s = _uiState.value.source
-                val st = _uiState.value
+                val s = stBefore.source
+                val st = stBefore
 
                 // 必须**先打开设备**再下发参数：native 每个 setter 都有 `if (!g_dev) return`，
                 // 顺序反了不会报错，参数被静默丢弃、硬件用上电默认值。
@@ -562,7 +624,7 @@ class SdrController(app: Application) : AndroidViewModel(app) {
                 SdrNative.setVgaGain(s.vgaGainDb)
                 SdrNative.setAmpEnable(s.ampEnabled)
                 SdrNative.setBiasTee(s.biasTee)
-                SdrNative.setCenterFrequency(st.hwCenterHz)
+                SdrNative.setCenterFrequency(hwCenter)
                 SdrNative.setFftSize(st.display.fftSize)
                 SdrNative.setFftRate(st.display.fftRateHz)
                 SdrNative.start()
@@ -575,20 +637,36 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
             // 预览第一帧之前就建好 VFO，否则前 100ms 只有频谱没有声音
             val st = _uiState.value
-            val firstFreq = st.hwCenterHz
+            // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
+            // 就是"调频广播解不出来"的噪声，还以为是频率不对。
+            val mode = if (st.autoBandPlan) (BandPlan.modeFor(firstFreq) ?: DemodMode.NFM) else DemodMode.NFM
             val id = SdrNative.vfoAdd(
                 firstFreq.toDouble(),
-                DemodMode.NFM.nativeId,
-                DemodMode.NFM.defaultBw.toDouble()
+                mode.nativeId,
+                mode.defaultBw.toDouble()
             )
-            val vfos = if (id > 0) listOf(VfoState(id = id, slot = 0, freqHz = firstFreq)) else emptyList()
+            val vfos = if (id > 0) {
+                listOf(
+                    VfoState(
+                        id = id,
+                        slot = 0,
+                        freqHz = firstFreq,
+                        mode = mode,
+                        bandwidthHz = mode.defaultBw,
+                        deemp = mode.deempAllowed
+                    )
+                )
+            } else {
+                emptyList()
+            }
 
             _uiState.value = st.copy(
                 connection = ConnectionState.Connected,
                 connectionError = null,
                 vfos = vfos,
                 selectedVfoId = if (id > 0) id else -1,
-                view = ViewState(centerHz = st.hwCenterHz, spanHz = st.sampleRateHz.toLong())
+                hwCenterHz = hwCenter,
+                view = ViewState(centerHz = firstFreq, spanHz = st.sampleRateHz.toLong())
             )
             vfos.firstOrNull()?.let { applyVfoSettings(it) }
 
@@ -659,11 +737,13 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         _uiState.value = cur.copy(
             bookmarks = cur.bookmarks + Bookmark(id, vfo.freqHz, FreqFormat.compact(vfo.freqHz, 3), vfo.mode)
         )
+        persist()
     }
 
     fun removeBookmark(id: Long) {
         val cur = _uiState.value
         _uiState.value = cur.copy(bookmarks = cur.bookmarks.filterNot { it.id == id })
+        persist()
     }
 
     fun recallBookmark(b: Bookmark) {
@@ -712,6 +792,9 @@ class SdrController(app: Application) : AndroidViewModel(app) {
 
         /** 同时解码的 VFO 上限。 */
         const val MAX_VFOS = 6
+
+        /** 重新调谐硬件时，目标信号相对带宽中心的偏移比例（避开 DC 尖峰）。 */
+        const val DC_AVOID_RATIO = 0.25f
 
         /** HackRF One 的调谐范围。 */
         const val MIN_FREQ_HZ = 1_000_000L

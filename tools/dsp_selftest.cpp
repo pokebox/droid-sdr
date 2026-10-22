@@ -246,6 +246,29 @@ int main() {
     check(rmsAm > 0.02, "AM 解调有音频输出", buf);
     check(zcAm / 0.6 > 800, "AM 音频含 1kHz 分量", buf);
 
+    // 音频环自测：同一段信号连播 6 秒（环长 2 秒，要滚三圈），幅度必须稳定。
+    // 旧实现把新样本"加"到环里残留的旧值上，每滚一圈就更响，最后削顶成噪音——
+    // 听感正是"回声 + 越叠越吵"。所以这里比的是第 1 秒和第 6 秒的电平。
+    e.setVfoMode(vfo1, sdr::DEMOD_NFM);
+    e.setVfoBandwidth(vfo1, 12'500);
+    double rmsEarly = 0.0;
+    double rmsLate = 0.0;
+    for (int i = 0; i < 300; i++) {               // 6 秒
+        for (int n = 0; n < perIter; n += block) {
+            genFm(iq, block, t, 100'000.0, 2500.0, 1000.0, 0.35);
+            t += (double)block / SR;
+            e.onIq(iq.data(), block);
+        }
+        double r;
+        int zc;
+        measure(audio, 960, r, zc);
+        if (i >= 40 && i < 60) { rmsEarly = std::max(rmsEarly, r); }      // 第 1 秒
+        if (i >= 280) { rmsLate = std::max(rmsLate, r); }                 // 第 6 秒
+    }
+    snprintf(buf, sizeof(buf), "(1s=%.4f, 6s=%.4f)", rmsEarly, rmsLate);
+    check(rmsEarly > 0.02, "持续信号有音频", buf);
+    check(rmsLate < rmsEarly * 1.35, "连播 3 圈幅度不增长（音频环不累加）", buf);
+
     // 录制
     const char* path = "/tmp/iq_selftest.wav";
     remove(path);

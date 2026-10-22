@@ -43,7 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalContext
 import org.sdrpp.nativeapp.core.ConnectionState
+import org.sdrpp.nativeapp.core.Settings
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
 import org.sdrpp.nativeapp.ui.chart.SpectrumWaterfall
@@ -54,6 +56,7 @@ import org.sdrpp.nativeapp.ui.panel.FrequencyHeader
 import org.sdrpp.nativeapp.ui.panel.RecordPanel
 import org.sdrpp.nativeapp.ui.panel.VfoPanel
 import org.sdrpp.nativeapp.ui.panel.VfoStrip
+import org.sdrpp.nativeapp.ui.theme.ColormapStyle
 import org.sdrpp.nativeapp.ui.theme.Motion
 import org.sdrpp.nativeapp.ui.theme.SdrTheme
 import org.sdrpp.nativeapp.ui.theme.isTabletWidth
@@ -67,11 +70,26 @@ import org.sdrpp.nativeapp.ui.theme.isTabletWidth
  */
 @Composable
 fun SdrApp(controller: SdrController) {
+    // 只订阅低频状态；频谱帧由图表在绘制阶段直接读，避免 20Hz 重组整棵树
     val state by controller.uiState.collectAsStateWithLifecycle()
-    val spectrum by controller.spectrum.collectAsStateWithLifecycle()
-    val peak by controller.peakHold.collectAsStateWithLifecycle()
 
-    var prefs by remember { mutableStateOf(UiPrefs()) }
+    // 界面偏好（色图/主题）也持久化，跟设备参数一起走 SharedPreferences
+    val ctx = LocalContext.current
+    val prefsStore = remember(ctx) { Settings(ctx) }
+    var prefs by remember {
+        mutableStateOf(
+            UiPrefs(
+                darkTheme = prefsStore.darkTheme,
+                colormap = ColormapStyle.entries.firstOrNull { it.id == prefsStore.colormap }
+                    ?: ColormapStyle.Turbo
+            )
+        )
+    }
+    val onPrefsChange: (UiPrefs) -> Unit = { p ->
+        prefs = p
+        prefsStore.darkTheme = p.darkTheme
+        prefsStore.colormap = p.colormap.id
+    }
     var panelOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
 
@@ -82,22 +100,18 @@ fun SdrApp(controller: SdrController) {
             if (tablet) {
                 TabletLayout(
                     state = state,
-                    spectrum = spectrum,
-                    peak = peak,
                     controller = controller,
                     prefs = prefs,
-                    onPrefsChange = { prefs = it },
+                    onPrefsChange = onPrefsChange,
                     tab = tab,
                     onTabChange = { tab = it }
                 )
             } else {
                 PhoneLayout(
                     state = state,
-                    spectrum = spectrum,
-                    peak = peak,
                     controller = controller,
                     prefs = prefs,
-                    onPrefsChange = { prefs = it },
+                    onPrefsChange = onPrefsChange,
                     tab = tab,
                     onTabChange = { tab = it },
                     panelOpen = panelOpen,
@@ -113,8 +127,6 @@ fun SdrApp(controller: SdrController) {
 @Composable
 private fun PhoneLayout(
     state: SdrUiState,
-    spectrum: FloatArray,
-    peak: FloatArray,
     controller: SdrController,
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
@@ -135,8 +147,6 @@ private fun PhoneLayout(
             // 频谱 + 瀑布占上半屏：调台时看的是它，不能被控制区挤掉
             SpectrumWaterfall(
                 state = state,
-                spectrum = spectrum,
-                peakHold = peak,
                 waterfall = controller.waterfall,
                 colormap = prefs.colormap,
                 connected = state.connection == ConnectionState.Connected,
@@ -199,8 +209,6 @@ private fun PhoneLayout(
 @Composable
 private fun TabletLayout(
     state: SdrUiState,
-    spectrum: FloatArray,
-    peak: FloatArray,
     controller: SdrController,
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
@@ -241,8 +249,6 @@ private fun TabletLayout(
             FrequencyHeader(state = state, controller = controller)
             SpectrumWaterfall(
                 state = state,
-                spectrum = spectrum,
-                peakHold = peak,
                 waterfall = controller.waterfall,
                 colormap = prefs.colormap,
                 connected = state.connection == ConnectionState.Connected,

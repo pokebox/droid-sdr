@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -71,8 +72,6 @@ import kotlin.math.roundToInt
 @Composable
 fun SpectrumWaterfall(
     state: SdrUiState,
-    spectrum: FloatArray,
-    peakHold: FloatArray,
     waterfall: WaterfallBuffer,
     colormap: ColormapStyle,
     controller: SdrController,
@@ -111,9 +110,14 @@ fun SpectrumWaterfall(
         // ——后者是位图自拷贝，Skia 在不同设备上的行为不一致，是瀑布花屏的常见来源。
         val headState = remember(bmpW, rows) { intArrayOf(0) }
 
-        // 每写一行就换一个新的 ImageBitmap 包装，否则 Skia 会连纹理一起缓存，画面静止
-        var frameTick by remember { mutableIntStateOf(0) }
-        val waterfallImage = remember(frameTick) { waterfallBmp.asImageBitmap() }
+        // 位图包装只建一次（Skia 靠 Bitmap 的 generationId 失效纹理，不靠包装对象）。
+        //
+        // 关键：**不能用 State<ImageBitmap> 来通知重绘**。asImageBitmap() 每次返回的包装
+        // equals 都比的是同一个 Bitmap，mutableStateOf 的结构相等策略会把"新值"判成没变，
+        // 于是绘制永不失效——瀑布就停在初始底色上（表现就是一片纯色）。
+        // 所以用一个自增计数当作失效信号，绘制阶段读它。
+        val waterfallImage = remember(waterfallBmp) { waterfallBmp.asImageBitmap() }
+        var rowSeq by remember(waterfallBmp) { mutableIntStateOf(0) }
 
         val lut = remember(colormap) { Colormaps.lut(colormap) }
         val pixels = remember(bmpW) { IntArray(bmpW) }
@@ -145,7 +149,7 @@ fun SpectrumWaterfall(
                         waterfallBmp.setPixels(pixels, 0, bmpW, 0, head, bmpW, 1)
 
                         lastPushed = pushed
-                        frameTick++
+                        rowSeq++
                     }
                 }
             }
@@ -250,13 +254,14 @@ fun SpectrumWaterfall(
 
             drawRuler(textMeasurer, st, chart, colors.textTertiary, rulerH, fftTop, fftH, w)
 
-            // FFT 曲线
-            if (connected && spectrum.isNotEmpty()) {
-                drawSpectrumFill(spectrum, st.display, chart.fftFillTop, fftTop, fftH, w)
-                if (peakHold.isNotEmpty() && peakHold.size == spectrum.size) {
-                    drawSpectrumPath(peakHold, st.display, chart.peakHold, fftTop, fftH, w, 1f)
+            // FFT 曲线。帧状态在**绘制阶段**读取：只让绘制失效，
+            // 不触发重组与重新测量布局（20Hz 重组整棵树就是"滑动卡"的来源）。
+            val f = controller.frame.value
+            if (connected && f.bins.size > 1) {
+                if (f.peak.size == f.bins.size) {
+                    drawSpectrumPath(f.peak, f.floorDb, f.ceilDb, chart.peakHold, fftTop, fftH, w, 1f)
                 }
-                drawSpectrumPath(spectrum, st.display, chart.fftLine, fftTop, fftH, w, 1.5.dp.toPx())
+                drawSpectrumPath(f.bins, f.floorDb, f.ceilDb, chart.fftLine, fftTop, fftH, w, 1.4f)
             } else {
                 drawEmptyLabel(textMeasurer, w, fftTop, fftH, colors.textTertiary)
             }
@@ -346,6 +351,8 @@ fun SpectrumWaterfall(
                     drawText(label, topLeft = Offset(lx, fftTop + 8.dp.toPx()))
                 }
             }
+
+            @Suppress("UNUSED_EXPRESSION") rowSeq
         }
     }
 }
@@ -385,7 +392,8 @@ private fun dbToY(db: Float, floorDb: Float, ceilDb: Float, top: Float, height: 
 
 private fun DrawScope.drawSpectrumPath(
     data: FloatArray,
-    disp: org.sdrpp.nativeapp.core.DisplayConfig,
+    floorDb: Float,
+    ceilDb: Float,
     color: Color,
     top: Float,
     height: Float,
@@ -394,48 +402,23 @@ private fun DrawScope.drawSpectrumPath(
 ) {
     val n = data.size
     if (n < 2) return
-    // 4096 点逐点 lineTo 在 30fps 下是纯浪费：每 2px 取一个点足够
-    val stepPx = 2f
-    val stride = max(1, (n / (width / stepPx)).toInt())
+
+    // 每像素列取平均，而不是"隔几个点连一段"。
+    // 4096 点逐点连线时，噪声的逐点起伏会画出密密麻麻的毛刺，看起来像整屏都被线铺满；
+    // 按列平均后一列一个点，趋势清楚、线条也细。
+    val cols = width.toInt().coerceIn(2, 2048)
+    val per = n.toFloat() / cols
     val path = Path()
-    var first = true
-    var i = 0
-    while (i < n) {
-        val x = width * i / (n - 1)
-        val y = dbToY(data[i], disp.floorDb, disp.ceilDb, top, height)
-        if (first) {
-            path.moveTo(x, y)
-            first = false
-        } else {
-            path.lineTo(x, y)
-        }
-        i += stride
+    for (c in 0 until cols) {
+        val from = (c * per).toInt().coerceIn(0, n - 1)
+        val to = ((c + 1) * per).toInt().coerceIn(from + 1, n)
+        var sum = 0f
+        for (i in from until to) { sum += data[i] }
+        val x = c.toFloat()
+        val y = dbToY(sum / (to - from), floorDb, ceilDb, top, height)
+        if (c == 0) path.moveTo(x, y) else path.lineTo(x, y)
     }
     drawPath(path, color, style = Stroke(width = strokeWidth))
-}
-
-private fun DrawScope.drawSpectrumFill(
-    data: FloatArray,
-    disp: org.sdrpp.nativeapp.core.DisplayConfig,
-    color: Color,
-    top: Float,
-    height: Float,
-    width: Float
-) {
-    val n = data.size
-    if (n < 2) return
-    val stride = max(1, (n / (width / 2f)).toInt())
-    val path = Path()
-    path.moveTo(0f, top + height)
-    var i = 0
-    while (i < n) {
-        path.lineTo(width * i / (n - 1), dbToY(data[i], disp.floorDb, disp.ceilDb, top, height))
-        i += stride
-    }
-    path.lineTo(width, dbToY(data[n - 1], disp.floorDb, disp.ceilDb, top, height))
-    path.lineTo(width, top + height)
-    path.close()
-    drawPath(path, color)
 }
 
 private fun DrawScope.drawEmptyLabel(

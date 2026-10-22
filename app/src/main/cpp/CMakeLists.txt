@@ -39,6 +39,11 @@ target_include_directories(sdrhost PRIVATE
         "${SDRPP_NATIVE_PREFIX}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp")
 
+# 必须显式给 -O3：Gradle 的 debug 变体不传 CMAKE_BUILD_TYPE，clang 于是按 -O0 编译，
+# 解调链处理速度跟不上 2 MS/s（队列越堆越满、音频持续 underrun、界面发黏）。
+# 这里直接写在目标上，任何构建类型都生效。
+target_compile_options(sdrhost PRIVATE -O3 -fno-math-errno)
+
 target_link_libraries(sdrhost
         hackrf
         usb-1.0
