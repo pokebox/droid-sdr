@@ -479,6 +479,10 @@ private fun DrawScope.drawSpectrumPath(
     // bin 区间用浮点（缩放后一列可能不足一个 bin），越界部分留空而不是画成横线。
     val cols = width.toInt().coerceIn(2, 2048)
     val per = (binTo - binFrom) / cols
+    // 列数有 2048 上限：竖屏 1440px 时 step=1 刚好一列一像素，
+    // 但横屏 3168px 会被压到 2048 列 —— x 必须按 width/cols 换算，
+    // 直接用列号就只能画到 2048px，右侧留白（频谱不铺满、和瀑布错位）
+    val step = width / cols
     val path = Path()
     var started = false
     for (c in 0 until cols) {
@@ -494,7 +498,7 @@ private fun DrawScope.drawSpectrumPath(
         }
         var sum = 0f
         for (i in a until b) { sum += data[i] }
-        val x = c.toFloat()
+        val x = c * step
         val y = dbToY(sum / (b - a), floorDb, ceilDb, top, height)
         if (!started) {
             path.moveTo(x, y)
