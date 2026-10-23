@@ -106,6 +106,11 @@ data class VfoState(
      * 每个 VFO 独立——多通道时通常一路听广播（100k）、一路对讲（12.5k）。
      */
     val stepHz: Long = 1_000L,
+    /**
+     * 扬声器输出延迟（毫秒）。只延迟播放，不影响录音——想录原速、听延迟后的，
+     * 就靠这个。范围 10~20000。
+     */
+    val delayMs: Int = 10,
     /** 本通道是否正在录音频（只读，由控制器按录制器表刷新，给 VFO 条画红点）。 */
     val recording: Boolean = false
 ) {
@@ -227,7 +232,9 @@ data class SavedVfo(
     val rfSquelchDb: Float,
     val muted: Boolean,
     val deemp: Boolean,
-    val stepHz: Long
+    val stepHz: Long,
+    /** 扬声器输出延迟（毫秒）；旧快照没这一列，读的时候缺省 10。 */
+    val delayMs: Int = 10
 )
 
 /** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */

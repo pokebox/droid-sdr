@@ -308,6 +308,11 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRfSquelch(JNIEnv*, jobject, jint i
     sdr::Engine::get().setVfoRfSquelch(id, db);
 }
 
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetDelay(JNIEnv*, jobject, jint id, jint ms) {
+    sdr::Engine::get().setVfoDelay(id, ms);
+}
+
 JNIEXPORT jfloat JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoRawLevel(JNIEnv*, jobject, jint id) {
     return (jfloat)sdr::Engine::get().vfoRawLevel(id);

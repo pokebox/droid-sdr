@@ -54,6 +54,8 @@ struct VfoParams {
     float rfSquelchDb = -120.0f;
     /** 去加重（仅 FM 有）。 */
     bool deemp = true;
+    /** 扬声器输出延迟（毫秒）：10~20000。只影响播放，录音不受影响。 */
+    int delayMs = 10;
 };
 
 class Engine {
@@ -91,6 +93,8 @@ public:
     void setVfoSquelch(int id, float db);
     /** 射频静噪：解调前按通道功率门限切断信号（对讲机的静噪行为）。 */
     void setVfoRfSquelch(int id, float db);
+    /** 扬声器输出延迟（毫秒，10~20000）；<=0 表示直通。 */
+    void setVfoDelay(int id, int ms);
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     void setVfoMuted(int id, bool muted);
     /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */

@@ -53,6 +53,12 @@ android {
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         debug {
+            // debug 也用同一把正式 key：否则 debug 包（debug keystore）和 release 包
+            // （正式 keystore）签名不同，装过其中一个就装不了另一个，
+            // 每次切换都要卸载重装、丢数据。
+            if (keystorePropsFile.exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
         }
     }

@@ -65,6 +65,8 @@ import cn.pokebox.droidsdr.core.normalizeDb
 import cn.pokebox.droidsdr.core.vfoColor
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import java.io.File
+import kotlin.math.ln
+import kotlin.math.roundToInt
 
 /**
  * 大字号频率读数 + 步进 + 直接输入。
@@ -456,6 +458,26 @@ fun VfoPanel(
                     )
                 }
             }
+
+            // 输出延迟：想让声音"晚一点"出来（对齐别的信号源、或者只延迟听）。
+            // 10ms~20s 跨三个数量级，必须用对数滑条，线性的话前 1% 就占掉一半行程。
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "输出延迟 · ${delayLabel(vfo.delayMs)}",
+                style = SdrTheme.type.caption,
+                color = SdrTheme.colors.textTertiary
+            )
+            ValueSlider(
+                value = delayToSlider(vfo.delayMs),
+                range = 0f..1f,
+                label = delayLabel(vfo.delayMs),
+                onChange = { controller.setVfoDelay(vfo.id, sliderToDelay(it)) }
+            )
+            Text(
+                "只延迟扬声器；录音仍是原速",
+                style = SdrTheme.type.caption,
+                color = SdrTheme.colors.textTertiary
+            )
         }
         PanelSection("静噪") {
             // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
@@ -600,6 +622,24 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
         )
     }
 }
+
+
+/** 10ms → 20s 的对数映射，滑条 0..1。 */
+private const val DELAY_MIN_MS = 10.0
+private const val DELAY_MAX_MS = 20_000.0
+
+private fun delayToSlider(ms: Int): Float {
+    val v = ms.coerceIn(DELAY_MIN_MS.toInt(), DELAY_MAX_MS.toInt()).toDouble()
+    return (ln(v / DELAY_MIN_MS) / ln(DELAY_MAX_MS / DELAY_MIN_MS)).toFloat().coerceIn(0f, 1f)
+}
+
+private fun sliderToDelay(t: Float): Int {
+    val v = DELAY_MIN_MS * Math.pow(DELAY_MAX_MS / DELAY_MIN_MS, t.coerceIn(0f, 1f).toDouble())
+    return v.roundToInt().coerceIn(DELAY_MIN_MS.toInt(), DELAY_MAX_MS.toInt())
+}
+
+private fun delayLabel(ms: Int): String =
+    if (ms < 1000) "$ms ms" else String.format(java.util.Locale.US, "%.2f s", ms / 1000.0)
 
 /** 模式按钮网格：4 列 × 2 行，与 SDR++ radio 模块的排列一致。 */
 @Composable

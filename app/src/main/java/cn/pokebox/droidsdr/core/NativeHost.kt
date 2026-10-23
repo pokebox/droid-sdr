@@ -90,6 +90,9 @@ object SdrNative {
     external fun vfoSetRfSquelch(id: Int, db: Float)
     /** 静音：只停扬声器，解调与录制照常（与静噪是两回事）。 */
     external fun vfoSetMuted(id: Int, muted: Boolean)
+
+    /** 扬声器输出延迟（毫秒，10~20000）；只影响播放，录音仍是原速。 */
+    external fun vfoSetDelay(id: Int, ms: Int)
     /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */
     external fun vfoSetRecord(id: Int, on: Boolean, rate: Int)
     /** 取录制的 PCM（交错立体声 int16），返回帧数。 */

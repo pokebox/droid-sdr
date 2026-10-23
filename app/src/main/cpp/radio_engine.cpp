@@ -45,6 +45,61 @@ constexpr int AUDIO_RING_FRAMES = 96000;    // 2 秒 @48k
  * 旧值上，于是每一圈都在叠上一圈的声音——听感就是"回声 + 越叠越吵最后变成噪音"。
  * 多路混音放到读取端做（readAudio 里按帧求和）。
  */
+/**
+ * 通道输出延迟线：把解调后的音频存起来，延迟 N 帧再吐出来。
+ *
+ * 只作用于**扬声器输出**——录音抽头在这之前，录到的仍是原速音频。
+ * 最长 20 秒（48k × 2ch × int16 ≈ 3.8 MB/通道），所以按需分配：
+ * 延迟调小时不重建，调大时才重新开一块。
+ *
+ * 重建会在 UI 线程做，音频线程只用 try_lock：拿不到锁就直通，
+ * 宁可这一次不延迟，也不能让 sink 线程卡在锁上。
+ */
+struct DelayLine {
+    std::vector<int16_t> buf;    // 交错立体声
+    int cap = 0;                 // 容量（帧）
+    int w = 0;                   // 写指针
+    std::atomic<int> frames{0};  // 当前延迟帧数，0 = 直通
+    std::mutex mtx;
+
+    void setFrames(int f) {
+        if (f <= 0) { frames.store(0); return; }
+        if (f <= cap) { frames.store(f); return; }
+        std::lock_guard<std::mutex> lk(mtx);
+        frames.store(0);                       // 先让音频线程走直通
+        buf.assign((size_t)f * 2, 0);
+        cap = f;
+        w = 0;
+        frames.store(f);
+    }
+
+    /** 就地延迟：读旧样本 → 输出 → 再写入新样本（两趟，避免延迟小于一块时读到刚写的数据）。 */
+    void process(dsp::stereo_t* io, int count, dsp::stereo_t* scratch) {
+        const int d = frames.load();
+        if (d <= 0 || d >= cap || cap <= 0) { return; }
+        std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
+        if (!lk.owns_lock()) { return; }        // 正在重建，这次直通
+
+        int r = (w - d + cap * 2) % cap;
+        for (int i = 0; i < count; i++) {
+            scratch[i].l = (float)buf[2 * r] / 32768.0f;
+            scratch[i].r = (float)buf[2 * r + 1] / 32768.0f;
+            r++;
+            if (r >= cap) { r = 0; }
+        }
+        for (int i = 0; i < count; i++) {
+            float l = io[i].l, rr = io[i].r;
+            l = l > 1.0f ? 1.0f : (l < -1.0f ? -1.0f : l);
+            rr = rr > 1.0f ? 1.0f : (rr < -1.0f ? -1.0f : rr);
+            buf[2 * w] = (int16_t)lrintf(l * 32767.0f);
+            buf[2 * w + 1] = (int16_t)lrintf(rr * 32767.0f);
+            w++;
+            if (w >= cap) { w = 0; }
+        }
+        for (int i = 0; i < count; i++) { io[i] = scratch[i]; }
+    }
+};
+
 struct AudioRing {
     std::mutex mtx;
     std::vector<int16_t> buf;
@@ -378,6 +433,7 @@ struct Engine::Vfo {
     dsp::tap<float> hpfTaps;
 
     AudioRing audio;                 // 播放环（静音时写静音）
+    DelayLine delay;                 // 扬声器输出延迟（录音不受影响）
     AudioRing record;                // 录制环：**不受静音影响**，静噪之后的解调结果
     std::atomic<bool> recEnabled{false};
     std::atomic<bool> muted{false};
@@ -984,6 +1040,24 @@ void Engine::refreshSquelchNorm() {
     }
 }
 
+void Engine::setVfoDelay(int id, int ms) {
+    // 分配可能有几 MB，在调用方线程（UI）做完；音频线程那边用 try_lock 兜底
+    int frames = 0;
+    if (ms > 0) {
+        frames = (int)((int64_t)AUDIO_SAMPLE_RATE * (int64_t)ms / 1000);
+        frames = std::min(frames, AUDIO_SAMPLE_RATE * 20);   // 上限 20 秒
+    }
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        v->p.delayMs = ms;
+        v->delay.setFrames(frames);
+        LOGI("vfo %d 输出延迟 %d ms (%d 帧, %.1f MB)", id, ms, frames,
+             (double)frames * 2 * sizeof(int16_t) / 1048576.0);
+        return;
+    }
+}
+
 void Engine::setVfoRfSquelch(int id, float db) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -1116,6 +1190,13 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         v->levelDb.store(-140.0f);
         return;
     }
+    // 输出延迟：只改扬声器这一路，录音抽头在上面已经取过了，录下来仍是原速
+    {
+        static thread_local std::vector<dsp::stereo_t> delayTmp;
+        if ((int)delayTmp.size() < count) { delayTmp.resize((size_t)count); }
+        v->delay.process(norm.data(), count, delayTmp.data());
+    }
+
     const float g = v->p.volume;
     static thread_local std::vector<float> tmp;
     tmp.resize((size_t)count * 2);

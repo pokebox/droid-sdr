@@ -125,7 +125,9 @@ class Settings(context: Context) {
                     rfSquelchDb = p[5].toFloatOrNull() ?: -120f,
                     muted = p[6] == "1",
                     deemp = p[7] == "1",
-                    stepHz = p[8].toLongOrNull() ?: 1_000L
+                    stepHz = p[8].toLongOrNull() ?: 1_000L,
+                    // 第 10 列是后加的，旧快照没有这一列，缺省 10ms
+                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 10
                 )
             }
             .toList()
@@ -134,7 +136,8 @@ class Settings(context: Context) {
             v.joinToString("\n") {
                 "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
                     "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
-                    "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}"
+                    "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
+                    "\u0001${it.delayMs}"
             }
         ).apply()
 
@@ -169,7 +172,8 @@ class Settings(context: Context) {
                 state.vfos.joinToString("\n") {
                     "${it.freqHz}\u0001${it.mode.id}\u0001${it.bandwidthHz}\u0001${it.volume}" +
                         "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
-                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}"
+                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
+                        "\u0001${it.delayMs}"
                 }
             )
             sp.putInt("vfoSel", state.vfos.indexOfFirst { it.id == state.selectedVfoId }.coerceAtLeast(0))
