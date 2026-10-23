@@ -40,6 +40,12 @@ android {
                 storePassword = keystoreProps.getProperty("storePassword")
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
+                // minSdk 26，v1(JAR) 用不上；v2 + v3 都签。
+                // 开 v3 是为了以后万一要轮换密钥时还能平滑升级——
+                // 只有 v2 的话，换 key 只能卸载重装。
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
