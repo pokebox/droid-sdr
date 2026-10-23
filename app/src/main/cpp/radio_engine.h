@@ -148,6 +148,9 @@ private:
     void writeRecord(const float (*iq)[2], int count);
     void publishFft(const float* iqInterleaved, int available);
     void rebuildVfo(Vfo* v);
+    /** 通道带宽 ÷ FFT bin 宽度（10log10），用于把静噪电平换算到频谱刻度。 */
+    float squelchNormDb(double bandwidthHz) const;
+    void refreshSquelchNorm();
 
     std::atomic<bool> _inited{false};
     std::atomic<bool> _running{false};

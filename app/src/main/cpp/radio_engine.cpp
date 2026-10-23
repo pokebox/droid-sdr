@@ -239,6 +239,16 @@ public:
 
     void setThreshold(float db) { _threshold.store(db); }
 
+    /**
+     * 把"通道总功率"换算成"单个 FFT bin 的幅度"，和频谱刻度同一口径。
+     *
+     * 频谱画的是 `20log10(|X[k]|)`（单 bin 幅度谱），这里算的是整个通道带宽内的
+     * 时域均方功率，两者差 10*log10(通道带宽 / bin 宽度) —— 12.5 kHz 通道配
+     * 488 Hz 的 bin 时差 14 dB。不校正的话，用户在频谱上看到 -40，
+     * 界面上门限却按 -22 算，怎么调都对不上。
+     */
+    void setNormDb(float db) { _normDb.store(db); }
+
     float level() const { return _levelDb.load(); }
 
     int run() override {
@@ -253,7 +263,8 @@ public:
             acc += in[i].re * in[i].re + in[i].im * in[i].im;
         }
         const float power = acc / (float)count;
-        const float db = 10.0f * log10f(power + 1e-12f);
+        // 换成与频谱同口径的"单 bin 幅度"
+        const float db = 10.0f * log10f(power + 1e-12f) - _normDb.load();
 
         // 电平做一阶平滑，界面上的数字才不跳
         float prev = _levelDb.load();
@@ -287,6 +298,7 @@ public:
 
 private:
     std::atomic<float> _threshold{-120.0f};
+    std::atomic<float> _normDb{0.0f};
     std::atomic<float> _levelDb{-140.0f};
     std::atomic<float> _gate{1.0f};
     std::atomic<bool> _open{true};
@@ -481,6 +493,7 @@ void Engine::setFftSize(int n) {
     if (p == _fftSize.load()) { return; }
     _fftSize.store(p);
     if (_impl) { _impl->fft.configure(p); }
+    refreshSquelchNorm();
     std::lock_guard<std::mutex> lk(_fftMtx);
     _fftOut.assign(p, -140.0f);
     _fftSeq.fetch_add(1);
@@ -766,6 +779,7 @@ void Engine::rebuildVfo(Vfo* v) {
     v->squelch->init(nullptr);
     v->squelch->setInput(&v->rx->out);
     v->squelch->setThreshold(v->p.rfSquelchDb);
+    v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz));
 
     switch (v->p.mode) {
         case DEMOD_WFM:
@@ -927,6 +941,24 @@ int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
         if (v->id == id) { return v->record.read(out, maxFrames); }
     }
     return 0;
+}
+
+/**
+ * 通道带宽 ÷ FFT bin 宽度，取 10log10。射频静噪用它把"通道总功率"
+ * 换算成和频谱同口径的"单 bin 幅度"，否则门限和频谱永远对不上。
+ */
+float Engine::squelchNormDb(double bandwidthHz) const {
+    const double sr = _sampleRate.load();
+    const double binHz = sr / (double)std::max(1, _fftSize.load());
+    const double n = bandwidthHz / std::max(1.0, binHz);
+    return (float)(10.0 * log10(std::max(1.0, n)));
+}
+
+void Engine::refreshSquelchNorm() {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->squelch) { v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz)); }
+    }
 }
 
 void Engine::setVfoRfSquelch(int id, float db) {
