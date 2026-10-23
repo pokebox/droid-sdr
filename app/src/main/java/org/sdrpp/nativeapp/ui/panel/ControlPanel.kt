@@ -1,5 +1,7 @@
 package org.sdrpp.nativeapp.ui.panel
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,6 +55,7 @@ import org.sdrpp.nativeapp.core.BandPlan
 import org.sdrpp.nativeapp.core.Bookmark
 import org.sdrpp.nativeapp.core.DemodMode
 import org.sdrpp.nativeapp.core.FreqFormat
+import org.sdrpp.nativeapp.core.RecordStorage
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.STEP_STEPS_HZ
 import org.sdrpp.nativeapp.core.SdrUiState
@@ -625,6 +628,7 @@ fun RecordPanel(
     val ctx = LocalContext.current
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        RecordLocationSection(state, controller)
         ChannelAudioRecordSection(state, controller)
 
         PanelSection("IQ 录制") {
@@ -641,7 +645,11 @@ fun RecordPanel(
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text(
-                        if (state.recording.active) "录制中" else "空闲",
+                        when {
+                            state.recording.active -> "录制中"
+                            state.recording.saving -> "正在保存到所选目录…"
+                            else -> "空闲"
+                        },
                         color = if (state.recording.active) c.danger else c.textSecondary,
                         style = t.body
                     )
@@ -664,7 +672,15 @@ fun RecordPanel(
 
         if (state.recording.path.isNotEmpty() && !state.recording.active) {
             PanelSection("最近一次录制") {
-                Text(File(state.recording.path).name, style = t.caption, color = c.textSecondary)
+                if (state.recording.copyFailed) {
+                    Text(
+                        "没能保存到所选文件夹，文件仍在应用私有目录。",
+                        style = t.caption,
+                        color = c.warning
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                Text(displayName(state.recording.path), style = t.caption, color = c.textSecondary)
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { shareFile(ctx, state.recording.path) }) {
@@ -678,7 +694,7 @@ fun RecordPanel(
 
         PanelSection("说明") {
             Text(
-                "· 录制写的是 app 私有目录，不需要存储权限。\n" +
+                "· 无论存到哪儿都不需要存储权限：自定义目录走系统的目录授权（SAF）。\n" +
                     "· 采样率 2 MS/s 时约 23 MB/分钟；提高到 10 MS/s 会到 115 MB/分钟。\n" +
                     "· 录制与播放并行，录制不影响当前的解调与收听。",
                 style = t.caption,
@@ -686,6 +702,61 @@ fun RecordPanel(
             )
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * 录音保存位置。
+ *
+ * 通道音频与 IQ 录制共用同一个目录设置。目录由系统的 SAF 选择器指定
+ * （`ACTION_OPEN_DOCUMENT_TREE`），选一次授权就持久化，重启不用重选。
+ *
+ * 这里的"自定义目录"不是把 native 的输出路径掰过去——`content://` 没有文件路径，
+ * 所以录制期间照旧写 app 私有目录，停止后再把成品复制进所选目录，详见 `RecordStorage`。
+ */
+@Composable
+private fun RecordLocationSection(state: SdrUiState, controller: SdrController) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+
+    // 系统目录选择器：返回一棵树的 URI，之后所有录制都往这里存
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            controller.setRecordTree(uri, RecordStorage.label(ctx, uri))
+        }
+    }
+
+    PanelSection("保存位置") {
+        val custom = !state.recordTreeUri.isNullOrEmpty()
+        Text(
+            if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录",
+            style = t.body,
+            color = if (custom) c.accentPrimary else c.textPrimary
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (custom) {
+                "录音停止后会复制到该文件夹，随后删除应用内的暂存文件。"
+            } else {
+                "默认存在应用私有目录（files/recordings），卸载应用时会被一起删除。"
+            },
+            style = t.caption,
+            color = c.textTertiary
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { runCatching { picker.launch(null) } }) {
+                Text(if (custom) "更换文件夹" else "选择文件夹")
+            }
+            if (custom) {
+                TextButton(onClick = { controller.setRecordTree(null, null) }) {
+                    Text("恢复默认")
+                }
+            }
+        }
     }
 }
 
@@ -775,6 +846,15 @@ private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrControll
                     Text(rec.fileName, style = t.caption, color = c.textTertiary)
                 }
             }
+        }
+        if (!rec.active && rec.copyFailed) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "没能保存到所选文件夹（目录可能已被删除或授权失效）。" +
+                    "文件还在应用私有目录，可以用下面的「分享上一个文件」导出，或重新选一个文件夹。",
+                style = t.caption,
+                color = c.warning
+            )
         }
         if (!rec.active && rec.path.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
@@ -970,17 +1050,38 @@ private fun elapsed(ms: Long): String {
     return "%02d:%02d:%02d".format(total / 3600, (total % 3600) / 60, total % 60)
 }
 
+/**
+ * 从路径/URI 里剥出文件名。
+ *
+ * 自定义目录时 path 是 `content://`，`File(path).name` 会给出乱七八糟的东西，
+ * 这里统一处理两种形式。
+ */
+fun displayName(path: String): String {
+    if (path.isEmpty()) return ""
+    if (path.startsWith("content://")) {
+        val decoded = runCatching { android.net.Uri.decode(path) }.getOrDefault(path)
+        return decoded.substringAfterLast('/').substringAfterLast(':').ifEmpty { decoded }
+    }
+    return File(path).name
+}
+
 /** 用 FileProvider 分享录音：Android 上 app 私有目录外部无法直接访问。 */
 fun shareFile(ctx: android.content.Context, path: String) {
+    if (path.isEmpty()) return
     runCatching {
-        val f = File(path)
-        val uri = androidx.core.content.FileProvider.getUriForFile(
-            ctx,
-            "${ctx.packageName}.fileprovider",
-            f
-        )
+        // 存到自定义目录时拿到的是 content:// URI，直接分享它；
+        // 私有目录里的文件才需要 FileProvider 换 URI
+        val uri = if (path.startsWith("content://")) {
+            android.net.Uri.parse(path)
+        } else {
+            androidx.core.content.FileProvider.getUriForFile(
+                ctx,
+                "${ctx.packageName}.fileprovider",
+                File(path)
+            )
+        }
         val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = "audio/wav"
+            type = RecordStorage.mimeOf(path)
             putExtra(android.content.Intent.EXTRA_STREAM, uri)
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }

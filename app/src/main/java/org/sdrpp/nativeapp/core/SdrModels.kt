@@ -154,7 +154,9 @@ data class ChannelRecording(
     val path: String = "",
     val format: String = "WAV",
     val sampleRate: Int = 48000,
-    val elapsedMs: Long = 0L
+    val elapsedMs: Long = 0L,
+    /** 停止时没能复制到所选文件夹（目录被删/无权限/空间不足），文件仍在私有目录。 */
+    val copyFailed: Boolean = false
 )
 
 data class RecordingState(
@@ -162,7 +164,11 @@ data class RecordingState(
     val elapsedMs: Long = 0L,
     val fileName: String = "",
     val frames: Long = 0L,
-    val path: String = ""
+    val path: String = "",
+    /** 正在把成品复制到用户选的目录（IQ 体积大，这一步可能持续几秒到几十秒）。 */
+    val saving: Boolean = false,
+    /** IQ 复制到所选目录失败，文件留在 app 私有目录。 */
+    val copyFailed: Boolean = false
 )
 
 data class Bookmark(
@@ -221,7 +227,14 @@ data class SdrUiState(
     /** 当前选中 VFO 的音频电平，画电平条用。 */
     val selectedLevelDb: Float = -140f,
     /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */
-    val autoBandPlan: Boolean = true
+    val autoBandPlan: Boolean = true,
+    /**
+     * 录音保存目录（SAF 树 URI，`content://...`）。null = 存 app 私有目录。
+     * 通道音频与 IQ 录制共用这一个设置。
+     */
+    val recordTreeUri: String? = null,
+    /** 上面那个目录的显示名，只为了在界面上写清楚存到哪儿。 */
+    val recordTreeLabel: String = ""
 ) {
     val selectedVfo: VfoState? get() = vfos.firstOrNull { it.id == selectedVfoId } ?: vfos.firstOrNull()
     val sampleRateHz: Int get() = source.sampleRateHz

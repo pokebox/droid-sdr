@@ -87,6 +87,10 @@ class AudioPlayer {
             var totalFrames = 0L
             var emptyReads = 0
             var lastReport = System.currentTimeMillis()
+            // 正常的"这一瞬间没数据"不算异常（native 按块产出），只有持续断流才值得报警，
+            // 否则每 0.6s 一条 W 会把 logcat 里真正有用的东西刷掉
+            var lastAudioAt = System.currentTimeMillis()
+            var lastStarveWarn = 0L
 
             while (running) {
                 val got = try {
@@ -95,12 +99,17 @@ class AudioPlayer {
                     0
                 }
                 if (got <= 0) {
-                    if (++emptyReads % 200 == 1) {
-                        Log.w(TAG, "no audio from engine (empty reads=$emptyReads, frames=$totalFrames)")
+                    emptyReads++
+                    val t = System.currentTimeMillis()
+                    val starvedMs = t - lastAudioAt
+                    if (starvedMs > 2000 && t - lastStarveWarn > 5000) {
+                        lastStarveWarn = t
+                        Log.w(TAG, "no audio for ${starvedMs}ms (frames=$totalFrames, idlePolls=$emptyReads)")
                     }
                     Thread.sleep(3)
                     continue
                 }
+                lastAudioAt = System.currentTimeMillis()
                 // 每 5 秒报一次 AudioTrack 自己的欠载计数：这是"有没有爆音/断续"的唯一可信指标
                 val now = System.currentTimeMillis()
                 if (now - lastReport > 5000) {

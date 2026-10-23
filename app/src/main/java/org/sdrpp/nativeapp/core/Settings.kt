@@ -69,6 +69,15 @@ class Settings(context: Context) {
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
 
+    /** 录音保存目录（SAF 树 URI）。空串表示用 app 私有目录。 */
+    var recordTreeUri: String
+        get() = sp.getString("recordTreeUri", "").orEmpty()
+        set(v) = sp.edit().putString("recordTreeUri", v).apply()
+
+    var recordTreeLabel: String
+        get() = sp.getString("recordTreeLabel", "").orEmpty()
+        set(v) = sp.edit().putString("recordTreeLabel", v).apply()
+
     var colormap: String
         get() = sp.getString("colormap", "turbo") ?: "turbo"
         set(v) = sp.edit().putString("colormap", v).apply()
@@ -109,6 +118,8 @@ class Settings(context: Context) {
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
+        sp.putString("recordTreeUri", state.recordTreeUri.orEmpty())
+        sp.putString("recordTreeLabel", state.recordTreeLabel)
         sp.apply()
         this.bookmarks = state.bookmarks
     }
@@ -135,7 +146,9 @@ class Settings(context: Context) {
                 ceilDb = -100f + rangeDb
             ),
             autoBandPlan = autoBandPlan,
-            bookmarks = bookmarks
+            bookmarks = bookmarks,
+            recordTreeUri = recordTreeUri.ifEmpty { null },
+            recordTreeLabel = recordTreeLabel
         )
     }
 

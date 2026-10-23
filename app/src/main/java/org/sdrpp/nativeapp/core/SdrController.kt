@@ -36,7 +36,7 @@ import kotlin.math.roundToInt
  * 调谐模型与 SDR++ 一致：**硬件中心频率**（[SdrUiState.hwCenterHz]）+ 每个 VFO 的
  * **绝对频率**。VFO 偏移由 native 侧算 `freq - center`，所以改中心频率不会让 VFO 漂移。
  */
-class SdrController(app: Application) : AndroidViewModel(app) {
+class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     private val usb = UsbAccess(app)
     private val audio = AudioPlayer()
@@ -49,7 +49,6 @@ class SdrController(app: Application) : AndroidViewModel(app) {
      * native 侧每条 VFO 本来就有独立的录制环。
      */
     private val recorders = HashMap<Int, ChannelRecorder>()
-    private val recorderRoot = app.filesDir
 
     /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
     private var usbHandle: UsbAccess.Handle? = null
@@ -575,11 +574,45 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         val vfo = st.selectedVfo ?: return
 
         recorders[vfo.id]?.let { r ->
+            val tree = treeUri()
             r.stop()
             recorders.remove(vfo.id)
+            // 停止后才知道最终落在哪：自定义目录时是 content:// URI，否则是私有目录路径
+            val staged = r.file?.absolutePath.orEmpty()
+            val finalPath = r.location ?: staged
             _uiState.value = _uiState.value.copy(
-                channelRec = st.channelRec.copy(active = false, elapsedMs = 0L)
+                channelRec = st.channelRec.copy(
+                    active = false,
+                    elapsedMs = 0L,
+                    path = finalPath,
+                    copyFailed = tree != null && r.copyFailed
+                )
             )
+            // stop() 只等 1.5s，往 SD 卡搬大文件可能还没搬完，等它搬完再刷一次路径
+            if (tree != null && finalPath == staged && staged.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 30_000
+                    while (System.currentTimeMillis() < deadline && r.location == staged &&
+                        !r.copyFailed
+                    ) {
+                        delay(200)
+                    }
+                    val done = r.location ?: staged
+                    if (done != staged || r.copyFailed) {
+                        withContext(Dispatchers.Main) {
+                            val s = _uiState.value
+                            if (!s.channelRec.active) {
+                                _uiState.value = s.copy(
+                                    channelRec = s.channelRec.copy(
+                                        path = done,
+                                        copyFailed = r.copyFailed
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             return
         }
         if (st.connection != ConnectionState.Connected) return
@@ -590,8 +623,9 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         // Opus 编码器固定 48k，其它速率对 OGG 无意义
         val rate = if (format == AudioEncoders.Format.OGG) 48000 else st.channelRec.sampleRate
 
-        val rec = ChannelRecorder(recorderRoot)
-        if (!rec.start(vfo.id, format, rate)) return
+        val rec = ChannelRecorder(app)
+        val tree = st.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+        if (!rec.start(vfo.id, format, rate, treeUri = tree)) return
         recorders[vfo.id] = rec
         _uiState.value = _uiState.value.copy(
             channelRec = ChannelRecording(
@@ -883,13 +917,36 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         if (cur.connection != ConnectionState.Connected || !SdrNative.available) return
 
         if (cur.recording.active) {
+            val staged = cur.recording.path
+            val name = cur.recording.fileName
+            val tree = treeUri()
             runCatching { SdrNative.recordStop() }
             _uiState.value = cur.copy(recording = RecordingState())
+            // IQ 动辄几个 GB，搬运放到后台，搬完再把最终位置写回界面
+            if (tree != null && staged.isNotEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    recording = RecordingState(fileName = name, saving = true)
+                )
+                viewModelScope.launch(Dispatchers.IO) {
+                    val f = java.io.File(staged)
+                    val uri = RecordStorage.publish(app, f, tree)
+                    val dest = uri?.toString() ?: staged
+                    withContext(Dispatchers.Main) {
+                        _uiState.value = _uiState.value.copy(
+                            recording = RecordingState(
+                                fileName = name,
+                                path = dest,
+                                saving = false,
+                                copyFailed = uri == null
+                            )
+                        )
+                    }
+                }
+            }
             return
         }
 
-        val app = getApplication<Application>()
-        val dir = java.io.File(app.filesDir, "recordings")
+        val dir = RecordStorage.defaultDir(app)
         if (!dir.exists() && !dir.mkdirs()) return
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -902,6 +959,32 @@ class SdrController(app: Application) : AndroidViewModel(app) {
         _uiState.value = cur.copy(
             recording = RecordingState(active = true, fileName = name, path = file.absolutePath)
         )
+    }
+
+    private fun treeUri(): android.net.Uri? =
+        _uiState.value.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+
+    /**
+     * 设置录音保存目录（来自系统的目录选择器）。传 null 恢复 app 私有目录。
+     *
+     * 目录授权必须在这里持久化：URI 本身能存，授权不存的话重启后就写不动。
+     */
+    fun setRecordTree(uri: android.net.Uri?, label: String?) {
+        // 旧目录的持久授权还回去，避免系统里越攒越多
+        treeUri()?.let { old -> if (old.toString() != uri?.toString()) RecordStorage.releasePermission(app, old) }
+
+        if (uri == null) {
+            _uiState.value = _uiState.value.copy(recordTreeUri = null, recordTreeLabel = "")
+            persist()
+            return
+        }
+        val ok = RecordStorage.takePermission(app, uri)
+        val shown = label?.takeIf { it.isNotBlank() } ?: RecordStorage.label(app, uri)
+        _uiState.value = _uiState.value.copy(
+            recordTreeUri = uri.toString(),
+            recordTreeLabel = if (ok) shown else "$shown（授权未保持，重启后需重选）"
+        )
+        persist()
     }
 
     // ---------------------------------------------------------------- 书签

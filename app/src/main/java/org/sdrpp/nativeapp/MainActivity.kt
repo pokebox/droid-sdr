@@ -23,11 +23,6 @@ class MainActivity : ComponentActivity() {
         // 边到边：频谱需要延伸到状态栏与导航栏下方，靠 inset padding 而不是留白
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
-        // 启动时探一次编码器，方便在真机上确认 MP3/OGG 录制能不能用
-        org.sdrpp.nativeapp.core.AudioEncoders.isAvailable(
-            org.sdrpp.nativeapp.core.AudioEncoders.Format.MP3
-        )
-
         setContent {
             val controller: SdrController = viewModel()
             SdrApp(controller)

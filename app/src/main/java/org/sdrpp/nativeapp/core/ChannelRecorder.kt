@@ -1,8 +1,10 @@
 package org.sdrpp.nativeapp.core
 
+import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.net.Uri
 import android.util.Log
 import java.io.File
 import java.io.RandomAccessFile
@@ -22,10 +24,11 @@ import java.util.Locale
  *  - WAV：直接写 PCM16，采样率可选（native 侧用上游多相重采样器转换）。
  *  - OGG：系统 `MediaCodec` 的 Opus 编码器 + `MediaMuxer(MUXER_OUTPUT_OGG)`。
  *    Opus 编码器固定 48k，所以 OGG 只提供 48k。
- *  - MP3：本机没有 MP3 编码器（AOSP 不含，离线环境也拿不到 LAME），
- *    UI 会禁用该选项，不做假实现。
+ *
+ * 保存位置：先写 app 私有目录（native 与 WAV 回填都需要真实路径），
+ * 停止后若用户选了自定义目录，再复制过去并从暂存删除，见 [RecordStorage]。
  */
-class ChannelRecorder(private val rootDir: File) {
+class ChannelRecorder(private val ctx: Context) {
 
     companion object {
         private const val TAG = "ChannelRecorder"
@@ -40,6 +43,22 @@ class ChannelRecorder(private val rootDir: File) {
 
     private var sink: Sink? = null
     var file: File? = null
+        private set
+
+    /**
+     * 最终的落盘位置：自定义目录时是 `content://` URI，否则就是暂存文件路径。
+     * 停止后才有值。
+     */
+    @Volatile
+    var location: String? = null
+        private set
+
+    /**
+     * 自定义目录搬运失败。此时文件仍在 app 私有目录，[location] 指向那里，
+     * 界面要把这件事说清楚——否则用户会以为文件已经在 /SDR 下面。
+     */
+    @Volatile
+    var copyFailed: Boolean = false
         private set
 
     var vfoId: Int = -1
@@ -65,13 +84,15 @@ class ChannelRecorder(private val rootDir: File) {
         vfoId: Int,
         format: AudioEncoders.Format,
         sampleRate: Int,
-        bitrate: Int = 64_000
+        bitrate: Int = 64_000,
+        /** 用户选的保存目录（SAF 树 URI）；null 表示就存 app 私有目录。 */
+        treeUri: Uri? = null
     ): Boolean {
         if (running) return false
         if (!AudioEncoders.isAvailable(format)) return false
         if (!SdrNative.available) return false
 
-        val dir = File(rootDir, "recordings")
+        val dir = RecordStorage.defaultDir(ctx)
         if (!dir.exists() && !dir.mkdirs()) return false
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -88,7 +109,6 @@ class ChannelRecorder(private val rootDir: File) {
             when (format) {
                 AudioEncoders.Format.WAV -> WavSink(out, sampleRate)
                 AudioEncoders.Format.OGG -> OggOpusSink(out, 48000, bitrate)
-                AudioEncoders.Format.MP3 -> return false   // 没有编码器，不做假实现
             }
         } catch (t: Throwable) {
             Log.e(TAG, "open sink failed: ${t.message}")
@@ -97,6 +117,7 @@ class ChannelRecorder(private val rootDir: File) {
 
         sink = s
         file = out
+        location = out.absolutePath
         this.vfoId = vfoId
         this.format = format
         this.sampleRate = if (format == AudioEncoders.Format.OGG) 48000 else sampleRate
@@ -131,6 +152,16 @@ class ChannelRecorder(private val rootDir: File) {
                 s.close()
             } catch (t: Throwable) {
                 Log.e(TAG, "close failed: ${t.message}")
+            }
+            // 收工：选了自定义目录就搬过去。搬失败也不删暂存，location 仍指向暂存文件
+            if (treeUri != null) {
+                val published = RecordStorage.publish(ctx, out, treeUri)
+                if (published != null) {
+                    location = published.toString()
+                } else {
+                    copyFailed = true
+                    Log.w(TAG, "publish failed, kept ${out.absolutePath}")
+                }
             }
         }, "ch-rec-$vfoId").apply { start() }
 
