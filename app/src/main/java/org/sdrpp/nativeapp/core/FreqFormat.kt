@@ -105,7 +105,8 @@ object FreqFormat {
             stepHz >= 100_000L -> 1
             else -> 2
         }
-        return String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0)
+        // 带 M 后缀，和 SDR++ 原版一致（90.1M / 100.5M）
+        return String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0) + "M"
     }
 
     /** 把下拉框里的采样率选项转成可读文案。 */

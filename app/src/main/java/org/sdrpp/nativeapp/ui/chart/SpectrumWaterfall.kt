@@ -283,6 +283,42 @@ fun SpectrumWaterfall(
             // FFT 曲线。帧状态在**绘制阶段**读取：只让绘制失效，
             // 不触发重组与重新测量布局（20Hz 重组整棵树就是"滑动卡"的来源）。
             val f = controller.frame.value
+
+            // dB 纵轴刻度：与曲线用同一对 floor/ceil，否则数字和曲线对不上。
+            // 取值按 25/10/5 的整步进（和 SDR++ 一样是 0 / -25 / -50 这种），
+            // 不是把量程均分——均分会得到 -1 / -26 / -51 这类怪数字。
+            run {
+                val floorDb = f.floorDb
+                val ceilDb = f.ceilDb
+                val range = (ceilDb - floorDb).coerceAtLeast(1f)
+                // 档位保证刻度不超过 5 条：屏幕高度有限，密了会糊在一起
+                val stepDb = when {
+                    range >= 100f -> 25
+                    range >= 60f -> 20
+                    range >= 25f -> 10
+                    else -> 5
+                }
+                val styleDb = TextStyle(fontSize = 10.sp, color = colors.textSecondary)
+                // 截断除法（向零取整）：ceilDb=-1 时从 0 起画，而不是跳到 -25
+                var db = (ceilDb / stepDb).toInt() * stepDb
+                while (db >= floorDb) {
+                    val y = fftTop + (ceilDb - db) / range * fftH
+                    drawLine(chart.grid, Offset(0f, y), Offset(w, y), strokeWidth = 0.75.dp.toPx())
+                    val layout = textMeasurer.measure("$db", styleDb)
+                    val ty = (y - layout.size.height / 2f)
+                        .coerceIn(fftTop, fftTop + fftH - layout.size.height)
+                    // 压一层底色，曲线从标签后面穿过时还能认出来
+                    drawRect(
+                        color = chart.canvasBg.copy(alpha = 0.78f),
+                        topLeft = Offset(0f, ty),
+                        size = Size(layout.size.width + 8f, layout.size.height.toFloat())
+                    )
+                    drawText(layout, topLeft = Offset(5f, ty))
+                    db -= stepDb
+                }
+            }
+
+
             if (connected && f.bins.size > 1) {
                 // 曲线、瀑布、VFO 标记必须用**同一套坐标**：都从"显示窗口"映射到屏幕。
                 // 之前曲线按整段采样带宽铺满，缩放/平移时就和瀑布、标记错开。
@@ -507,7 +543,7 @@ private fun DrawScope.drawRuler(
     for (tick in ticks) {
         val x = tick.frac * w
         // 竖线先画：它是网格，标签重叠时也只跳过文字
-        drawLine(chart.grid, Offset(x, plotTop), Offset(x, plotTop + plotH), strokeWidth = 1f)
+        drawLine(chart.grid, Offset(x, plotTop), Offset(x, plotTop + plotH), strokeWidth = 0.75.dp.toPx())
 
         val layout = textMeasurer.measure(tick.label, style)
         var tx = x - layout.size.width / 2f

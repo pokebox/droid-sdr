@@ -141,7 +141,7 @@ data class ChartColors(
     val fftLine: Color = Color(0xFF7FE3F5),
     val fftFillTop: Color = Color(0x2E58C8E8),
     val peakHold: Color = Color(0x99FF9E3D),
-    val grid: Color = Color(0x0FFFFFFF),
+    val grid: Color = Color(0x24FFFFFF),
     val rulerTick: Color = Color(0xFF3D4855),
     val threshold: Color = Color(0xFF78838F),
     val traceMuted: Color = Color(0xFF6E7885)
