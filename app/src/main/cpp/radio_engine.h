@@ -153,6 +153,12 @@ private:
     std::mutex _feedMtx;
     std::mutex _vfoMtx;
     std::vector<std::unique_ptr<Vfo>> _vfos;
+    /**
+     * 音频时间轴（已播出的帧序号）。各 VFO 链是独立线程，产出节奏不同，
+     * 混音必须按"累计产出帧序号"对齐，否则同频的两条通道会错位成回声。
+     * 受 _vfoMtx 保护。
+     */
+    uint64_t _audioClock = 0;
     /** 给诊断日志用：_vfos.size() 不能在别的线程裸读（vector 可能正在扩容）。 */
     std::atomic<int> _liveVfos{0};
     int _nextVfoId = 0;

@@ -57,8 +57,10 @@ struct AudioRing {
 
     void push(const float* in, int frames) {
         if (frames <= 0) { return; }
-        pushed += (uint64_t)frames;
         if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        // pushed 必须与真正写进环的帧数一致：混音按 pushed 对齐，
+        // 这里多算会让该通道的时间轴永久偏移
+        pushed += (uint64_t)frames;
         std::lock_guard<std::mutex> lk(mtx);
         for (int i = 0; i < frames; i++) {
             float l = in[2 * i];
@@ -117,8 +119,8 @@ struct AudioRing {
 
     void pushSilence(int frames) {
         if (frames <= 0) { return; }
-        pushed += (uint64_t)frames;
         if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        pushed += (uint64_t)frames;
         std::lock_guard<std::mutex> lk(mtx);
         for (int i = 0; i < frames; i++) {
             int idx = (head + i) % AUDIO_RING_FRAMES;
@@ -659,18 +661,24 @@ void Engine::publishFft(const float* iq, int count) {
         }
         uint64_t aproduced = 0;
         int afill = 0;
+        int afillSpread = 0;
         {
             std::lock_guard<std::mutex> vl(_vfoMtx);
             if (!_vfos.empty()) {
                 std::lock_guard<std::mutex> al(_vfos[0]->audio.mtx);
                 aproduced = _vfos[0]->audio.pushed;
                 afill = _vfos[0]->audio.fill;
+                // 各链积压差：混音按帧序号对齐后它不影响相位，但能看出哪条链跟不上
+                int fmin = INT_MAX;
+                int fmax = 0;
+                for (auto& v : _vfos) { fmin = std::min(fmin, v->audio.fill); fmax = std::max(fmax, v->audio.fill); }
+                afillSpread = (fmin == INT_MAX) ? 0 : (fmax - fmin);
             }
         }
         LOGI("status: center=%.0f sr=%.0f fft=%d vfos=%d vfo0=%.0f(off %.0f) q=%d drop=%llu "
-             "idle=%d afill=%d aframes=%llu",
+             "idle=%d afill=%d spread=%d aframes=%llu",
              _center.load(), _sampleRate.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
-             (unsigned long long)dropped, _audioUnderruns.load(), afill,
+             (unsigned long long)dropped, _audioUnderruns.load(), afill, afillSpread,
              (unsigned long long)aproduced);
     }
 }
@@ -701,6 +709,9 @@ int Engine::addVfo(const VfoParams& p) {
     Vfo* raw = v.get();
     _vfos.push_back(std::move(v));
     rebuildVfo(raw);
+    // 新链从当前时间轴起算：否则它的 pushed 从 0 开始，和老链差出几十万帧，
+    // 混音对齐时会一直被当成"还没产出"
+    raw->audio.pushed = _audioClock;
     _liveVfos.store((int)_vfos.size());
     LOGI("vfo %d added: %.0f Hz mode %d bw %.0f offset=%.0f",
          raw->id, p.freqHz, p.mode, p.bandwidthHz, p.freqHz - _center.load());
@@ -1034,25 +1045,69 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
     std::lock_guard<std::mutex> vl(_vfoMtx);
     if (_vfos.empty()) { return 0; }
 
-    // 各环的可读帧数取最小：所有链都由同一个 48k 时钟驱动，差不超过一个 block
-    int avail = maxFrames;
+    // 所有环一起锁住：混音期间任一条被 push 改动，都会让"同帧对齐"失真
+    std::vector<std::unique_lock<std::mutex>> locks;
+    locks.reserve(_vfos.size());
+    for (auto& v : _vfos) { locks.emplace_back(v->audio.mtx); }
+
+    // 以**累计产出帧序号**为共同时间轴，而不是各环自己的 fill。
+    // 每个 VFO 是一条独立线程流水线（rx→demod→resamp→sink），产出节奏本来就不同，
+    // fill 天然不等；若各自从"最旧帧"开始读，同频的两条通道就会在时间上错开，
+    // 混起来是一层回声/梳状音。
+    int64_t oldest = 0;      // 活跃链都还留着的起点
+    int64_t newest = INT64_MAX;  // 活跃链都已产出的终点
+    int active = 0;
+    // 落后超过 1s 的链视为停滞（重建中/出错），不参与对齐，否则它会把所有通道一起拖哑
+    const int64_t lagLimit = AUDIO_SAMPLE_RATE;
     for (auto& v : _vfos) {
-        std::lock_guard<std::mutex> lk(v->audio.mtx);
-        if (v->audio.fill < avail) { avail = v->audio.fill; }
+        const int64_t p = (int64_t)v->audio.pushed;
+        if (p + lagLimit < (int64_t)_audioClock) { continue; }
+        const int64_t o = p - v->audio.fill;
+        if (o > oldest) { oldest = o; }
+        if (p < newest) { newest = p; }
+        active++;
     }
+    if (active == 0) {
+        _audioUnderruns.fetch_add(1);
+        return 0;
+    }
+
+    // 播放位置按 _audioClock 平滑推进；只有数据被覆盖（落后）时才被迫前移
+    int64_t startP = (int64_t)_audioClock;
+    if (startP < oldest) { startP = oldest; }
+    if (newest - startP <= 0) {
+        _audioUnderruns.fetch_add(1);
+        return 0;
+    }
+    const int avail = (int)std::min<int64_t>((int64_t)maxFrames, newest - startP);
     if (avail <= 0) {
         _audioUnderruns.fetch_add(1);
         return 0;
     }
 
-    // 混音：同一帧上把所有 VFO 相加后软限幅
-    const size_t n = _vfos.size();
+    const int n = (int)_vfos.size();
+    std::vector<int> rel(n);
+    std::vector<int> off(n);
+    for (int k = 0; k < n; k++) {
+        auto& a = _vfos[k]->audio;
+        int r = a.head - a.fill;
+        if (r < 0) { r += AUDIO_RING_FRAMES; }
+        rel[k] = r;
+        // 该链在 startP 这一帧的环内偏移；startP 早于它的最旧帧时会是负数
+        off[k] = (int)(startP - ((int64_t)a.pushed - a.fill));
+    }
+
+    // 混音：同一时间轴上把所有 VFO 相加后软限幅
     for (int i = 0; i < avail; i++) {
         int l = 0;
         int r = 0;
-        for (size_t k = 0; k < n; k++) {
+        for (int k = 0; k < n; k++) {
             auto& a = _vfos[k]->audio;
-            int idx = (a.head - a.fill + i + AUDIO_RING_FRAMES) % AUDIO_RING_FRAMES;
+            const int o = off[k] + i;
+            // 这条链还没产出到该时刻（或该段已被覆盖）就按静音算
+            if (o < 0 || o >= a.fill) { continue; }
+            int idx = rel[k] + o;
+            if (idx >= AUDIO_RING_FRAMES) { idx -= AUDIO_RING_FRAMES; }
             l += a.buf[2 * idx];
             r += a.buf[2 * idx + 1];
         }
@@ -1061,15 +1116,13 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
         out[2 * i] = (int16_t)l;
         out[2 * i + 1] = (int16_t)r;
     }
-    for (auto& v : _vfos) {
-        std::lock_guard<std::mutex> lk(v->audio.mtx);
-        v->audio.fill -= avail;
-    }
+
+    for (auto& v : _vfos) { v->audio.fill -= avail; }
+    _audioClock += (uint64_t)avail;
 
     // 积压超过 0.5s 说明生产快于消费（重采样不可能完全精确），丢掉最旧的，
     // 否则延迟会一直涨，最后变成"按一下过两秒才听到"。
     for (auto& v : _vfos) {
-        std::lock_guard<std::mutex> lk(v->audio.mtx);
         if (v->audio.fill > AUDIO_SAMPLE_RATE / 2) {
             v->audio.fill = AUDIO_SAMPLE_RATE / 2;
         }
@@ -1084,8 +1137,11 @@ void Engine::flushAudio() {
         std::lock_guard<std::mutex> lk(v->audio.mtx);
         v->audio.fill = 0;
         v->audio.head = 0;
+        // 时间轴一起归零：否则各链的 pushed 还停在旧值，对齐会算到越界
+        v->audio.pushed = 0;
         std::fill(v->audio.buf.begin(), v->audio.buf.end(), (int16_t)0);
     }
+    _audioClock = 0;
 }
 
 // ---------------------------------------------------------------- 录制
