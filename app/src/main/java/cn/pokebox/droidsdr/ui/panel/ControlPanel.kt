@@ -78,7 +78,11 @@ import kotlin.math.roundToInt
 fun FrequencyHeader(
     state: SdrUiState,
     controller: SdrController,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 横屏用紧凑排版：屏幕高度只有 550dp 上下，频率头不能吃掉 1/6。 */
+    compact: Boolean = false,
+    /** 横屏没有独立标题栏，菜单按钮并进这一行的末尾。 */
+    trailing: (@Composable () -> Unit)? = null
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
@@ -93,8 +97,8 @@ fun FrequencyHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .heightIn(min = if (compact) 40.dp else 52.dp)
+            .padding(horizontal = 12.dp, vertical = if (compact) 2.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
@@ -102,14 +106,14 @@ fun FrequencyHeader(
                 Text(
                     text = parts.major,
                     color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
-                    fontSize = 26.sp,
+                    fontSize = if (compact) 20.sp else 26.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
                 Text(
                     text = "." + parts.minor,
                     color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
-                    fontSize = 15.sp,
+                    fontSize = if (compact) 12.sp else 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     modifier = Modifier.padding(bottom = 3.dp)
@@ -130,17 +134,19 @@ fun FrequencyHeader(
                     )
                 }
             }
-            Text(
-                text = buildString {
-                    append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
-                    append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
-                    append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
-                },
-                color = c.textTertiary,
-                style = t.caption,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            if (!compact) {
+                Text(
+                    text = buildString {
+                        append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
+                        append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
+                        append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
+                    },
+                    color = c.textTertiary,
+                    style = t.caption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
 
         // 步进选择（写入当前通道）
@@ -152,12 +158,13 @@ fun FrequencyHeader(
         Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(if (compact) 32.dp else 36.dp)
                 .clickable { editing = true },
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+            Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
         }
+        trailing?.invoke()
     }
 
     if (editing) {

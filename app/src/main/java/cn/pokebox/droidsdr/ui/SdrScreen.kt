@@ -41,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -309,12 +310,27 @@ private fun WideLayout(
 
         // 中：频谱 + VFO
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            TopBar(
+            // 横屏不单独占一行标题栏：菜单按钮并进频率头右侧，顶部能省出 ~58dp
+            FrequencyHeader(
                 state = state,
-                onMenuClick = { onPanelOpenChange(!panelOpen) },
-                menuOpen = panelOpen
+                controller = controller,
+                compact = true,
+                trailing = {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clickable { onPanelOpenChange(!panelOpen) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            androidx.compose.material.icons.Icons.Default.Menu,
+                            contentDescription = "菜单",
+                            tint = if (panelOpen) SdrTheme.colors.accentPrimary else SdrTheme.colors.textSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             )
-            FrequencyHeader(state = state, controller = controller)
             SpectrumWaterfall(
                 state = state,
                 waterfall = controller.waterfall,
@@ -391,7 +407,9 @@ private fun TopBar(
     state: SdrUiState,
     onMenuClick: () -> Unit,
     menuOpen: Boolean,
-    showMenu: Boolean = true
+    showMenu: Boolean = true,
+    /** 横屏紧凑：34dp 高，标题小一号。 */
+    compact: Boolean = false
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
@@ -401,12 +419,17 @@ private fun TopBar(
             .fillMaxWidth()
             // targetSdk 35 强制 edge-to-edge，不加这个标题会被状态栏覆盖
             .statusBarsPadding()
-            .height(44.dp)
+            .height(if (compact) 34.dp else 44.dp)
             .background(c.bgBase)
             .padding(start = 14.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("droidSDR", style = t.title, color = c.textPrimary)
+        Text(
+            "droidSDR",
+            style = if (compact) t.body else t.title,
+            fontWeight = FontWeight.SemiBold,
+            color = c.textPrimary
+        )
         Spacer(Modifier.width(10.dp))
 
         Box(
