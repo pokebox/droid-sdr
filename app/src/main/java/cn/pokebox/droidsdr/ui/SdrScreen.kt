@@ -293,15 +293,8 @@ private fun WideLayout(
                 .fillMaxHeight()
                 .background(SdrTheme.colors.bgBase)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("解调", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.title)
-            }
+            // 不再单独放"解调"标题：下面三个 tab 已经把当前页写清楚了，
+            // 这 48dp 留给内容更实在
             SdrTabRow(tab = tab, onTabChange = onTabChange)
             TabContent(tab, state, controller, Modifier.fillMaxSize())
         }
