@@ -64,11 +64,14 @@ struct DelayLine {
 
     void setFrames(int f) {
         if (f <= 0) { frames.store(0); return; }
-        if (f <= cap) { frames.store(f); return; }
+        // 留 100ms 余量：cap 正好等于延迟帧数时，读写指针会落在同一位置，
+        // 边界判断一收紧就整段失效（表现为"拖到某个值之后延迟就没了"）
+        const int need = f + Engine::AUDIO_SAMPLE_RATE / 10;   // 100ms 余量
+        if (need <= cap) { frames.store(f); return; }
         std::lock_guard<std::mutex> lk(mtx);
         frames.store(0);                       // 先让音频线程走直通
-        buf.assign((size_t)f * 2, 0);
-        cap = f;
+        cap = need;
+        buf.assign((size_t)cap * 2, 0);
         w = 0;
         frames.store(f);
     }
@@ -76,7 +79,7 @@ struct DelayLine {
     /** 就地延迟：读旧样本 → 输出 → 再写入新样本（两趟，避免延迟小于一块时读到刚写的数据）。 */
     void process(dsp::stereo_t* io, int count, dsp::stereo_t* scratch) {
         const int d = frames.load();
-        if (d <= 0 || d >= cap || cap <= 0) { return; }
+        if (d <= 0 || cap <= 0 || d > cap) { return; }
         std::unique_lock<std::mutex> lk(mtx, std::try_to_lock);
         if (!lk.owns_lock()) { return; }        // 正在重建，这次直通
 

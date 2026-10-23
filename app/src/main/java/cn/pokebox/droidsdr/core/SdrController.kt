@@ -565,9 +565,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * **不是静噪**：解调照常跑，录制抽头在静音之前取数，所以"静音 + 录制"能后台录。
      */
-    /** 扬声器输出延迟（毫秒，10~20000）。只影响播放，录音不受影响。 */
+    /** 扬声器输出延迟（毫秒）。0 = 关闭，>0 时夹到 10~20000。只影响播放，录音不受影响。 */
     fun setVfoDelay(id: Int, ms: Int) {
-        val clamped = ms.coerceIn(10, 20_000)
+        val clamped = if (ms <= 0) 0 else ms.coerceIn(10, 20_000)
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(delayMs = clamped) else it })
         if (SdrNative.available) runCatching { SdrNative.vfoSetDelay(id, clamped) }

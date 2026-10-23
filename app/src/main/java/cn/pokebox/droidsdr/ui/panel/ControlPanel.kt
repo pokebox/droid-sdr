@@ -460,24 +460,41 @@ fun VfoPanel(
             }
 
             // 输出延迟：想让声音"晚一点"出来（对齐别的信号源、或者只延迟听）。
-            // 10ms~20s 跨三个数量级，必须用对数滑条，线性的话前 1% 就占掉一半行程。
+            // 默认关闭——不开的时候不占内存也不占版面。
+            val delayOn = vfo.delayMs > 0
             Spacer(Modifier.height(10.dp))
-            Text(
-                "输出延迟 · ${delayLabel(vfo.delayMs)}",
-                style = SdrTheme.type.caption,
-                color = SdrTheme.colors.textTertiary
-            )
-            ValueSlider(
-                value = delayToSlider(vfo.delayMs),
-                range = 0f..1f,
-                label = delayLabel(vfo.delayMs),
-                onChange = { controller.setVfoDelay(vfo.id, sliderToDelay(it)) }
-            )
-            Text(
-                "只延迟扬声器；录音仍是原速",
-                style = SdrTheme.type.caption,
-                color = SdrTheme.colors.textTertiary
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        controller.setVfoDelay(vfo.id, if (delayOn) 0 else DEFAULT_DELAY_MS)
+                    }
+            ) {
+                Switch(
+                    checked = delayOn,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("输出延迟", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(
+                        if (delayOn) "${delayLabel(vfo.delayMs)} · 只延迟扬声器，录音仍是原速" else "关闭",
+                        style = SdrTheme.type.caption,
+                        color = SdrTheme.colors.textTertiary
+                    )
+                }
+            }
+            if (delayOn) {
+                // 10ms~20s 跨三个数量级，必须用对数滑条，线性的话前 1% 就占掉一半行程
+                ValueSlider(
+                    value = delayToSlider(vfo.delayMs),
+                    range = 0f..1f,
+                    label = delayLabel(vfo.delayMs),
+                    onChange = { controller.setVfoDelay(vfo.id, sliderToDelay(it)) }
+                )
+            }
         }
         PanelSection("静噪") {
             // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
@@ -626,6 +643,8 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
 
 /** 10ms → 20s 的对数映射，滑条 0..1。 */
 private const val DELAY_MIN_MS = 10.0
+/** 打开延迟时给的初始值：0.5 秒，能听出差别又不至于等太久。 */
+private const val DEFAULT_DELAY_MS = 500
 private const val DELAY_MAX_MS = 20_000.0
 
 private fun delayToSlider(ms: Int): Float {

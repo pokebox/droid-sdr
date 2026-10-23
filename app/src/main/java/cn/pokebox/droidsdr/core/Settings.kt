@@ -127,7 +127,7 @@ class Settings(context: Context) {
                     deemp = p[7] == "1",
                     stepHz = p[8].toLongOrNull() ?: 1_000L,
                     // 第 10 列是后加的，旧快照没有这一列，缺省 10ms
-                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 10
+                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 0
                 )
             }
             .toList()
