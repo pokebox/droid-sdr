@@ -40,9 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import org.sdrpp.nativeapp.core.ConnectionState
 import org.sdrpp.nativeapp.core.BandChart
@@ -61,7 +63,7 @@ import org.sdrpp.nativeapp.ui.panel.VfoStrip
 import org.sdrpp.nativeapp.ui.theme.ColormapStyle
 import org.sdrpp.nativeapp.ui.theme.Motion
 import org.sdrpp.nativeapp.ui.theme.SdrTheme
-import org.sdrpp.nativeapp.ui.theme.isTabletWidth
+import org.sdrpp.nativeapp.ui.theme.useWideLayout
 
 /**
  * 应用根。
@@ -99,18 +101,20 @@ fun SdrApp(controller: SdrController) {
     var panelOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
 
-    val tablet = isTabletWidth()
+    val wide = useWideLayout()
 
-    SdrTheme(darkTheme = prefs.darkTheme, tablet = tablet) {
+    SdrTheme(darkTheme = prefs.darkTheme, tablet = wide) {
         Surface(modifier = Modifier.fillMaxSize(), color = SdrTheme.colors.bgBase) {
-            if (tablet) {
-                TabletLayout(
+            if (wide) {
+                WideLayout(
                     state = state,
                     controller = controller,
                     prefs = prefs,
                     onPrefsChange = onPrefsChange,
                     tab = tab,
                     onTabChange = { tab = it },
+                    panelOpen = panelOpen,
+                    onPanelOpenChange = { panelOpen = it },
                     bands = bands,
                     onBandsReload = reloadBands
                 )
@@ -147,6 +151,8 @@ private fun PhoneLayout(
     bands: List<BandEntry>,
     onBandsReload: () -> Unit
 ) {
+    val landscape = LocalConfiguration.current.screenHeightDp < 600
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             TopBar(
@@ -166,7 +172,9 @@ private fun PhoneLayout(
                 bands = bands,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.50f)
+                    // 横屏可用高度只有 550dp 左右：五五分的话 FFT 曲线只剩 45dp，
+                    // 什么都看不出来。横屏把空间多给频谱，面板本来就能滚。
+                    .weight(if (landscape) 0.62f else 0.50f)
             )
 
             Divider(color = SdrTheme.colors.borderSubtle)
@@ -178,7 +186,7 @@ private fun PhoneLayout(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(0.50f)
+                    .weight(if (landscape) 0.38f else 0.50f)
                     // 手势导航条会压住最后一行控件，必须让出高度
                     .navigationBarsPadding()
             ) {
@@ -187,50 +195,90 @@ private fun PhoneLayout(
         }
 
         // 抽屉覆盖在频谱之上（不是挤压布局）：调参数时仍能看到波形变化
-        if (panelOpen) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
-                    .clickable { onPanelOpenChange(false) }
+        ControlDrawer(
+            open = panelOpen,
+            onClose = { onPanelOpenChange(false) },
+            state = state,
+            controller = controller,
+            prefs = prefs,
+            onPrefsChange = onPrefsChange,
+            onBandsReload = onBandsReload,
+            widthFraction = 0.86f
+        )
+    }
+}
+
+/**
+ * 参数抽屉：从右侧滑出、覆盖在频谱上。
+ *
+ * 竖屏和横屏共用——参数不需要随时看着，占着版面只会把频谱挤窄。
+ */
+@Composable
+private fun ControlDrawer(
+    open: Boolean,
+    onClose: () -> Unit,
+    state: SdrUiState,
+    controller: SdrController,
+    prefs: UiPrefs,
+    onPrefsChange: (UiPrefs) -> Unit,
+    onBandsReload: () -> Unit,
+    widthFraction: Float
+) {
+    if (!open) return
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.45f))
+            .clickable { onClose() }
+    )
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .fillMaxWidth(widthFraction)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            ControlSidePanel(
+                state = state,
+                controller = controller,
+                prefs = prefs,
+                onPrefsChange = onPrefsChange,
+                onClose = onClose,
+                onBandsReload = onBandsReload,
+                modifier = Modifier.fillMaxSize()
             )
-            Box(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .fillMaxHeight()
-                        .fillMaxWidth(0.86f)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    ControlSidePanel(
-                        state = state,
-                        controller = controller,
-                        prefs = prefs,
-                        onPrefsChange = onPrefsChange,
-                        onClose = { onPanelOpenChange(false) },
-                        onBandsReload = onBandsReload,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
         }
     }
 }
 
 // ---------------------------------------------------------------- 平板
 
+/**
+ * 横屏宽布局：左栏（解调/录制/书签）+ 中间频谱。
+ *
+ * **右边不常驻参数面板**——连接参数不需要随时改，占着 320dp 只会把频谱挤窄。
+ * 参数走抽屉，点右上角菜单才展开，和竖屏一致。手机横屏、平板横屏走同一套。
+ */
 @Composable
-private fun TabletLayout(
+private fun WideLayout(
     state: SdrUiState,
     controller: SdrController,
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
     tab: Int,
     onTabChange: (Int) -> Unit,
+    panelOpen: Boolean,
+    onPanelOpenChange: (Boolean) -> Unit,
     bands: List<BandEntry>,
     onBandsReload: () -> Unit
 ) {
+    val cfg = LocalConfiguration.current
+    // 左栏宽度跟着屏幕走：手机横屏 1207dp 给 300dp 够了，平板再宽一点更好读
+    val leftWidth = (cfg.screenWidthDp * 0.26f).coerceIn(280f, 360f).dp
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Row(
         modifier = Modifier
             .fillMaxSize()
@@ -240,7 +288,7 @@ private fun TabletLayout(
         // 左：解调控制（常驻，平板空间够）
         Column(
             modifier = Modifier
-                .width(300.dp)
+                .width(leftWidth)
                 .fillMaxHeight()
                 .background(SdrTheme.colors.bgBase)
         ) {
@@ -261,7 +309,11 @@ private fun TabletLayout(
 
         // 中：频谱 + VFO
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            TopBar(state = state, onMenuClick = {}, menuOpen = false, showMenu = false)
+            TopBar(
+                state = state,
+                onMenuClick = { onPanelOpenChange(!panelOpen) },
+                menuOpen = panelOpen
+            )
             FrequencyHeader(state = state, controller = controller)
             SpectrumWaterfall(
                 state = state,
@@ -276,21 +328,19 @@ private fun TabletLayout(
             VfoStrip(state = state, controller = controller)
         }
 
-        Divider(color = SdrTheme.colors.borderSubtle, modifier = Modifier.width(1.dp).fillMaxHeight())
+    }
 
-        // 右：设备与显示参数
-        Column(modifier = Modifier.width(320.dp).fillMaxHeight()) {
-            ControlSidePanel(
-                state = state,
-                controller = controller,
-                prefs = prefs,
-                onBandsReload = onBandsReload,
-                onPrefsChange = onPrefsChange,
-                onClose = {},
-                showClose = false,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
+    // 抽屉：覆盖在频谱上，点菜单才出现
+    ControlDrawer(
+        open = panelOpen,
+        onClose = { onPanelOpenChange(false) },
+        state = state,
+        controller = controller,
+        prefs = prefs,
+        onPrefsChange = onPrefsChange,
+        onBandsReload = onBandsReload,
+        widthFraction = 0.42f
+    )
     }
 }
 

@@ -1,6 +1,7 @@
 package org.sdrpp.nativeapp.core
 
 import android.app.Application
+import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
@@ -476,6 +477,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         )
         _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
         applyVfoSettings(vfo)
+        // 通道数量变了要落盘，否则下次启动只恢复"上次关掉前存过的那一份"
+        persist()
     }
 
     fun removeVfo(id: Int) {
@@ -493,6 +496,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 st.channelRec.copy(active = false, elapsedMs = 0L)
             } else st.channelRec
         )
+        persist()
     }
 
     fun selectVfo(id: Int) {
@@ -842,7 +846,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val stBefore = _uiState.value
             val firstFreq = stBefore.hwCenterHz
             val halfBand = stBefore.sampleRateHz / 2L
-            val hwCenter = firstFreq + (halfBand * DC_AVOID_RATIO).toLong()
+            // 恢复多通道时按它们的频率中点定硬件中心：只按第一个通道算的话，
+            // 离得远的那些会落到采样带宽之外，直接解不出声音
+            val savedFreqs = settings.savedVfos.map { it.freqHz }
+            val anchorFreq = if (savedFreqs.isEmpty()) {
+                firstFreq
+            } else {
+                (savedFreqs.min() + savedFreqs.max()) / 2
+            }
+            val hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
 
             val started = withContext(Dispatchers.IO) {
                 val s = stBefore.source
@@ -871,42 +883,74 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
             // 预览第一帧之前就建好 VFO，否则前 100ms 只有频谱没有声音
             val st = _uiState.value
-            // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
-            // 就是"调频广播解不出来"的噪声，还以为是频率不对。
-            val mode = if (st.autoBandPlan) (BandPlan.modeFor(firstFreq) ?: DemodMode.NFM) else DemodMode.NFM
-            val id = SdrNative.vfoAdd(
-                firstFreq.toDouble(),
-                mode.nativeId,
-                mode.defaultBw.toDouble()
-            )
-            val vfos = if (id > 0) {
-                listOf(
+            // 上次开着的通道按快照逐个重建；没有快照才建一条默认的
+            val saved = settings.savedVfos
+            val vfos: List<VfoState>
+            if (saved.isNotEmpty()) {
+                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv ->
+                    val mode = DemodMode.entries.firstOrNull { it.id == sv.modeId } ?: DemodMode.NFM
+                    // 带宽可能因为换过模式而在范围外，夹一下再用，否则 native 会拒
+                    val bw = sv.bandwidthHz.coerceIn(mode.minBw, mode.maxBw)
+                    val vid = SdrNative.vfoAdd(sv.freqHz.toDouble(), mode.nativeId, bw.toDouble())
+                    if (vid <= 0) return@mapIndexedNotNull null
+                    // 其余参数由末尾的 forEach { applyVfoSettings } 统一下发
                     VfoState(
-                        id = id,
-                        slot = 0,
-                        freqHz = firstFreq,
+                        id = vid,
+                        slot = idx,
+                        freqHz = sv.freqHz,
                         mode = mode,
-                        bandwidthHz = mode.defaultBw,
-                        // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
-                        stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
-                        deemp = mode.deempAllowed
+                        bandwidthHz = bw,
+                        volume = sv.volume,
+                        squelchDb = sv.squelchDb,
+                        rfSquelchDb = sv.rfSquelchDb,
+                        muted = sv.muted,
+                        deemp = sv.deemp,
+                        stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz
                     )
-                )
+                }
+                Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
             } else {
-                emptyList()
+                // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
+                // 就是"调频广播解不出来"的噪声，还以为是频率不对。
+                val mode = if (st.autoBandPlan) (BandPlan.modeFor(firstFreq) ?: DemodMode.NFM) else DemodMode.NFM
+                val vid = SdrNative.vfoAdd(
+                    firstFreq.toDouble(),
+                    mode.nativeId,
+                    mode.defaultBw.toDouble()
+                )
+                vfos = if (vid > 0) {
+                    listOf(
+                        VfoState(
+                            id = vid,
+                            slot = 0,
+                            freqHz = firstFreq,
+                            mode = mode,
+                            bandwidthHz = mode.defaultBw,
+                            // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
+                            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
+                            deemp = mode.deempAllowed
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
             }
+
+            // 选中通道：快照里记的是下标，重建后 id 会变，所以按位置还原
+            val selIdx = settings.savedVfoIndex.coerceIn(0, maxOf(0, vfos.size - 1))
+            val sel = vfos.getOrNull(selIdx) ?: vfos.firstOrNull()
 
             _uiState.value = st.copy(
                 connection = ConnectionState.Connected,
                 connectionError = null,
                 vfos = vfos,
-                selectedVfoId = if (id > 0) id else -1,
+                selectedVfoId = sel?.id ?: -1,
                 hwCenterHz = hwCenter,
                 // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
                 // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
                 view = ViewState(centerHz = hwCenter, spanHz = st.sampleRateHz.toLong())
             )
-            vfos.firstOrNull()?.let { applyVfoSettings(it) }
+            vfos.forEach { applyVfoSettings(it) }
 
             audio.start()
         }

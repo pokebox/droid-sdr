@@ -114,4 +114,14 @@ fun SdrTheme(
 
 /** 判断是否走平板间距档：与 WindowSizeClass 的 expanded 阈值保持一致（840dp）。 */
 @Composable
-fun isTabletWidth(): Boolean = LocalConfiguration.current.screenWidthDp >= 840
+/**
+ * 是否用"横屏宽布局"（左栏 + 频谱）。
+ *
+ * 不再区分手机/平板——两者用同一套规则，只看**朝向和可用宽度**：
+ * 横过来、且宽度够放一个 300dp 的左栏，就用宽布局；否则用竖屏的上下布局。
+ * 手机竖屏 548dp、横屏 1207dp；平板竖屏 807dp、横屏 1143dp——都符合直觉。
+ */
+fun useWideLayout(): Boolean {
+    val cfg = LocalConfiguration.current
+    return cfg.screenWidthDp > cfg.screenHeightDp && cfg.screenWidthDp >= 700
+}

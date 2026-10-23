@@ -104,6 +104,45 @@ class Settings(context: Context) {
             v.joinToString("\n") { "${it.id}\u0001${it.frequencyHz}\u0001${it.name}\u0001${it.mode.id}" }
         ).apply()
 
+    /**
+     * 上次开着的通道。启动时按这份快照重建，而不是"永远只开一个"。
+     *
+     * 编码：一行一个通道，字段用 \u0001 分隔（与 bookmarks 一致）。
+     */
+    var savedVfos: List<SavedVfo>
+        get() = sp.getString("vfos", "")
+            .orEmpty()
+            .lineSequence()
+            .mapNotNull { line ->
+                val p = line.split('\u0001')
+                if (p.size < 9) return@mapNotNull null
+                SavedVfo(
+                    freqHz = p[0].toLongOrNull() ?: return@mapNotNull null,
+                    modeId = p[1],
+                    bandwidthHz = p[2].toIntOrNull() ?: return@mapNotNull null,
+                    volume = p[3].toFloatOrNull() ?: 0.7f,
+                    squelchDb = p[4].toFloatOrNull() ?: -120f,
+                    rfSquelchDb = p[5].toFloatOrNull() ?: -120f,
+                    muted = p[6] == "1",
+                    deemp = p[7] == "1",
+                    stepHz = p[8].toLongOrNull() ?: 1_000L
+                )
+            }
+            .toList()
+        set(v) = sp.edit().putString(
+            "vfos",
+            v.joinToString("\n") {
+                "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
+                    "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
+                    "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}"
+            }
+        ).apply()
+
+    /** 上次选中的通道在 [savedVfos] 里的下标。 */
+    var savedVfoIndex: Int
+        get() = sp.getInt("vfoSel", 0)
+        set(v) = sp.edit().putInt("vfoSel", v).apply()
+
     /** 把当前状态整体写入。频率单独存，因为它更新最频繁、也最需要"上次听到哪"。 */
     fun save(state: SdrUiState) {
         val sp = this.sp.edit()
@@ -122,6 +161,19 @@ class Settings(context: Context) {
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
         sp.putString("recordTreeUri", state.recordTreeUri.orEmpty())
         sp.putString("recordTreeLabel", state.recordTreeLabel)
+        // 通道快照：断开时 state.vfos 会被清空，那种情况不能覆盖——
+        // 否则用户拔一次设备，下次启动就"一个通道都没有"了
+        if (state.vfos.isNotEmpty()) {
+            sp.putString(
+                "vfos",
+                state.vfos.joinToString("\n") {
+                    "${it.freqHz}\u0001${it.mode.id}\u0001${it.bandwidthHz}\u0001${it.volume}" +
+                        "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
+                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}"
+                }
+            )
+            sp.putInt("vfoSel", state.vfos.indexOfFirst { it.id == state.selectedVfoId }.coerceAtLeast(0))
+        }
         sp.apply()
         this.bookmarks = state.bookmarks
     }

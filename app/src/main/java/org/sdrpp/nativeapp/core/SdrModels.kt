@@ -212,6 +212,24 @@ class SpectrumFrame(
     val ceilDb: Float
 )
 
+/**
+ * 通道快照：只留"下次启动要还原"的参数，不含实时电平与录制状态。
+ *
+ * 之所以不直接存 [VfoState]：那边有一堆只读的运行期字段（电平、录制标志），
+ * 序列化它们没意义，还会让恢复逻辑误以为能还原"正在录音"。
+ */
+data class SavedVfo(
+    val freqHz: Long,
+    val modeId: String,
+    val bandwidthHz: Int,
+    val volume: Float,
+    val squelchDb: Float,
+    val rfSquelchDb: Float,
+    val muted: Boolean,
+    val deemp: Boolean,
+    val stepHz: Long
+)
+
 /** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */
 data class SdrUiState(
     val connection: ConnectionState = ConnectionState.Disconnected,
