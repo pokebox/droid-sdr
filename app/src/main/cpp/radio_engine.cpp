@@ -304,6 +304,17 @@ private:
     std::atomic<bool> _open{true};
 };
 
+/**
+ * 电平平滑：上升快、回落慢。
+ *
+ * 原来两头都用 0.35，结果是"变化看不出、掉下去也不跟手"。S 表就是这么做的：
+ * 信号一上来立刻顶到位，消失时缓缓落回去——视觉灵敏，又不会抖成一片。
+ */
+static inline float smoothLevelDb(float prev, float now) {
+    const float a = (now > prev) ? 0.7f : 0.12f;
+    return prev + (now - prev) * a;
+}
+
 /** SDR++ 的 RAW 解调：把 IQ 直接当双声道放出来（I 左 / Q 右）。 */
 class RawDemod : public dsp::Processor<dsp::complex_t, dsp::stereo_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::stereo_t>;
@@ -375,9 +386,11 @@ struct Engine::Vfo {
     std::vector<dsp::stereo_t> recOut;
     std::mutex recMtx;               // 只保护 recResamp 指针的替换
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
-    std::atomic<float> levelDb{-140.0f};
+    std::atomic<float> levelDb{-140.0f};      // 输出电平（音量之后）
+    std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
     std::atomic<bool> sawAudio{false};
     std::atomic<bool> outOfView{false};
+    std::atomic<bool> muteSeen{false};
     float gate = 1.0f;
 
     void destroy() {
@@ -909,7 +922,17 @@ void Engine::setVfoSquelch(int id, float db) {
 void Engine::setVfoMuted(int id, bool muted) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
-        if (v->id == id) { v->muted.store(muted); return; }
+        if (v->id != id) { continue; }
+        v->muted.store(muted);
+        if (muted) {
+            // 丢掉这个通道已经缓冲的音频：否则按下静音后还要把环里积压的
+            // 最多半秒放完才安静，用户会以为"静音没生效"。
+            // pushed 对齐到当前时间轴，之后照常推进，和其它通道不错位。
+            std::lock_guard<std::mutex> al(v->audio.mtx);
+            v->audio.fill = 0;
+            v->audio.pushed = _audioClock;
+        }
+        return;
     }
 }
 
@@ -971,6 +994,14 @@ void Engine::setVfoRfSquelch(int id, float db) {
     }
 }
 
+float Engine::vfoRawLevel(int id) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) { return v->rawLevelDb.load(); }
+    }
+    return -140.0f;
+}
+
 float Engine::vfoRfLevel(int id) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -1017,10 +1048,16 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         acc += l * l + r * r;
     }
     float rms = (float)sqrt(acc / (2.0 * count));
+    // 这个 db 是"解调出来的音频电平"（音量之前），静噪门限与首次出声判断用它；
+    // 界面上那个电平条不用它——那个走音量之后，见下面"播放"段。
     float db = 20.0f * log10f(rms + 1e-9f);
-    // 平滑，避免电平条抖动
-    float prev = v->levelDb.load();
-    v->levelDb.store(prev + (db - prev) * 0.35f);
+
+    // 通道电平：解调出来多强，和音量无关。静音/出界时也照常更新，
+    // 这样"静音录制"时还能看这个通道到底有没有信号。
+    {
+        float prevRaw = v->rawLevelDb.load();
+        v->rawLevelDb.store(smoothLevelDb(prevRaw, db));
+    }
 
     if (db > -60.0f && !v->sawAudio.exchange(true)) {
         LOGI("vfo %d: 首次解调出音频 (%.1f dBFS)", v->id, db);
@@ -1067,19 +1104,39 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         LOGI("vfo %d %s显示窗口 (%.3f MHz, 窗口 %.3f–%.3f MHz)", v->id,
              outOfView ? "移出" : "回到", v->p.freqHz / 1e6, vs / 1e6, ve / 1e6);
     }
-    if (v->muted.load(std::memory_order_relaxed) || outOfView) {
+    const bool isMuted = v->muted.load(std::memory_order_relaxed);
+    if (isMuted != v->muteSeen.load()) {
+        v->muteSeen.store(isMuted);
+        LOGI("vfo %d %s", v->id, isMuted ? "静音：播放环写 0" : "解除静音");
+    }
+    if (isMuted || outOfView) {
         // 静音：照样推进播放环，只是全是 0，避免时间轴错位
         v->audio.pushSilence(count);
+        // 电平条跟着归零：它显示的是"实际听到多响"，静音了就该是 0
+        v->levelDb.store(-140.0f);
         return;
     }
     const float g = v->p.volume;
     static thread_local std::vector<float> tmp;
     tmp.resize((size_t)count * 2);
+    double outAcc = 0.0;
     for (int i = 0; i < count; i++) {
-        tmp[2 * i] = norm[i].l * g;
-        tmp[2 * i + 1] = norm[i].r * g;
+        const float l = norm[i].l * g;
+        const float r = norm[i].r * g;
+        tmp[2 * i] = l;
+        tmp[2 * i + 1] = r;
+        outAcc += (double)l * l + (double)r * r;
     }
     v->audio.push(tmp.data(), count);
+
+    // 电平条走**音量之后**的电平：显示"实际输出多响"。
+    // 之前取的是音量之前的解调电平，用户调音量看到它不动，自然觉得坏了。
+    {
+        const float rms = (float)sqrt(outAcc / (2.0 * count));
+        const float outDb = 20.0f * log10f(rms + 1e-9f);
+        float prevOut = v->levelDb.load();
+        v->levelDb.store(smoothLevelDb(prevOut, outDb));
+    }
 }
 
 int Engine::readAudio(int16_t* out, int maxFrames) {

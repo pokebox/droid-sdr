@@ -213,9 +213,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 val vfos = st.vfos.map { v ->
                     val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
                     val rf = runCatching { SdrNative.vfoRfLevel(v.id) }.getOrDefault(-140f)
+                    val raw = runCatching { SdrNative.vfoRawLevel(v.id) }.getOrDefault(-140f)
                     v.copy(
                         levelDb = lvl,
                         rfLevelDb = rf,
+                        rawLevelDb = raw,
                         recording = recorders.containsKey(v.id)
                     )
                 }

@@ -95,6 +95,8 @@ data class VfoState(
     val rfSquelchDb: Float = -120f,
     /** 当前通道功率（dBFS），只读，用来看着调门限。 */
     val rfLevelDb: Float = -140f,
+    /** 通道电平：解调之后的音频电平（音量之前），静音/移出窗口时仍有值。 */
+    val rawLevelDb: Float = -140f,
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     val muted: Boolean = false,
     val deemp: Boolean = true,

@@ -424,11 +424,22 @@ fun VfoPanel(
                 label = "${(vfo.volume * 100).toInt()}%",
                 onChange = { controller.setVfoVolume(vfo.id, it) }
             )
+            // 两条电平：通道电平看"解调出多强"（静音时也在动），输出电平看"实际多响"
+            Spacer(Modifier.height(8.dp))
+            LevelBar(label = "通道电平", db = vfo.rawLevelDb, muted = false)
+            Spacer(Modifier.height(6.dp))
+            LevelBar(label = "输出电平", db = vfo.levelDb, muted = vfo.muted)
             // 静音 ≠ 静噪：静音只关扬声器，解调与录制照常，所以能"静音 + 后台录音"
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 整行可点：开关本体在手机上太小，手指容易点到旁边的文字上
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { controller.setVfoMuted(vfo.id, !vfo.muted) }
+            ) {
                 Switch(
                     checked = vfo.muted,
-                    onCheckedChange = { controller.setVfoMuted(vfo.id, it) },
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -450,19 +461,22 @@ fun VfoPanel(
             // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
             // 弱信号不会先放出一片噪声再压掉。
             val rfOn = vfo.rfSquelchDb > -119f
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(
-                    checked = rfOn,
-                    onCheckedChange = { on ->
-                        if (on) {
-                            // 打开时门限设在当前电平**下方** 6dB：立刻能听到，又有调整余地。
-                            // （写成 +6 就等于把门限设在信号之上，一开就静音）
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (rfOn) {
+                            controller.setVfoRfSquelch(vfo.id, -120f)
+                        } else {
                             val t = (vfo.rfLevelDb - 6f).coerceIn(-110f, -20f)
                             controller.setVfoRfSquelch(vfo.id, t)
-                        } else {
-                            controller.setVfoRfSquelch(vfo.id, -120f)
                         }
-                    },
+                    }
+            ) {
+                Switch(
+                    checked = rfOn,
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -494,12 +508,17 @@ fun VfoPanel(
 
             // 音频静噪：解调之后再压，弱信号会先听到一片噪声，适合"能听到就行"的场景
             val on = vfo.squelchDb > -119f
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        controller.setVfoSquelch(vfo.id, if (on) -120f else -70f)
+                    }
+            ) {
                 Switch(
                     checked = on,
-                    onCheckedChange = {
-                        controller.setVfoSquelch(vfo.id, if (it) -70f else -120f)
-                    },
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
                 )
                 Spacer(Modifier.width(10.dp))
@@ -543,36 +562,43 @@ fun VfoPanel(
                 }
             }
         }
-        PanelSection("电平") {
-            LevelBar(vfo.levelDb)
-        }
         Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun LevelBar(db: Float) {
+private fun LevelBar(label: String, db: Float, muted: Boolean) {
     val c = SdrTheme.colors
-    val v = normalizeDb(db, -70f, -10f)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .background(c.bgSunken, RoundedCornerShape(3.dp))
-    ) {
+    // 量程 -80..-6：音量调小后电平会低到 -75 左右，用 -70 起跳就看不到了
+    val v = if (muted) 0f else normalizeDb(db, -80f, -6f)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            label,
+            style = SdrTheme.type.caption,
+            color = c.textTertiary,
+            modifier = Modifier.width(56.dp)
+        )
         Box(
             modifier = Modifier
-                .fillMaxWidth(v)
+                .weight(1f)
                 .height(6.dp)
-                .background(if (v > 0.85f) c.danger else c.success, RoundedCornerShape(3.dp))
+                .background(c.bgSunken, RoundedCornerShape(3.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(v)
+                    .height(6.dp)
+                    .background(if (v > 0.9f) c.danger else c.success, RoundedCornerShape(3.dp))
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (muted) "静音" else FreqFormat.db(db),
+            style = SdrTheme.type.caption,
+            color = c.textTertiary,
+            modifier = Modifier.width(62.dp)
         )
     }
-    Text(
-        FreqFormat.db(db),
-        style = SdrTheme.type.caption,
-        color = c.textTertiary,
-        modifier = Modifier.padding(top = 4.dp)
-    )
 }
 
 /** 模式按钮网格：4 列 × 2 行，与 SDR++ radio 模块的排列一致。 */

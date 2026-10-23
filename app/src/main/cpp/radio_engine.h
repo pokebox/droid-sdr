@@ -99,6 +99,8 @@ public:
     int vfoRecordPull(int id, int16_t* out, int maxFrames);
     /** 当前通道功率（dBFS），供界面显示与设门限。 */
     float vfoRfLevel(int id);
+    /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
+    float vfoRawLevel(int id);
     void setVfoDeemp(int id, bool on);
     int vfoCount();
     /** 音频 RMS 电平（dBFS），供 UI 电平条与静噪指示。 */

@@ -96,6 +96,8 @@ object SdrNative {
     external fun vfoRecordPull(id: Int, out: ShortArray): Int
     /** 当前通道功率（dBFS），界面上显示与设门限用。 */
     external fun vfoRfLevel(id: Int): Float
+    /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
+    external fun vfoRawLevel(id: Int): Float
     external fun vfoSetDeemp(id: Int, on: Boolean)
     external fun vfoLevel(id: Int): Float
 

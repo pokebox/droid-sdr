@@ -309,6 +309,11 @@ Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetRfSquelch(JNIEnv*, jobject, jint i
 }
 
 JNIEXPORT jfloat JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_vfoRawLevel(JNIEnv*, jobject, jint id) {
+    return (jfloat)sdr::Engine::get().vfoRawLevel(id);
+}
+
+JNIEXPORT jfloat JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_vfoRfLevel(JNIEnv*, jobject, jint id) {
     return sdr::Engine::get().vfoRfLevel(id);
 }
