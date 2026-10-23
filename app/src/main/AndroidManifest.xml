@@ -12,6 +12,16 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!--
+        列出自定义目录里的录制文件需要读音频权限：
+        Android 11+ 的 scoped storage 下，没有它时 SAF 的 children 查询会被按调用者
+        可见性过滤成空（能写进去、列不出来）。只读音频，不碰图片视频。
+    -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+
     <application
         android:name=".SdrApplication"
         android:allowBackup="false"

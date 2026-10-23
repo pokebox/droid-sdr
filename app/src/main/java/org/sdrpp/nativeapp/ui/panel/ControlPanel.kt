@@ -719,6 +719,7 @@ private fun RecordLocationSection(state: SdrUiState, controller: SdrController) 
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ctx = LocalContext.current
+    var showFiles by remember { mutableStateOf(false) }
 
     // 系统目录选择器：返回一棵树的 URI，之后所有录制都往这里存
     val picker = rememberLauncherForActivityResult(
@@ -731,6 +732,14 @@ private fun RecordLocationSection(state: SdrUiState, controller: SdrController) 
 
     PanelSection("保存位置") {
         val custom = !state.recordTreeUri.isNullOrEmpty()
+        // 授权可能因重装/系统清理失效，此时写不进去，得先说清楚
+        val permOk = remember(state.recordTreeUri) {
+            val u = state.recordTreeUri
+            if (u.isNullOrEmpty()) true
+            else runCatching {
+                RecordStorage.hasPermission(ctx, android.net.Uri.parse(u))
+            }.getOrDefault(false)
+        }
         Text(
             if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录",
             style = t.body,
@@ -738,13 +747,13 @@ private fun RecordLocationSection(state: SdrUiState, controller: SdrController) 
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            if (custom) {
-                "录音停止后会复制到该文件夹，随后删除应用内的暂存文件。"
-            } else {
-                "默认存在应用私有目录（files/recordings），卸载应用时会被一起删除。"
+            when {
+                !permOk -> "该文件夹的访问授权已失效，录音会先存在应用内，搬运会失败。请重新选择一次。"
+                custom -> "录音停止后会复制到该文件夹，随后删除应用内的暂存文件。"
+                else -> "默认存在应用私有目录（files/recordings），卸载应用时会被一起删除。"
             },
             style = t.caption,
-            color = c.textTertiary
+            color = if (!permOk) c.warning else c.textTertiary
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -757,6 +766,18 @@ private fun RecordLocationSection(state: SdrUiState, controller: SdrController) 
                 }
             }
         }
+        // 私有目录在系统文件管理器里看不到，必须有这么个出口
+        TextButton(onClick = { showFiles = true }) {
+            Text("查看录制文件")
+        }
+    }
+
+    if (showFiles) {
+        RecordingFilesDialog(
+            treeUri = state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() },
+            onDismiss = { showFiles = false },
+            onRemoved = { controller.forgetRecording(it) }
+        )
     }
 }
 

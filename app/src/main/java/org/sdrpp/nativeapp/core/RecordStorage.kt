@@ -93,6 +93,29 @@ object RecordStorage {
      */
     fun publish(ctx: Context, src: File, treeUri: Uri): Uri? {
         if (!src.exists() || src.length() == 0L) return null
+        val bytes = src.length()
+        val doc = copyInto(ctx, treeUri, src.name, bytes) { src.inputStream() } ?: return null
+        src.delete()
+        Log.i(TAG, "published ${src.name} -> $doc ($bytes bytes)")
+        return doc
+    }
+
+    /**
+     * 往 SAF 目录里复制一份，**校验字节数**之后才算成功。
+     *
+     * 录制收尾和"移动文件"都用它：源可以是私有文件，也可以是另一个 `content://` 文档
+     * （[open] 由调用方给，这里只管道数据）。
+     *
+     * @param expectBytes 期望字节数，小于 0 表示不校验
+     * @return 新文档的 URI；失败返回 null，并且会删掉写了一半的目标，不留残片
+     */
+    fun copyInto(
+        ctx: Context,
+        treeUri: Uri,
+        name: String,
+        expectBytes: Long,
+        open: () -> java.io.InputStream?
+    ): Uri? {
         val resolver = ctx.contentResolver
         val treeDoc = runCatching {
             DocumentsContract.buildDocumentUriUsingTree(
@@ -102,37 +125,37 @@ object RecordStorage {
         }.getOrNull() ?: return null
 
         val doc = runCatching {
-            DocumentsContract.createDocument(resolver, treeDoc, mimeOf(src.name), src.name)
+            DocumentsContract.createDocument(resolver, treeDoc, mimeOf(name), name)
         }.getOrNull()
         if (doc == null) {
-            Log.w(TAG, "createDocument failed: ${src.name}")
+            Log.w(TAG, "createDocument failed: $name")
             return null
         }
 
         val ok = runCatching {
             resolver.openOutputStream(doc)?.use { out ->
-                src.inputStream().use { input -> input.copyTo(out, 1 shl 16) }
+                open()?.use { input -> input.copyTo(out, 1 shl 16) }
+                    ?: error("open source failed")
             } ?: error("openOutputStream returned null")
         }.isSuccess
 
         if (!ok) {
-            // 半截文件比没有更糟：删掉目标，保留暂存
+            // 半截文件比没有更糟：删掉目标，源保持原样
             runCatching { DocumentsContract.deleteDocument(resolver, doc) }
-            Log.w(TAG, "copy failed: ${src.name}")
+            Log.w(TAG, "copy failed: $name")
             return null
         }
 
-        // 大小对得上才敢删暂存（有些 provider 写流会静默截断）
-        val written = runCatching { resolver.openAssetFileDescriptor(doc, "r")?.use { it.length } }
-            .getOrNull() ?: -1L
-        if (written >= 0 && written != src.length()) {
-            Log.w(TAG, "size mismatch: $written != ${src.length()}")
-            runCatching { DocumentsContract.deleteDocument(resolver, doc) }
-            return null
+        // 大小对得上才认（有些 provider 写流会静默截断）
+        if (expectBytes >= 0) {
+            val written = runCatching { resolver.openAssetFileDescriptor(doc, "r")?.use { it.length } }
+                .getOrNull() ?: -1L
+            if (written >= 0 && written != expectBytes) {
+                Log.w(TAG, "size mismatch: $written != $expectBytes")
+                runCatching { DocumentsContract.deleteDocument(resolver, doc) }
+                return null
+            }
         }
-
-        src.delete()
-        Log.i(TAG, "published ${src.name} -> $doc (${written} bytes)")
         return doc
     }
 

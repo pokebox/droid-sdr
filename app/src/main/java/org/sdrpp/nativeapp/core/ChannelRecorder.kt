@@ -155,9 +155,12 @@ class ChannelRecorder(private val ctx: Context) {
             }
             // 收工：选了自定义目录就搬过去。搬失败也不删暂存，location 仍指向暂存文件
             if (treeUri != null) {
+                val bytes = out.length()   // 搬完源就删了，大小得先记下来
                 val published = RecordStorage.publish(ctx, out, treeUri)
                 if (published != null) {
                     location = published.toString()
+                    // 记一笔：Android 11+ 下 SAF 查不出目录内容，列表只能靠这份索引
+                    RecordIndex.record(ctx, treeUri, published, out.name, bytes)
                 } else {
                     copyFailed = true
                     Log.w(TAG, "publish failed, kept ${out.absolutePath}")

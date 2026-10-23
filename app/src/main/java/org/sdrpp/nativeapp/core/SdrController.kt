@@ -642,6 +642,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** 该通道是否正在录音频（给 VFO 选择条画指示点）。 */
     fun isChannelRecording(vfoId: Int): Boolean = recorders.containsKey(vfoId)
 
+    /**
+     * 文件在列表里被删除/移走了，把指向它的路径清掉。
+     *
+     * 不清的话「分享上一个文件」和「最近一次录制」会指向一个不存在的文件，
+     * 点下去只会得到一个失败的系统弹窗。
+     */
+    fun forgetRecording(location: String) {
+        if (location.isEmpty()) return
+        val st = _uiState.value
+        val rec = if (st.recording.path == location) st.recording.copy(path = "") else st.recording
+        val chRec = if (st.channelRec.path == location) st.channelRec.copy(path = "") else st.channelRec
+        if (rec !== st.recording || chRec !== st.channelRec) {
+            _uiState.value = st.copy(recording = rec, channelRec = chRec)
+        }
+    }
+
     fun setVfoDeemp(id: Int, on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deemp = on) else it })
@@ -929,8 +945,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 )
                 viewModelScope.launch(Dispatchers.IO) {
                     val f = java.io.File(staged)
+                    val bytes = f.length()
                     val uri = RecordStorage.publish(app, f, tree)
                     val dest = uri?.toString() ?: staged
+                    if (uri != null) RecordIndex.record(app, tree, uri, f.name, bytes)
                     withContext(Dispatchers.Main) {
                         _uiState.value = _uiState.value.copy(
                             recording = RecordingState(
