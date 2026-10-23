@@ -3,6 +3,9 @@ build/
 .gradle/
 .kotlin/
 *.apk
+*.jks
+*.keystore
+keystore.properties
 *.apk.idsig
 *.aab
 *.iml

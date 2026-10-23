@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">SDR++</string>
+    <string name="app_name">droidSDR</string>
 
     <!-- 频谱 -->
     <string name="spectrum_title">频谱</string>
@@ -90,7 +90,7 @@
 
     <!-- 错误 -->
     <string name="error_usb_permission">USB 权限被拒绝</string>
-    <string name="error_usb_permission_body">Android 需要为每个 USB 设备单独授权。授权后 SDR++ 才能访问电台。</string>
+    <string name="error_usb_permission_body">Android 需要为每个 USB 设备单独授权。授权后 droidSDR 才能访问电台。</string>
     <string name="error_no_device">未找到 SDR 设备</string>
     <string name="error_no_device_body">确认设备已通过 OTG 转接头连接并供电，部分电台需要外接电源。</string>
     <string name="error_device_busy">设备被占用</string>

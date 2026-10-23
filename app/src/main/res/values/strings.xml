@@ -90,7 +90,7 @@
 
     <!-- Errors -->
     <string name="error_usb_permission">USB permission denied</string>
-    <string name="error_usb_permission_body">Android requires explicit permission for each USB device. Grant it to let SDR++ talk to the radio.</string>
+    <string name="error_usb_permission_body">Android requires explicit permission for each USB device. Grant it to let droidSDR talk to the radio.</string>
     <string name="error_no_device">No SDR device found</string>
     <string name="error_no_device_body">Check that the device is connected with an OTG adapter and powered. Some radios need external power.</string>
     <string name="error_device_busy">Device is in use</string>
