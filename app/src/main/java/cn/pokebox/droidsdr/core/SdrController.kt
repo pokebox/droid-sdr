@@ -1,0 +1,1142 @@
+package cn.pokebox.droidsdr.core
+
+import android.app.Application
+import android.util.Log
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * 状态与数据流的持有者。
+ *
+ * 三条通道按变化频率拆开，理由与 SDR++ 把频谱数据流和 UI 状态分开一样：
+ *
+ * | 通道 | 频率 | 用途 |
+ * |------|------|------|
+ * | [uiState] | 用户操作时 + 5Hz 电平 | 设备、VFO 列表、显示参数、录制 |
+ * | [spectrum] | 20 Hz | 频谱曲线，只被 Canvas 订阅 |
+ * | [waterfall] | 20 行/秒 | 环形缓冲，完全不经过 Flow |
+ *
+ * 调谐模型与 SDR++ 一致：**硬件中心频率**（[SdrUiState.hwCenterHz]）+ 每个 VFO 的
+ * **绝对频率**。VFO 偏移由 native 侧算 `freq - center`，所以改中心频率不会让 VFO 漂移。
+ */
+class SdrController(private val app: Application) : AndroidViewModel(app) {
+
+    private val usb = UsbAccess(app)
+    private val audio = AudioPlayer()
+    private val settings = Settings(app)
+
+    /**
+     * 每通道一个音频录制器（WAV / OGG）。
+     *
+     * 用 map 而不是单个实例：几个通道可以**同时**各录各的，
+     * native 侧每条 VFO 本来就有独立的录制环。
+     */
+    private val recorders = HashMap<Int, ChannelRecorder>()
+
+    /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
+    private var usbHandle: UsbAccess.Handle? = null
+
+    /** 调谐目标值，跨线程读写；-1 表示没有待发目标。 */
+    @Volatile
+    private var pendingCenter: Long = -1L
+    private var tuneJob: Job? = null
+
+    private val _uiState = MutableStateFlow(SdrUiState())
+    val uiState: StateFlow<SdrUiState> = _uiState.asStateFlow()
+
+    /** 交替使用两个数组，否则 StateFlow 认为"同一个实例"不发射，曲线会永远停在第一帧。 */
+    private var specA = FloatArray(4096) { -140f }
+    private var specB = FloatArray(4096) { -140f }
+    private var specFlip = false
+
+    private var peakA = FloatArray(4096) { -140f }
+
+    /**
+     * 当前帧，**只允许在绘制阶段读取**。
+     *
+     * 之前用 StateFlow 由 SdrApp collect，结果每帧（20Hz）整棵界面树重组 + 重新测量布局，
+     * 这才是"滑动很卡"的主因。Compose 的快照状态在 draw lambda 里读，只会让绘制失效，
+     * 不触发重组与测量。
+     */
+    private val _frame = mutableStateOf(SpectrumFrame(specA, peakA, -110f, -50f))
+    val frame: State<SpectrumFrame> = _frame
+
+    @Volatile
+    var waterfall = WaterfallBuffer(4096, 512)
+        private set
+
+    /** 瀑布行缓冲。**必须随 fftSize 一起重建**，否则按新点数写入会越界崩。 */
+    private var lineBuffer = ByteArray(4096)
+    private var renderJob: Job? = null
+    private var levelJob: Job? = null
+    private var saveJob: Job? = null
+
+    /**
+     * 拖动调谐的累加器。
+     *
+     * 吸附到步进时不能把每个手势事件的小增量各自吸附——100Hz 的位移按 25kHz 步进吸附
+     * 会四舍五入回原频率，永远拖不动。所以按"起点 + 累计位移"算绝对目标再吸附。
+     */
+    private var dragVfoId = -1
+    private var dragBaseHz = 0L
+    private var dragAccumHz = 0.0
+
+    init {
+        // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
+        _uiState.value = settings.toInitialState()
+        startStreaming()
+        startLevelPolling()
+        // 把显示窗口同步给引擎：落在窗口外的通道只出静音。
+        // distinctUntilChanged 保证拖动时也只有窗口真的变了才过 JNI。
+        viewModelScope.launch(Dispatchers.Default) {
+            _uiState
+                .map { it.view.startHz to it.view.endHz }
+                .distinctUntilChanged()
+                .collect { (s, e) -> if (SdrNative.available) SdrNative.setViewWindow(s, e) }
+        }
+    }
+
+    // ---------------------------------------------------------------- 数据循环
+
+    private fun startStreaming() {
+        renderJob?.cancel()
+        renderJob = viewModelScope.launch {
+            var lastPeakDecay = 0L
+            var lastRange = 0L
+            var lastSeqSeen = -1
+            while (isActive) {
+                val t0 = System.currentTimeMillis()
+                val st = _uiState.value
+                val connected = st.connection == ConnectionState.Connected
+
+                if (connected && SdrNative.available) {
+                    val fftSize = st.display.fftSize
+                    if (specA.size != fftSize) {
+                        specA = FloatArray(fftSize) { -140f }
+                        specB = FloatArray(fftSize) { -140f }
+                        peakA = FloatArray(fftSize) { -140f }
+                        lineBuffer = ByteArray(fftSize)
+                        waterfall = WaterfallBuffer(fftSize, 512)
+                        _frame.value = SpectrumFrame(specA, peakA, -110f, -50f)
+                    }
+                    val target = if (specFlip) specB else specA
+                    val n = runCatching { SdrNative.readFft(target) }.getOrDefault(0)
+                    if (n > 0 && n == fftSize) {
+                        specFlip = !specFlip
+                        val dispNow = st.display
+                        _frame.value = SpectrumFrame(target, peakA, dispNow.floorDb, dispNow.ceilDb)
+                        lastSeqSeen = n
+
+                        // 自动量程：跟随噪声底，避免换增益后瀑布整片一个颜色
+                        if (st.display.autoRange && t0 - lastRange > 400) {
+                            lastRange = t0
+                            val floor = estimateFloor(target)
+                            val newFloor = (floor - 6f).coerceIn(-160f, -20f)
+                            val newCeil = newFloor + st.display.rangeDb
+                            if (abs(newFloor - st.display.floorDb) > 0.9f) {
+                                _uiState.value = _uiState.value.copy(
+                                    display = _uiState.value.display.copy(
+                                        floorDb = newFloor, ceilDb = newCeil
+                                    )
+                                )
+                            }
+                        }
+
+                        // 峰值保持：500ms 衰减 1dB，模拟仪器的慢回落
+                        if (t0 - lastPeakDecay > 500) {
+                            lastPeakDecay = t0
+                            val peak = peakA
+                            val floorDb = _uiState.value.display.floorDb
+                            val next = FloatArray(fftSize)
+                            for (i in 0 until fftSize) {
+                                next[i] = max(target[i], peak[i] - 1f).coerceAtLeast(floorDb)
+                            }
+                            peakA = next
+                            _frame.value = SpectrumFrame(target, next, dispNow.floorDb, dispNow.ceilDb)
+                        }
+
+                        // 瀑布只在有新帧时进一行——这是时间轴均匀的前提
+                        val disp = _uiState.value.display
+                        WaterfallScale.line(target, disp.floorDb, disp.ceilDb, lineBuffer)
+                        waterfall.push(lineBuffer)
+                    }
+                }
+                val period = 1000L / 30L
+                val elapsed = System.currentTimeMillis() - t0
+                delay((period - elapsed).coerceAtLeast(4))
+            }
+        }
+    }
+
+    /**
+     * 保存设置（防抖 800ms）。
+     *
+     * 拖动调谐时 freqHz 每秒变化上百次，不能每次都落盘；但松手后 800ms 一定会写进去，
+     * 所以"下次启动回到上次听的频率"是成立的。
+     */
+    private fun persist() {
+        saveJob?.cancel()
+        saveJob = viewModelScope.launch {
+            delay(800)
+            runCatching { settings.save(_uiState.value) }
+        }
+    }
+
+    /** 电平与录制进度轮询。5Hz 足够，且不会把重组压力带到绘制线程。 */
+    private fun startLevelPolling() {
+        levelJob?.cancel()
+        levelJob = viewModelScope.launch {
+            while (isActive) {
+                delay(200)
+                val st = _uiState.value
+                if (st.connection != ConnectionState.Connected || !SdrNative.available) continue
+
+                val vfos = st.vfos.map { v ->
+                    val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
+                    val rf = runCatching { SdrNative.vfoRfLevel(v.id) }.getOrDefault(-140f)
+                    val raw = runCatching { SdrNative.vfoRawLevel(v.id) }.getOrDefault(-140f)
+                    v.copy(
+                        levelDb = lvl,
+                        rfLevelDb = rf,
+                        rawLevelDb = raw,
+                        recording = recorders.containsKey(v.id)
+                    )
+                }
+                val sel = vfos.firstOrNull { it.id == st.selectedVfoId } ?: vfos.firstOrNull()
+
+                // 选中通道的录制进度；其它通道在后台各录各的
+                val selVfo = st.selectedVfo
+                var chRec = st.channelRec
+                val active = selVfo?.let { recorders[it.id] }
+                chRec = if (active != null) {
+                    chRec.copy(
+                        active = true,
+                        vfoId = selVfo.id,
+                        fileName = active.file?.name ?: chRec.fileName,
+                        path = active.file?.absolutePath ?: chRec.path,
+                        format = active.format.label,
+                        sampleRate = active.sampleRate,
+                        elapsedMs = active.framesWritten * 1000L / active.sampleRate.coerceAtLeast(8000)
+                    )
+                } else {
+                    chRec.copy(active = false, elapsedMs = 0L)
+                }
+
+                var rec = st.recording
+                if (rec.active) {
+                    val frames = runCatching { SdrNative.recordedFrames() }.getOrDefault(0L)
+                    rec = rec.copy(
+                        frames = frames,
+                        elapsedMs = frames * 1000L / st.sampleRateHz.coerceAtLeast(1)
+                    )
+                }
+                _uiState.value = st.copy(
+                    vfos = vfos,
+                    selectedLevelDb = sel?.levelDb ?: -140f,
+                    recording = rec,
+                    channelRec = chRec
+                )
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 调谐
+
+    /**
+     * 设置某个 VFO 的绝对频率。
+     *
+     * 两条硬约束：
+     * 1. VFO 超出硬件带宽时要平移硬件中心，否则 RxVFO 的 offset 超出 ±sr/2 后解调只有噪声。
+     * 2. **重新调谐时绝不能把 VFO 停在 DC 上**。HackRF 在调谐频率处有 LO 泄漏尖峰，
+     *    VFO 正好压上去就只剩"突突"声——这是"选中了信号却听不清"的典型原因。
+     *    所以把目标信号放在带宽的 -25% 处，再把显示窗口对回目标频率。
+     */
+    fun setVfoFreq(id: Int, hz: Long, snap: Boolean = true, autoMode: Boolean = true) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val target = if (snap) snapToStep(hz, vfo.stepHz) else hz
+        val clamped = clampHz(target, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        if (clamped == vfo.freqHz) return
+
+        val sr = st.sampleRateHz
+        val half = sr / 2L
+        val room = (half - st.view.spanHz / 2).coerceAtLeast(0L)
+        var hwCenter = st.hwCenterHz
+        var viewCenter = clampHz(st.view.centerHz, hwCenter - room, hwCenter + room)
+
+        // 留 10% 余量：贴着带边时 RxVFO 的滤波器会被截断，听起来像"信号被削掉一半"
+        val limit = (half * 0.9).toLong()
+        if (abs(clamped - hwCenter) > limit) {
+            hwCenter = clampHz(
+                clamped + (half * DC_AVOID_RATIO).toLong(),
+                MIN_FREQ_HZ + half,
+                MAX_FREQ_HZ - half
+            )
+            pushCenter(hwCenter)
+            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
+        } else if (abs(clamped - viewCenter) > st.view.spanHz / 2 - st.view.spanHz / 10) {
+            // VFO 拖出可视窗口时窗口跟随
+            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
+        }
+
+        val vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = clamped) else it }
+        _uiState.value = st.copy(
+            vfos = vfos,
+            hwCenterHz = hwCenter,
+            view = st.view.copy(centerHz = viewCenter)
+        )
+        if (SdrNative.available) SdrNative.vfoSetFreq(id, clamped.toDouble())
+        persist()
+
+        // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
+        if (autoMode && st.autoBandPlan) {
+            val rec = BandPlan.modeFor(clamped)
+            if (rec != null && rec != vfo.mode) setVfoMode(id, rec)
+        }
+    }
+
+    /** 步进调谐（+/- 按钮、旋钮）。 */
+    fun stepVfo(id: Int, stepHz: Long) {
+        val vfo = _uiState.value.vfos.firstOrNull { it.id == id } ?: return
+        setVfoFreq(id, vfo.freqHz + stepHz)
+    }
+
+    /**
+     * 按屏幕比例拖动 VFO，**按该通道自己的步进吸附**。
+     *
+     * 用"起点 + 累计位移"算绝对目标：直接对每个事件的增量吸附会四舍五入回原频率，
+     * 小幅度拖动就再也拖不动了。
+     */
+    fun tuneVfoByFraction(id: Int, fraction: Float) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        if (dragVfoId != id) {
+            dragVfoId = id
+            dragBaseHz = vfo.freqHz
+            dragAccumHz = 0.0
+        }
+        dragAccumHz += st.view.spanHz.toDouble() * fraction
+        val raw = (dragBaseHz + dragAccumHz).toLong()
+        val target = snapToStep(raw, vfo.stepHz)
+        if (target == vfo.freqHz) return
+        setVfoFreq(id, target, snap = false, autoMode = false)
+    }
+
+    /** 手势结束：清掉拖动累加器，下次从当前位置重新起算。 */
+    fun endTuneGesture() {
+        dragVfoId = -1
+        dragAccumHz = 0.0
+    }
+
+    /** 设置某条通道的调谐粒度（会顺带把当前频率对齐到新网格）。 */
+    fun setVfoStep(id: Int, hz: Long) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val step = hz.coerceAtLeast(1L)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(stepHz = step) else it })
+        settings.lastStepHz = step
+        // 换粒度后立刻把频率吸附过去，避免"选了 25k 但停在 100.0037"这种别扭状态
+        val aligned = snapToStep(vfo.freqHz, step)
+        if (aligned != vfo.freqHz) setVfoFreq(id, aligned, snap = false)
+    }
+
+    /** 点击频谱：把选中 VFO 移到该频率（按通道粒度吸附）。 */
+    fun tapAt(hz: Long) {
+        val st = _uiState.value
+        val vfo = st.selectedVfo ?: return
+        setVfoFreq(vfo.id, hz)
+    }
+
+    /**
+     * 双指平移显示窗口。
+     *
+     * 超出硬件带宽时把硬件中心一起搬走，这样可以连续浏览整段频谱——
+     * 单硬件架构下不这么做，用户就只能靠"把 VFO 拖到边缘再拖回来"来换频率。
+     */
+    fun panByFraction(fraction: Float) {
+        val st = _uiState.value
+        val delta = (st.view.spanHz * fraction).toLong()
+        if (delta == 0L) return
+        val sr = st.sampleRateHz
+        val half = sr / 2L
+        val halfSpan = st.view.spanHz / 2
+        val room = half - halfSpan
+
+        var viewCenter = st.view.centerHz - delta
+        var hwCenter = st.hwCenterHz
+        val lo = hwCenter - room
+        val hi = hwCenter + room
+        if (room <= 0) {
+            hwCenter = viewCenter
+            pushCenter(hwCenter)
+        } else if (viewCenter < lo) {
+            hwCenter -= (lo - viewCenter)
+            viewCenter = hwCenter - room
+            pushCenter(hwCenter)
+        } else if (viewCenter > hi) {
+            hwCenter += (viewCenter - hi)
+            viewCenter = hwCenter + room
+            pushCenter(hwCenter)
+        }
+        _uiState.value = st.copy(
+            hwCenterHz = hwCenter,
+            view = st.view.copy(centerHz = viewCenter)
+        )
+    }
+
+    /**
+     * 缩放。锚点频率在缩放过程中保持不动——这是"放大某根信号"的必要条件。
+     */
+    fun zoomBy(factor: Float, anchorHz: Long) {
+        val st = _uiState.value
+        val newSpan = clampSpan((st.view.spanHz / factor).toLong(), st.sampleRateHz)
+        if (newSpan == st.view.spanHz) return
+
+        val half = st.sampleRateHz / 2L
+        val anchorOffset = anchorHz - st.view.centerHz
+        val ratio = newSpan.toDouble() / st.view.spanHz
+        var center = anchorHz - (anchorOffset * ratio).toLong()
+        val room = half - newSpan / 2
+        center = clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room)
+
+        _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = newSpan))
+    }
+
+    /** 显示窗口复位到整个硬件带宽（双击频率刻度）。 */
+    fun resetZoom() {
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            view = ViewState(centerHz = st.hwCenterHz, spanHz = st.sampleRateHz.toLong())
+        )
+    }
+
+    /** 直接下发硬件中心频率（节流 80ms：hackrf_set_freq 是同步 USB 传输）。 */
+    private fun pushCenter(hz: Long) {
+        if (!SdrNative.available) return
+        pendingCenter = hz
+        if (tuneJob?.isActive == true) return
+        tuneJob = viewModelScope.launch(Dispatchers.IO) {
+            while (pendingCenter > 0L) {
+                val target = pendingCenter
+                pendingCenter = -1L
+                runCatching { SdrNative.setCenterFrequency(target) }
+                delay(80)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- VFO
+
+    /** 新建 VFO。上限 6 条：每条都是一整套解调线程，再多手机撑不住。 */
+    fun addVfo() {
+        val st = _uiState.value
+        if (st.connection != ConnectionState.Connected) return
+        if (st.vfos.size >= MAX_VFOS) return
+
+        val slot = (0 until MAX_VFOS).firstOrNull { s -> st.vfos.none { it.slot == s } } ?: st.vfos.size
+        val base = st.selectedVfo?.freqHz ?: st.view.centerHz
+        // 新 VFO 放在选中 VFO 右侧 50kHz，SDR++ 新建时也是错开的
+        val freq = clampHz(base + 50_000, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        // 落点就按频段表定制式：在调频广播段里新建一路却给 NFM，第一耳朵只有噪声
+        val mode = (if (st.autoBandPlan) BandPlan.modeFor(freq) else null) ?: DemodMode.NFM
+        val id = if (SdrNative.available) {
+            runCatching {
+                SdrNative.vfoAdd(freq.toDouble(), mode.nativeId, mode.defaultBw.toDouble())
+            }.getOrDefault(-1)
+        } else -1
+        if (id <= 0) return
+
+        val vfo = VfoState(
+            id = id,
+            slot = slot,
+            freqHz = freq,
+            mode = mode,
+            bandwidthHz = mode.defaultBw,
+            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
+            rfSquelchDb = settings.lastRfSquelchDb
+        )
+        _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
+        applyVfoSettings(vfo)
+        // 通道数量变了要落盘，否则下次启动只恢复"上次关掉前存过的那一份"
+        persist()
+    }
+
+    fun removeVfo(id: Int) {
+        val st = _uiState.value
+        if (st.vfos.size <= 1) return
+        // 通道没了，它的录制器也得收摊：否则文件一直开着、线程还在空转拉数据
+        recorders.remove(id)?.let { runCatching { it.stop() } }
+        if (SdrNative.available) runCatching { SdrNative.vfoRemove(id) }
+        val left = st.vfos.filterNot { it.id == id }
+        val sel = if (st.selectedVfoId == id) left.first().id else st.selectedVfoId
+        _uiState.value = st.copy(
+            vfos = left,
+            selectedVfoId = sel,
+            channelRec = if (st.channelRec.vfoId == id) {
+                st.channelRec.copy(active = false, elapsedMs = 0L)
+            } else st.channelRec
+        )
+        persist()
+    }
+
+    fun selectVfo(id: Int) {
+        val st = _uiState.value
+        if (st.vfos.none { it.id == id }) return
+        _uiState.value = st.copy(selectedVfoId = id)
+    }
+
+    fun setVfoMode(id: Int, mode: DemodMode) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val bw = mode.defaultBw.coerceIn(mode.minBw, mode.maxBw)
+        val updated = vfo.copy(mode = mode, bandwidthHz = bw, deemp = mode.deempAllowed)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) updated else it })
+        if (SdrNative.available) {
+            // 顺序：先设带宽再换模式。换模式会重建链，重建时用的是当前带宽
+            SdrNative.vfoSetBandwidth(id, bw.toDouble())
+            SdrNative.vfoSetMode(id, mode.nativeId)
+            SdrNative.vfoSetDeemp(id, updated.deemp)
+        }
+        persist()
+    }
+
+    fun setVfoBandwidth(id: Int, hz: Int) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val bw = hz.coerceIn(vfo.mode.minBw, vfo.mode.maxBw)
+        if (bw == vfo.bandwidthHz) return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(bandwidthHz = bw) else it })
+        if (SdrNative.available) SdrNative.vfoSetBandwidth(id, bw.toDouble())
+        persist()
+    }
+
+    fun setVfoVolume(id: Int, v: Float) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(volume = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetVolume(id, v)
+        persist()
+    }
+
+    fun setVfoSquelch(id: Int, db: Float) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(squelchDb = db) else it })
+        if (SdrNative.available) SdrNative.vfoSetSquelch(id, db)
+        persist()
+    }
+
+    /**
+     * 射频静噪门限（解调前的通道功率）。
+     *
+     * 与音频静噪的区别：音频静噪是在"已经解调出来、有噪声"之后再压掉，
+     * 弱信号时仍会先听到一片噪声；射频静噪在解调前就切断，弱信号直接不出声，
+     * 这是对讲机的手感。
+     */
+    fun setVfoRfSquelch(id: Int, db: Float) {
+        val st = _uiState.value
+        val v = db.coerceIn(-120f, -10f)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(rfSquelchDb = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetRfSquelch(id, v)
+        settings.lastRfSquelchDb = v
+        persist()
+    }
+
+    /**
+     * 静音：只让扬声器闭嘴。
+     *
+     * **不是静噪**：解调照常跑，录制抽头在静音之前取数，所以"静音 + 录制"能后台录。
+     */
+    fun setVfoMuted(id: Int, muted: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(muted = muted) else it })
+        if (SdrNative.available) SdrNative.vfoSetMuted(id, muted)
+        persist()
+    }
+
+    /** 选择通道音频录制的格式/采样率（未录制时也能改，作为下次的默认值）。 */
+    fun setChannelRecFormat(format: AudioEncoders.Format, rate: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            channelRec = st.channelRec.copy(format = format.label, sampleRate = rate)
+        )
+    }
+
+    /**
+     * 开始/停止**当前选中通道**的音频录制。
+     *
+     * 其它通道的录制不受影响——每通道一个录制器，可以同时录多路。
+     */
+    fun toggleChannelRecording() {
+        val st = _uiState.value
+        val vfo = st.selectedVfo ?: return
+
+        recorders[vfo.id]?.let { r ->
+            val tree = treeUri()
+            r.stop()
+            recorders.remove(vfo.id)
+            // 停止后才知道最终落在哪：自定义目录时是 content:// URI，否则是私有目录路径
+            val staged = r.file?.absolutePath.orEmpty()
+            val finalPath = r.location ?: staged
+            _uiState.value = _uiState.value.copy(
+                channelRec = st.channelRec.copy(
+                    active = false,
+                    elapsedMs = 0L,
+                    path = finalPath,
+                    copyFailed = tree != null && r.copyFailed
+                )
+            )
+            // stop() 只等 1.5s，往 SD 卡搬大文件可能还没搬完，等它搬完再刷一次路径
+            if (tree != null && finalPath == staged && staged.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 30_000
+                    while (System.currentTimeMillis() < deadline && r.location == staged &&
+                        !r.copyFailed
+                    ) {
+                        delay(200)
+                    }
+                    val done = r.location ?: staged
+                    if (done != staged || r.copyFailed) {
+                        withContext(Dispatchers.Main) {
+                            val s = _uiState.value
+                            if (!s.channelRec.active) {
+                                _uiState.value = s.copy(
+                                    channelRec = s.channelRec.copy(
+                                        path = done,
+                                        copyFailed = r.copyFailed
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (st.connection != ConnectionState.Connected) return
+
+        val format = AudioEncoders.Format.entries.firstOrNull { it.label == st.channelRec.format }
+            ?: AudioEncoders.Format.WAV
+        if (!AudioEncoders.isAvailable(format)) return
+        // Opus 编码器固定 48k，其它速率对 OGG 无意义
+        val rate = if (format == AudioEncoders.Format.OGG) 48000 else st.channelRec.sampleRate
+
+        val rec = ChannelRecorder(app)
+        val tree = st.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+        if (!rec.start(vfo.id, format, rate, treeUri = tree)) return
+        recorders[vfo.id] = rec
+        _uiState.value = _uiState.value.copy(
+            channelRec = ChannelRecording(
+                active = true,
+                vfoId = vfo.id,
+                fileName = rec.file?.name ?: "",
+                path = rec.file?.absolutePath ?: "",
+                format = format.label,
+                sampleRate = rate
+            )
+        )
+    }
+
+    /** 该通道是否正在录音频（给 VFO 选择条画指示点）。 */
+    fun isChannelRecording(vfoId: Int): Boolean = recorders.containsKey(vfoId)
+
+    /**
+     * 文件在列表里被删除/移走了，把指向它的路径清掉。
+     *
+     * 不清的话「分享上一个文件」和「最近一次录制」会指向一个不存在的文件，
+     * 点下去只会得到一个失败的系统弹窗。
+     */
+    fun forgetRecording(location: String) {
+        if (location.isEmpty()) return
+        val st = _uiState.value
+        val rec = if (st.recording.path == location) st.recording.copy(path = "") else st.recording
+        val chRec = if (st.channelRec.path == location) st.channelRec.copy(path = "") else st.channelRec
+        if (rec !== st.recording || chRec !== st.channelRec) {
+            _uiState.value = st.copy(recording = rec, channelRec = chRec)
+        }
+    }
+
+    fun setVfoDeemp(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deemp = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetDeemp(id, on)
+    }
+
+    private fun applyVfoSettings(v: VfoState) {
+        if (!SdrNative.available) return
+        SdrNative.vfoSetFreq(v.id, v.freqHz.toDouble())
+        SdrNative.vfoSetBandwidth(v.id, v.bandwidthHz.toDouble())
+        SdrNative.vfoSetMode(v.id, v.mode.nativeId)
+        SdrNative.vfoSetVolume(v.id, v.volume)
+        SdrNative.vfoSetSquelch(v.id, v.squelchDb)
+        SdrNative.vfoSetRfSquelch(v.id, v.rfSquelchDb)
+        SdrNative.vfoSetMuted(v.id, v.muted)
+        SdrNative.vfoSetDeemp(v.id, v.deemp)
+    }
+
+    // ---------------------------------------------------------------- 信号源
+
+    fun setSampleRate(hz: Int) {
+        val st = _uiState.value
+        val span = clampSpan(st.view.spanHz.coerceAtMost(hz.toLong()), hz)
+        _uiState.value = st.copy(
+            source = st.source.copy(sampleRateHz = hz),
+            view = ViewState(hwCenterFallback(st), span)
+        )
+        persist()
+        if (!SdrNative.available) return
+        viewModelScope.launch(Dispatchers.IO) {
+            // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
+            SdrNative.setSampleRate(hz)
+            SdrNative.setCenterFrequency(_uiState.value.hwCenterHz)
+        }
+    }
+
+    private fun hwCenterFallback(st: SdrUiState): Long = st.hwCenterHz
+
+    fun setLnaGain(db: Int) {
+        val st = _uiState.value
+        val v = (db / 8 * 8).coerceIn(0, 40)
+        _uiState.value = st.copy(source = st.source.copy(lnaGainDb = v))
+        persist()
+        if (SdrNative.available) SdrNative.setLnaGain(v)
+    }
+
+    fun setVgaGain(db: Int) {
+        val st = _uiState.value
+        val v = (db / 2 * 2).coerceIn(0, 62)
+        _uiState.value = st.copy(source = st.source.copy(vgaGainDb = v))
+        persist()
+        if (SdrNative.available) SdrNative.setVgaGain(v)
+    }
+
+    fun setAmpEnabled(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(source = st.source.copy(ampEnabled = on))
+        persist()
+        if (SdrNative.available) SdrNative.setAmpEnable(on)
+    }
+
+    fun setBiasTee(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(source = st.source.copy(biasTee = on))
+        persist()
+        if (SdrNative.available) SdrNative.setBiasTee(on)
+    }
+
+    // ---------------------------------------------------------------- 显示
+
+    fun setFftSize(n: Int) {
+        val st = _uiState.value
+        if (n == st.display.fftSize) return
+        val applied = if (SdrNative.available) {
+            runCatching { SdrNative.setFftSize(n) }.getOrDefault(n)
+        } else n
+        _uiState.value = st.copy(display = st.display.copy(fftSize = applied))
+        // 缩放窗口的像素分辨率变了，跨度上限跟着回退，避免超过硬件带宽
+        val span = clampSpan(st.view.spanHz, st.sampleRateHz)
+        _uiState.value = _uiState.value.copy(view = _uiState.value.view.copy(spanHz = span))
+        persist()
+    }
+
+    fun setFftRate(hz: Int) {
+        val v = hz.coerceIn(5, 60)
+        val st = _uiState.value
+        if (v == st.display.fftRateHz) return
+        _uiState.value = st.copy(display = st.display.copy(fftRateHz = v))
+        // 这个值决定 native 侧"每多少个新样本出一帧"，也就是瀑布的时间跨度
+        if (SdrNative.available) runCatching { SdrNative.setFftRate(v) }
+        persist()
+    }
+
+    /** 按频段自动选解调模式（对应 SDR++ 的 band plan 自动模式）。 */
+    fun setAutoBandPlan(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(autoBandPlan = on)
+        persist()
+    }
+
+    fun setAutoRange(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            display = st.display.copy(
+                autoRange = on,
+                ceilDb = st.display.floorDb + st.display.rangeDb
+            )
+        )
+        persist()
+    }
+
+    fun setRangeDb(db: Float) {
+        val st = _uiState.value
+        val v = db.coerceIn(20f, 120f)
+        _uiState.value = st.copy(
+            display = st.display.copy(rangeDb = v, ceilDb = st.display.floorDb + v)
+        )
+        persist()
+    }
+
+    // ---------------------------------------------------------------- 连接
+
+    fun connect() {
+        val cur = _uiState.value
+        if (cur.connection == ConnectionState.Connecting || cur.connection == ConnectionState.Scanning) return
+        if (cur.connection == ConnectionState.Connected) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(connection = ConnectionState.Scanning, connectionError = null)
+
+            if (!SdrNative.available) {
+                _uiState.value = _uiState.value.copy(
+                    connection = ConnectionState.Error,
+                    connectionError = ConnectionError.Unknown
+                )
+                return@launch
+            }
+
+            val app = getApplication<Application>()
+            val root = app.filesDir.absolutePath
+            if (!withContext(Dispatchers.IO) { SdrNative.initialize(root, "$root/res") }) {
+                reportError(ConnectionError.Unknown)
+                return@launch
+            }
+
+            val devices = usb.findDevices()
+            if (devices.isEmpty()) {
+                reportError(ConnectionError.NoDevice)
+                return@launch
+            }
+
+            _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
+            val opened = usb.requestAndOpen(devices.first())
+            if (opened.isFailure) {
+                reportError(
+                    when (opened.exceptionOrNull()) {
+                        is UsbAccess.Failure.PermissionDenied -> ConnectionError.UsbPermissionDenied
+                        is UsbAccess.Failure.NoDevice -> ConnectionError.NoDevice
+                        else -> ConnectionError.DeviceBusy
+                    }
+                )
+                return@launch
+            }
+
+            val handle = opened.getOrThrow()
+            usbHandle = handle
+
+            // 硬件中心刻意偏离目标频率 25% 带宽：HackRF 在调谐频率上有 LO 泄漏尖峰，
+            // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
+            val stBefore = _uiState.value
+            val firstFreq = stBefore.hwCenterHz
+            val halfBand = stBefore.sampleRateHz / 2L
+            // 恢复多通道时按它们的频率中点定硬件中心：只按第一个通道算的话，
+            // 离得远的那些会落到采样带宽之外，直接解不出声音
+            val savedFreqs = settings.savedVfos.map { it.freqHz }
+            val anchorFreq = if (savedFreqs.isEmpty()) {
+                firstFreq
+            } else {
+                (savedFreqs.min() + savedFreqs.max()) / 2
+            }
+            val hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
+
+            val started = withContext(Dispatchers.IO) {
+                val s = stBefore.source
+                val st = stBefore
+
+                // 必须**先打开设备**再下发参数：native 每个 setter 都有 `if (!g_dev) return`，
+                // 顺序反了不会报错，参数被静默丢弃、硬件用上电默认值。
+                if (!SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)) {
+                    return@withContext false
+                }
+                SdrNative.setSampleRate(s.sampleRateHz)
+                SdrNative.setLnaGain(s.lnaGainDb)
+                SdrNative.setVgaGain(s.vgaGainDb)
+                SdrNative.setAmpEnable(s.ampEnabled)
+                SdrNative.setBiasTee(s.biasTee)
+                SdrNative.setCenterFrequency(hwCenter)
+                SdrNative.setFftSize(st.display.fftSize)
+                SdrNative.setFftRate(st.display.fftRateHz)
+                SdrNative.start()
+            }
+
+            if (!started) {
+                reportError(ConnectionError.DeviceBusy)
+                return@launch
+            }
+
+            // 预览第一帧之前就建好 VFO，否则前 100ms 只有频谱没有声音
+            val st = _uiState.value
+            // 上次开着的通道按快照逐个重建；没有快照才建一条默认的
+            val saved = settings.savedVfos
+            val vfos: List<VfoState>
+            if (saved.isNotEmpty()) {
+                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv ->
+                    val mode = DemodMode.entries.firstOrNull { it.id == sv.modeId } ?: DemodMode.NFM
+                    // 带宽可能因为换过模式而在范围外，夹一下再用，否则 native 会拒
+                    val bw = sv.bandwidthHz.coerceIn(mode.minBw, mode.maxBw)
+                    val vid = SdrNative.vfoAdd(sv.freqHz.toDouble(), mode.nativeId, bw.toDouble())
+                    if (vid <= 0) return@mapIndexedNotNull null
+                    // 其余参数由末尾的 forEach { applyVfoSettings } 统一下发
+                    VfoState(
+                        id = vid,
+                        slot = idx,
+                        freqHz = sv.freqHz,
+                        mode = mode,
+                        bandwidthHz = bw,
+                        volume = sv.volume,
+                        squelchDb = sv.squelchDb,
+                        rfSquelchDb = sv.rfSquelchDb,
+                        muted = sv.muted,
+                        deemp = sv.deemp,
+                        stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz
+                    )
+                }
+                Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
+            } else {
+                // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
+                // 就是"调频广播解不出来"的噪声，还以为是频率不对。
+                val mode = if (st.autoBandPlan) (BandPlan.modeFor(firstFreq) ?: DemodMode.NFM) else DemodMode.NFM
+                val vid = SdrNative.vfoAdd(
+                    firstFreq.toDouble(),
+                    mode.nativeId,
+                    mode.defaultBw.toDouble()
+                )
+                vfos = if (vid > 0) {
+                    listOf(
+                        VfoState(
+                            id = vid,
+                            slot = 0,
+                            freqHz = firstFreq,
+                            mode = mode,
+                            bandwidthHz = mode.defaultBw,
+                            // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
+                            stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
+                            deemp = mode.deempAllowed
+                        )
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+
+            // 选中通道：快照里记的是下标，重建后 id 会变，所以按位置还原
+            val selIdx = settings.savedVfoIndex.coerceIn(0, maxOf(0, vfos.size - 1))
+            val sel = vfos.getOrNull(selIdx) ?: vfos.firstOrNull()
+
+            _uiState.value = st.copy(
+                connection = ConnectionState.Connected,
+                connectionError = null,
+                vfos = vfos,
+                selectedVfoId = sel?.id ?: -1,
+                hwCenterHz = hwCenter,
+                // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
+                // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
+                view = ViewState(centerHz = hwCenter, spanHz = st.sampleRateHz.toLong())
+            )
+            vfos.forEach { applyVfoSettings(it) }
+
+            audio.start()
+        }
+    }
+
+    fun disconnect() {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            connection = ConnectionState.Disconnected,
+            recording = RecordingState(),
+            vfos = emptyList(),
+            selectedVfoId = -1
+        )
+
+        val handle = usbHandle
+        usbHandle = null
+        viewModelScope.launch(Dispatchers.IO) {
+            recorders.values.forEach { runCatching { it.stop() } }
+            recorders.clear()
+            audio.stop()
+            // 顺序：先关设备（hackrf_close，否则句柄一直占着，下次 open_by_fd 报"设备被占用"）
+            if (SdrNative.available) {
+                runCatching { SdrNative.recordStop() }
+                runCatching { SdrNative.release() }
+            }
+            runCatching { handle?.connection?.close() }
+        }
+    }
+
+    fun reportError(err: ConnectionError) {
+        _uiState.value = _uiState.value.copy(connection = ConnectionState.Error, connectionError = err)
+    }
+
+    // ---------------------------------------------------------------- 录制
+
+    fun toggleRecording() {
+        val cur = _uiState.value
+        if (cur.connection != ConnectionState.Connected || !SdrNative.available) return
+
+        if (cur.recording.active) {
+            val staged = cur.recording.path
+            val name = cur.recording.fileName
+            val tree = treeUri()
+            runCatching { SdrNative.recordStop() }
+            _uiState.value = cur.copy(recording = RecordingState())
+            // IQ 动辄几个 GB，搬运放到后台，搬完再把最终位置写回界面
+            if (tree != null && staged.isNotEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    recording = RecordingState(fileName = name, saving = true)
+                )
+                viewModelScope.launch(Dispatchers.IO) {
+                    val f = java.io.File(staged)
+                    val bytes = f.length()
+                    val uri = RecordStorage.publish(app, f, tree)
+                    val dest = uri?.toString() ?: staged
+                    if (uri != null) RecordIndex.record(app, tree, uri, f.name, bytes)
+                    withContext(Dispatchers.Main) {
+                        _uiState.value = _uiState.value.copy(
+                            recording = RecordingState(
+                                fileName = name,
+                                path = dest,
+                                saving = false,
+                                copyFailed = uri == null
+                            )
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val dir = RecordStorage.defaultDir(app)
+        if (!dir.exists() && !dir.mkdirs()) return
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        // IQ 录制：中心频率与采样率写进文件名，便于事后回放时对上
+        val name = "iq_${cur.hwCenterHz / 1000}k_${cur.sampleRateHz / 1000}k_$stamp.wav"
+        val file = java.io.File(dir, name)
+        val ok = runCatching { SdrNative.recordStart(file.absolutePath) }.getOrDefault(false)
+        if (!ok) return
+
+        _uiState.value = cur.copy(
+            recording = RecordingState(active = true, fileName = name, path = file.absolutePath)
+        )
+    }
+
+    private fun treeUri(): android.net.Uri? =
+        _uiState.value.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+
+    /**
+     * 设置录音保存目录（来自系统的目录选择器）。传 null 恢复 app 私有目录。
+     *
+     * 目录授权必须在这里持久化：URI 本身能存，授权不存的话重启后就写不动。
+     */
+    fun setRecordTree(uri: android.net.Uri?, label: String?) {
+        // 旧目录的持久授权还回去，避免系统里越攒越多
+        treeUri()?.let { old -> if (old.toString() != uri?.toString()) RecordStorage.releasePermission(app, old) }
+
+        if (uri == null) {
+            _uiState.value = _uiState.value.copy(recordTreeUri = null, recordTreeLabel = "")
+            persist()
+            return
+        }
+        val ok = RecordStorage.takePermission(app, uri)
+        val shown = label?.takeIf { it.isNotBlank() } ?: RecordStorage.label(app, uri)
+        _uiState.value = _uiState.value.copy(
+            recordTreeUri = uri.toString(),
+            recordTreeLabel = if (ok) shown else "$shown（授权未保持，重启后需重选）"
+        )
+        persist()
+    }
+
+    // ---------------------------------------------------------------- 书签
+
+    fun addBookmark() {
+        val cur = _uiState.value
+        val vfo = cur.selectedVfo ?: return
+        val id = (cur.bookmarks.maxOfOrNull { it.id } ?: 0L) + 1
+        _uiState.value = cur.copy(
+            bookmarks = cur.bookmarks + Bookmark(id, vfo.freqHz, FreqFormat.compact(vfo.freqHz, 3), vfo.mode)
+        )
+        persist()
+    }
+
+    fun removeBookmark(id: Long) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(bookmarks = cur.bookmarks.filterNot { it.id == id })
+        persist()
+    }
+
+    fun recallBookmark(b: Bookmark) {
+        val st = _uiState.value
+        val vfo = st.selectedVfo ?: return
+        // 书签里存的是精确频率，回访时不应被粒度吸附
+        setVfoFreq(vfo.id, b.frequencyHz, snap = false)
+        setVfoMode(vfo.id, b.mode)
+    }
+
+    /** 数字输入框解析后跳转，支持 kHz/MHz/GHz 后缀。 */
+    fun parseAndGoto(text: String): Boolean {
+        val t = text.trim().lowercase().replace(" ", "")
+        if (t.isEmpty()) return false
+        val mult = when {
+            t.endsWith("ghz") -> 1_000_000_000.0
+            t.endsWith("mhz") -> 1_000_000.0
+            t.endsWith("khz") -> 1_000.0
+            t.endsWith("hz") -> 1.0
+            else -> 1_000_000.0   // 无单位按 MHz 解释，这是最常用的输入习惯
+        }
+        val num = t.removeSuffix("ghz").removeSuffix("mhz").removeSuffix("khz").removeSuffix("hz")
+            .toDoubleOrNull() ?: return false
+        if (num <= 0) return false
+        val hz = (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val st = _uiState.value
+        val vfo = st.selectedVfo ?: return false
+        // 手输的是精确值，按粒度吸附会把它改掉
+        setVfoFreq(vfo.id, hz, snap = false)
+        return true
+    }
+
+    override fun onCleared() {
+        renderJob?.cancel()
+        levelJob?.cancel()
+        recorders.values.forEach { runCatching { it.stop() } }
+        recorders.clear()
+        audio.stop()
+        if (SdrNative.available) {
+            runCatching { SdrNative.release() }
+        }
+        runCatching { usbHandle?.connection?.close() }
+        usbHandle = null
+        super.onCleared()
+    }
+
+    companion object {
+        /** 瀑布保留行数上限（像素高度由视图决定，这里只是上限）。 */
+        const val WATERFALL_ROWS = 512
+
+        /** 同时解码的 VFO 上限。 */
+        const val MAX_VFOS = 6
+
+        /** 重新调谐硬件时，目标信号相对带宽中心的偏移比例（避开 DC 尖峰）。 */
+        const val DC_AVOID_RATIO = 0.25f
+
+        /** HackRF One 的调谐范围。 */
+        const val MIN_FREQ_HZ = 1_000_000L
+        const val MAX_FREQ_HZ = 6_000_000_000L
+    }
+}

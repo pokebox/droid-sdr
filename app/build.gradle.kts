@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "org.sdrpp.nativeapp"
+    namespace = "cn.pokebox.droidsdr"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "org.sdrpp.nativeapp"
+        applicationId = "cn.pokebox.droidsdr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "2.0.0-native"
+        versionCode = 101
+        versionName = "1.0.1"
 
         ndk {
             // 依赖 kit 只提供 arm64-v8a，其余 ABI 构建必然失败

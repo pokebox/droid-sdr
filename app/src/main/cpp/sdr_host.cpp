@@ -51,7 +51,7 @@ namespace {
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_initialize(
+Java_cn_pokebox_droidsdr_core_SdrNative_initialize(
         JNIEnv* env, jobject, jstring root, jstring) {
     if (g_initialized.exchange(true)) { return JNI_TRUE; }
 
@@ -68,7 +68,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_initialize(
 }
 
 JNIEXPORT jobjectArray JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_availableSources(JNIEnv* env, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_availableSources(JNIEnv* env, jobject) {
     // 直连实现只有一个源。保持数组形式，将来接回 core 时前端不用改。
     jclass strCls = env->FindClass("java/lang/String");
     jobjectArray arr = env->NewObjectArray(1, strCls, nullptr);
@@ -77,7 +77,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_availableSources(JNIEnv* env, jobject) {
 }
 
 JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setUsbDevice(
+Java_cn_pokebox_droidsdr_core_SdrNative_setUsbDevice(
         JNIEnv*, jobject, jint fd, jint vid, jint pid) {
     LOGI("setUsbDevice fd=%d vid=%04x pid=%04x", fd, vid, pid);
     if (g_dev) { return JNI_TRUE; }
@@ -95,12 +95,12 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setUsbDevice(
 }
 
 JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_selectSource(JNIEnv*, jobject, jstring) {
+Java_cn_pokebox_droidsdr_core_SdrNative_selectSource(JNIEnv*, jobject, jstring) {
     return g_dev ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_start(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_start(JNIEnv*, jobject) {
     if (!g_dev) {
         LOGE("start: device not open");
         return JNI_FALSE;
@@ -121,7 +121,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_start(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_stop(JNIEnv*, jobject) {
     if (!g_rxRunning.exchange(false)) { return; }
     if (g_dev) { hackrf_stop_rx(g_dev); }
     sdr::Engine::get().stop();
@@ -135,7 +135,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_stop(JNIEnv*, jobject) {
  * 于是"断开再连接"时 hackrf_open_by_fd 会失败，用户看到的就是"设备被占用"。
  */
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_release(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_release(JNIEnv*, jobject) {
     if (g_rxRunning.exchange(false) && g_dev) {
         hackrf_stop_rx(g_dev);
     }
@@ -148,14 +148,14 @@ Java_org_sdrpp_nativeapp_core_SdrNative_release(JNIEnv*, jobject) {
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
     sdr::Engine::get().setCenter((double)hz);
     if (!g_dev) { return; }
     hackrf_set_freq(g_dev, (uint64_t)hz);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
     if (!g_dev) { return; }
     bool wasRunning = g_rxRunning.load();
     if (wasRunning) {
@@ -181,28 +181,28 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz)
  * 同一个硬件参数有两个入口，互相覆盖。
  */
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setLnaGain(JNIEnv*, jobject, jint db) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setLnaGain(JNIEnv*, jobject, jint db) {
     if (!g_dev) { return; }
     hackrf_set_lna_gain(g_dev, (uint32_t)db);
     LOGI("lna_gain=%d", db);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setVgaGain(JNIEnv*, jobject, jint db) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setVgaGain(JNIEnv*, jobject, jint db) {
     if (!g_dev) { return; }
     hackrf_set_vga_gain(g_dev, (uint32_t)db);
     LOGI("vga_gain=%d", db);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean on) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean on) {
     if (!g_dev) { return; }
     hackrf_set_amp_enable(g_dev, on ? 1 : 0);
     LOGI("amp=%d", on ? 1 : 0);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on) {
     if (!g_dev) { return; }
     // HackRF 的 bias tee 就是「天线端口供电」，API 名是 set_antenna_enable
     hackrf_set_antenna_enable(g_dev, on ? 1 : 0);
@@ -212,24 +212,24 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on
 // ---------------------------------------------------------------- FFT
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setFftSize(JNIEnv*, jobject, jint n) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setFftSize(JNIEnv*, jobject, jint n) {
     sdr::Engine::get().setFftSize(n);
     return sdr::Engine::get().fftSize();
 }
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setFftRate(JNIEnv*, jobject, jint hz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setFftRate(JNIEnv*, jobject, jint hz) {
     sdr::Engine::get().setFftRate(hz);
     return sdr::Engine::get().fftRate();
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_setViewWindow(JNIEnv*, jobject, jlong startHz, jlong endHz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_setViewWindow(JNIEnv*, jobject, jlong startHz, jlong endHz) {
     sdr::Engine::get().setViewWindow((int64_t)startHz, (int64_t)endHz);
 }
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
+Java_cn_pokebox_droidsdr_core_SdrNative_readFft(
         JNIEnv* env, jobject, jfloatArray out) {
     jsize len = env->GetArrayLength(out);
     std::vector<float> tmp((size_t)len, -140.0f);
@@ -242,7 +242,7 @@ Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
 // ---------------------------------------------------------------- VFO
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoAdd(
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoAdd(
         JNIEnv*, jobject, jdouble freqHz, jint mode, jdouble bandwidthHz) {
     sdr::VfoParams p;
     p.freqHz = freqHz;
@@ -252,47 +252,47 @@ Java_org_sdrpp_nativeapp_core_SdrNative_vfoAdd(
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoRemove(JNIEnv*, jobject, jint id) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoRemove(JNIEnv*, jobject, jint id) {
     sdr::Engine::get().removeVfo(id);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetFreq(JNIEnv*, jobject, jint id, jdouble hz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetFreq(JNIEnv*, jobject, jint id, jdouble hz) {
     sdr::Engine::get().setVfoFreq(id, hz);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetMode(JNIEnv*, jobject, jint id, jint mode) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetMode(JNIEnv*, jobject, jint id, jint mode) {
     sdr::Engine::get().setVfoMode(id, mode);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetBandwidth(JNIEnv*, jobject, jint id, jdouble hz) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetBandwidth(JNIEnv*, jobject, jint id, jdouble hz) {
     sdr::Engine::get().setVfoBandwidth(id, hz);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetVolume(JNIEnv*, jobject, jint id, jfloat v) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetVolume(JNIEnv*, jobject, jint id, jfloat v) {
     sdr::Engine::get().setVfoVolume(id, v);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetSquelch(JNIEnv*, jobject, jint id, jfloat db) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetSquelch(JNIEnv*, jobject, jint id, jfloat db) {
     sdr::Engine::get().setVfoSquelch(id, db);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetMuted(JNIEnv*, jobject, jint id, jboolean muted) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetMuted(JNIEnv*, jobject, jint id, jboolean muted) {
     sdr::Engine::get().setVfoMuted(id, muted == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetRecord(JNIEnv*, jobject, jint id, jboolean on, jint rate) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRecord(JNIEnv*, jobject, jint id, jboolean on, jint rate) {
     sdr::Engine::get().setVfoRecord(id, on == JNI_TRUE, rate);
 }
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint id, jshortArray out) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint id, jshortArray out) {
     jsize len = env->GetArrayLength(out);
     int frames = (int)len / 2;
     if (frames <= 0) { return 0; }
@@ -304,39 +304,39 @@ Java_org_sdrpp_nativeapp_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetRfSquelch(JNIEnv*, jobject, jint id, jfloat db) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRfSquelch(JNIEnv*, jobject, jint id, jfloat db) {
     sdr::Engine::get().setVfoRfSquelch(id, db);
 }
 
 JNIEXPORT jfloat JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoRawLevel(JNIEnv*, jobject, jint id) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoRawLevel(JNIEnv*, jobject, jint id) {
     return (jfloat)sdr::Engine::get().vfoRawLevel(id);
 }
 
 JNIEXPORT jfloat JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoRfLevel(JNIEnv*, jobject, jint id) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoRfLevel(JNIEnv*, jobject, jint id) {
     return sdr::Engine::get().vfoRfLevel(id);
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoSetDeemp(JNIEnv*, jobject, jint id, jboolean on) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetDeemp(JNIEnv*, jobject, jint id, jboolean on) {
     sdr::Engine::get().setVfoDeemp(id, on);
 }
 
 JNIEXPORT jfloat JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_vfoLevel(JNIEnv*, jobject, jint id) {
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoLevel(JNIEnv*, jobject, jint id) {
     return sdr::Engine::get().vfoLevel(id);
 }
 
 // ---------------------------------------------------------------- 音频
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_audioSampleRate(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_audioSampleRate(JNIEnv*, jobject) {
     return sdr::Engine::AUDIO_SAMPLE_RATE;
 }
 
 JNIEXPORT jint JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_readAudio(
+Java_cn_pokebox_droidsdr_core_SdrNative_readAudio(
         JNIEnv* env, jobject, jshortArray out) {
     jsize len = env->GetArrayLength(out);
     int frames = (int)len / 2;
@@ -349,29 +349,29 @@ Java_org_sdrpp_nativeapp_core_SdrNative_readAudio(
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_flushAudio(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_flushAudio(JNIEnv*, jobject) {
     sdr::Engine::get().flushAudio();
 }
 
 // ---------------------------------------------------------------- 录制
 
 JNIEXPORT jboolean JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_recordStart(JNIEnv* env, jobject, jstring path) {
+Java_cn_pokebox_droidsdr_core_SdrNative_recordStart(JNIEnv* env, jobject, jstring path) {
     return sdr::Engine::get().startRecord(jstr(env, path)) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_recordStop(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_recordStop(JNIEnv*, jobject) {
     sdr::Engine::get().stopRecord();
 }
 
 JNIEXPORT jlong JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_recordedFrames(JNIEnv*, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_recordedFrames(JNIEnv*, jobject) {
     return (jlong)sdr::Engine::get().recordedFrames();
 }
 
 JNIEXPORT jstring JNICALL
-Java_org_sdrpp_nativeapp_core_SdrNative_statusJson(JNIEnv* env, jobject) {
+Java_cn_pokebox_droidsdr_core_SdrNative_statusJson(JNIEnv* env, jobject) {
     auto& e = sdr::Engine::get();
     char buf[320];
     snprintf(buf, sizeof(buf),
