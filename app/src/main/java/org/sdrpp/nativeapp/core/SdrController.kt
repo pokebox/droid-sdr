@@ -887,6 +887,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         freqHz = firstFreq,
                         mode = mode,
                         bandwidthHz = mode.defaultBw,
+                        // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
+                        stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
                         deemp = mode.deempAllowed
                     )
                 )

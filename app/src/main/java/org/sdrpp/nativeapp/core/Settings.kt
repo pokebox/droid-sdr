@@ -108,6 +108,8 @@ class Settings(context: Context) {
     fun save(state: SdrUiState) {
         val sp = this.sp.edit()
         sp.putLong("lastFreqHz", state.selectedVfo?.freqHz ?: state.hwCenterHz)
+        // 调谐粒度也一起存：它属于通道，但启动时是新建通道，只能从这里恢复
+        state.selectedVfo?.let { sp.putLong("lastStepHz", it.stepHz) }
         sp.putInt("sampleRate", state.source.sampleRateHz)
         sp.putInt("lnaGain", state.source.lnaGainDb)
         sp.putInt("vgaGain", state.source.vgaGainDb)
