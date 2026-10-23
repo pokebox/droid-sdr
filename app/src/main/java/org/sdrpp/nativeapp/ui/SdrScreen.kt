@@ -45,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import org.sdrpp.nativeapp.core.ConnectionState
+import org.sdrpp.nativeapp.core.BandChart
+import org.sdrpp.nativeapp.core.BandEntry
 import org.sdrpp.nativeapp.core.Settings
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
@@ -90,6 +92,10 @@ fun SdrApp(controller: SdrController) {
         prefsStore.darkTheme = p.darkTheme
         prefsStore.colormap = p.colormap.id
     }
+    // 频段表：内置或用户导入的 CSV，导入后立刻反映到刻度条上
+    var bands by remember(ctx) { mutableStateOf(BandChart.load(ctx)) }
+    val reloadBands: () -> Unit = { bands = BandChart.load(ctx) }
+
     var panelOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
 
@@ -104,7 +110,9 @@ fun SdrApp(controller: SdrController) {
                     prefs = prefs,
                     onPrefsChange = onPrefsChange,
                     tab = tab,
-                    onTabChange = { tab = it }
+                    onTabChange = { tab = it },
+                    bands = bands,
+                    onBandsReload = reloadBands
                 )
             } else {
                 PhoneLayout(
@@ -114,6 +122,8 @@ fun SdrApp(controller: SdrController) {
                     onPrefsChange = onPrefsChange,
                     tab = tab,
                     onTabChange = { tab = it },
+                    bands = bands,
+                    onBandsReload = reloadBands,
                     panelOpen = panelOpen,
                     onPanelOpenChange = { panelOpen = it }
                 )
@@ -133,7 +143,9 @@ private fun PhoneLayout(
     tab: Int,
     onTabChange: (Int) -> Unit,
     panelOpen: Boolean,
-    onPanelOpenChange: (Boolean) -> Unit
+    onPanelOpenChange: (Boolean) -> Unit,
+    bands: List<BandEntry>,
+    onBandsReload: () -> Unit
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -151,6 +163,7 @@ private fun PhoneLayout(
                 colormap = prefs.colormap,
                 connected = state.connection == ConnectionState.Connected,
                 controller = controller,
+                bands = bands,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.50f)
@@ -196,6 +209,7 @@ private fun PhoneLayout(
                         prefs = prefs,
                         onPrefsChange = onPrefsChange,
                         onClose = { onPanelOpenChange(false) },
+                        onBandsReload = onBandsReload,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -213,7 +227,9 @@ private fun TabletLayout(
     prefs: UiPrefs,
     onPrefsChange: (UiPrefs) -> Unit,
     tab: Int,
-    onTabChange: (Int) -> Unit
+    onTabChange: (Int) -> Unit,
+    bands: List<BandEntry>,
+    onBandsReload: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -253,6 +269,7 @@ private fun TabletLayout(
                 colormap = prefs.colormap,
                 connected = state.connection == ConnectionState.Connected,
                 controller = controller,
+                bands = bands,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
             Divider(color = SdrTheme.colors.borderSubtle)
@@ -267,6 +284,7 @@ private fun TabletLayout(
                 state = state,
                 controller = controller,
                 prefs = prefs,
+                onBandsReload = onBandsReload,
                 onPrefsChange = onPrefsChange,
                 onClose = {},
                 showClose = false,

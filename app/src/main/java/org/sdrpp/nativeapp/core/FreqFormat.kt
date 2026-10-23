@@ -57,23 +57,55 @@ object FreqFormat {
     fun sampleRate(hz: Int): String = trimZeros(hz / 1_000_000.0) + " MS/s"
 
     /** 频率轴刻度标签：根据跨度决定精度，窄跨度下显示 kHz 才有意义。 */
-    fun axisLabel(hz: Long, spanHz: Long): String {
-        val spanMhz = spanHz / 1_000_000.0
-        return when {
-            spanMhz < 0.5 -> String.format(Locale.US, "%.4f", hz / 1_000_000.0)
-            spanMhz < 10 -> String.format(Locale.US, "%.3f", hz / 1_000_000.0)
-            spanMhz < 100 -> String.format(Locale.US, "%.2f", hz / 1_000_000.0)
-            else -> (hz / 1_000_000L).toString()
+    /** 频率刻度上的一条：频率、它在窗口里的相对位置（0..1）、显示文本。 */
+    data class AxisTick(val hz: Long, val frac: Float, val label: String)
+
+    /**
+     * 生成刻度：按 1/2/5 × 10ⁿ 的"整齐步进"，不是把窗口等分。
+     *
+     * 这样刻度值永远是 100.0 / 100.5 / 101.0 这类固定值，缩放时步进自动变（密度自适应）。
+     *
+     * @param maxTicks 期望的最多条数，实际会按步进取整后落在它附近
+     */
+    fun axisTicks(startHz: Long, spanHz: Long, maxTicks: Int): List<AxisTick> {
+        if (spanHz <= 0L) return emptyList()
+        val step = niceStep(spanHz, maxTicks)
+        val end = startHz + spanHz
+        // 第一个落在窗口内的步进整数倍
+        var hz = ((startHz + step - 1) / step) * step
+        val out = ArrayList<AxisTick>(maxTicks + 2)
+        var guard = 0
+        while (hz <= end && guard++ < 64) {
+            val frac = (hz - startHz).toFloat() / spanHz.toFloat()
+            out += AxisTick(hz, frac, labelFor(hz, step))
+            hz += step
         }
+        return out
     }
 
-    /** 把 span 均分成 n 个整齐的刻度，返回 mHz 值列表。 */
-    fun axisTicks(centerHz: Long, spanHz: Long, count: Int): List<Long> {
-        if (count <= 1) return listOf(centerHz)
-        val start = centerHz - spanHz / 2
-        return (0 until count).map { i ->
-            start + (spanHz * i) / (count - 1)
+    /** 1/2/5 × 10ⁿ 里不小于 raw 的最小值。 */
+    private fun niceStep(spanHz: Long, maxTicks: Int): Long {
+        val raw = spanHz.toDouble() / maxTicks.coerceAtLeast(1)
+        val exp = kotlin.math.floor(kotlin.math.log10(raw))
+        val base = Math.pow(10.0, exp)
+        val n = raw / base
+        val mult = when {
+            n <= 1.0 -> 1.0
+            n <= 2.0 -> 2.0
+            n <= 5.0 -> 5.0
+            else -> 10.0
         }
+        return (mult * base).toLong().coerceAtLeast(1L)
+    }
+
+    /** 小数位由步进决定：步进够大就用整数，够细才给 1~2 位小数。 */
+    private fun labelFor(hz: Long, stepHz: Long): String {
+        val decimals = when {
+            stepHz >= 1_000_000L -> 0
+            stepHz >= 100_000L -> 1
+            else -> 2
+        }
+        return String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0)
     }
 
     /** 把下拉框里的采样率选项转成可读文案。 */

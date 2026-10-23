@@ -69,6 +69,9 @@ object SdrNative {
     external fun setFftSize(n: Int): Int
     external fun setFftRate(hz: Int): Int
 
+    /** 当前显示窗口：通道落在这之外时只出静音，用户看不见的通道不该还在响。 */
+    external fun setViewWindow(startHz: Long, endHz: Long)
+
     /**
      * 读一帧 FFT（dBFS）。
      * @return 写入的 bin 数；0 表示自上次读取以来没有新帧（**不是**静音）。

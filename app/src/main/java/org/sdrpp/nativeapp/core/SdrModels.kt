@@ -272,24 +272,15 @@ val STEP_STEPS_HZ: List<Long> = listOf(
  */
 object BandPlan {
 
-    private data class Entry(val startHz: Long, val endHz: Long, val mode: DemodMode, val name: String)
-
-    private val entries = listOf(
-        Entry(87_500_000, 108_000_000, DemodMode.WFM, "调频广播"),
-        Entry(108_000_000, 137_000_000, DemodMode.AM, "航空"),
-        Entry(144_000_000, 148_000_000, DemodMode.NFM, "业余 2m"),
-        Entry(430_000_000, 440_000_000, DemodMode.NFM, "业余 70cm"),
-        Entry(446_000_000, 446_200_000, DemodMode.NFM, "公众对讲"),
-        Entry(156_000_000, 163_000_000, DemodMode.NFM, "海事 VHF"),
-        Entry(462_000_000, 468_000_000, DemodMode.NFM, "公众对讲/对讲机"),
-        Entry(863_000_000, 870_000_000, DemodMode.NFM, "无线话筒"),
-        Entry(1_088_000_000, 1_092_000_000, DemodMode.AM, "ADS-B")
-    )
-
-    /** 该频率推荐的模式；没有匹配返回 null（表示"不干预"）。 */
+    /**
+     * 数据只有一份：[BandChart.builtin]，显示与自动选模式共用，避免两套表互相打架。
+     *
+     * 这里只用**内置**表，不看用户导入的自定义表——显示可以随便改，
+     * 但改解调方式会让"怎么突然没声音了"变成玄学，不冒这个险。
+     */
     fun modeFor(hz: Long): DemodMode? =
-        entries.firstOrNull { hz >= it.startHz && hz < it.endHz }?.mode
+        BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.mode
 
     fun nameFor(hz: Long): String? =
-        entries.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
+        BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
 }

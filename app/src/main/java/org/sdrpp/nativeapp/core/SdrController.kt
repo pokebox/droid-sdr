@@ -11,6 +11,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,6 +105,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = settings.toInitialState()
         startStreaming()
         startLevelPolling()
+        // 把显示窗口同步给引擎：落在窗口外的通道只出静音。
+        // distinctUntilChanged 保证拖动时也只有窗口真的变了才过 JNI。
+        viewModelScope.launch(Dispatchers.Default) {
+            _uiState
+                .map { it.view.startHz to it.view.endHz }
+                .distinctUntilChanged()
+                .collect { (s, e) -> if (SdrNative.available) SdrNative.setViewWindow(s, e) }
+        }
     }
 
     // ---------------------------------------------------------------- 数据循环

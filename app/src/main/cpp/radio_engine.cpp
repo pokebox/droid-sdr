@@ -365,6 +365,7 @@ struct Engine::Vfo {
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};
     std::atomic<bool> sawAudio{false};
+    std::atomic<bool> outOfView{false};
     float gate = 1.0f;
 
     void destroy() {
@@ -1024,7 +1025,17 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     }
 
     // ---- 播放 ----
-    if (v->muted.load(std::memory_order_relaxed)) {
+    // 通道落在当前显示窗口之外就只推静音：用户把频谱拖走了，看不见的通道不该出声。
+    // 仍然按原速率推进时间轴，拖回来时能立刻接上，不会有延迟或跳变。
+    const int64_t vs = Engine::get().viewStart();
+    const int64_t ve = Engine::get().viewEnd();
+    const bool outOfView = ve > vs && (v->p.freqHz < (double)vs || v->p.freqHz > (double)ve);
+    if (outOfView != v->outOfView.load()) {
+        v->outOfView.store(outOfView);
+        LOGI("vfo %d %s显示窗口 (%.3f MHz, 窗口 %.3f–%.3f MHz)", v->id,
+             outOfView ? "移出" : "回到", v->p.freqHz / 1e6, vs / 1e6, ve / 1e6);
+    }
+    if (v->muted.load(std::memory_order_relaxed) || outOfView) {
         // 静音：照样推进播放环，只是全是 0，避免时间轴错位
         v->audio.pushSilence(count);
         return;

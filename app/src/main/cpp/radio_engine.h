@@ -117,6 +117,17 @@ public:
     int64_t recordedFrames() const { return _recFrames.load(); }
     std::string recordPath();
 
+    /**
+     * 当前显示窗口。通道落在这之外时不动声音——用户把频谱拖走了，
+     * 看不见的通道不该还在响。
+     */
+    void setViewWindow(int64_t startHz, int64_t endHz) {
+        _viewStart.store(startHz);
+        _viewEnd.store(endHz);
+    }
+    int64_t viewStart() const { return _viewStart.load(); }
+    int64_t viewEnd() const { return _viewEnd.load(); }
+
     double center() const { return _center.load(); }
     double sampleRate() const { return _sampleRate.load(); }
     int audioUnderruns() const { return _audioUnderruns.load(); }
@@ -142,6 +153,8 @@ private:
     std::atomic<bool> _running{false};
     std::atomic<double> _center{100000000.0};
     std::atomic<double> _sampleRate{2000000.0};
+    std::atomic<int64_t> _viewStart{0};
+    std::atomic<int64_t> _viewEnd{0};
     std::atomic<int> _fftSize{4096};
     std::atomic<int> _fftRate{20};
 

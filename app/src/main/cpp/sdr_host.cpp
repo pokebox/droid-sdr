@@ -223,6 +223,11 @@ Java_org_sdrpp_nativeapp_core_SdrNative_setFftRate(JNIEnv*, jobject, jint hz) {
     return sdr::Engine::get().fftRate();
 }
 
+JNIEXPORT void JNICALL
+Java_org_sdrpp_nativeapp_core_SdrNative_setViewWindow(JNIEnv*, jobject, jlong startHz, jlong endHz) {
+    sdr::Engine::get().setViewWindow((int64_t)startHz, (int64_t)endHz);
+}
+
 JNIEXPORT jint JNICALL
 Java_org_sdrpp_nativeapp_core_SdrNative_readFft(
         JNIEnv* env, jobject, jfloatArray out) {

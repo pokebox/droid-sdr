@@ -33,14 +33,17 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.sdrpp.nativeapp.core.BandEntry
 import org.sdrpp.nativeapp.core.FreqFormat
 import org.sdrpp.nativeapp.core.SdrController
 import org.sdrpp.nativeapp.core.SdrUiState
@@ -76,7 +79,8 @@ fun SpectrumWaterfall(
     colormap: ColormapStyle,
     controller: SdrController,
     modifier: Modifier = Modifier,
-    connected: Boolean = true
+    connected: Boolean = true,
+    bands: List<BandEntry> = emptyList()
 ) {
     val chart = SdrTheme.chart
     val colors = SdrTheme.colors
@@ -84,15 +88,19 @@ fun SpectrumWaterfall(
     val haptics = LocalHapticFeedback.current
     val textMeasurer = rememberTextMeasurer()
     val st by rememberUpdatedState(state)
+    val bandList by rememberUpdatedState(bands)
 
     val rulerH = with(density) { 22.dp.toPx() }
+    // 频段带：刻度条下面那一条"这段是 FM 广播"的色块（与 SDR++ 桌面版的位置一致）
+    val bandH = with(density) { 15.dp.toPx() }
+    val headerH = rulerH + bandH
     val vfoHitPx = with(density) { 22.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier) {
         val totalH = constraints.maxHeight.toFloat()
-        val fftH = max(1f, (totalH - rulerH) * 0.34f)
-        val fftTop = rulerH
-        val wfTop = rulerH + fftH
+        val fftH = max(1f, (totalH - headerH) * 0.34f)
+        val fftTop = headerH
+        val wfTop = headerH + fftH
         val wfH = max(1f, totalH - wfTop)
         val rows = wfH.roundToInt().coerceAtLeast(8)
 
@@ -174,18 +182,25 @@ fun SpectrumWaterfall(
                             return v.startHz + (v.spanHz * (x / width)).toLong()
                         }
 
+                        // 顶部刻度条 + 频段带：这里拖动 = 平移整个频谱窗口（不是调 VFO）。
+                        // 与频谱区分开处理，避免"想平移却把 VFO 拖走"。
+                        val inHeader = down.position.y < headerH
+
                         // 命中哪个 VFO：距离最近且在阈值内
                         var grabbed: VfoState? = null
                         var bestDist = Float.MAX_VALUE
-                        for (v in st.vfos) {
-                            val d = abs(xOf(v.markerHz) - down.position.x)
-                            if (d < vfoHitPx && d < bestDist) {
-                                bestDist = d
-                                grabbed = v
+                        if (!inHeader) {
+                            for (v in st.vfos) {
+                                val d = abs(xOf(v.markerHz) - down.position.x)
+                                if (d < vfoHitPx && d < bestDist) {
+                                    bestDist = d
+                                    grabbed = v
+                                }
                             }
                         }
 
                         var tuningId = grabbed?.id ?: st.selectedVfo?.id ?: -1
+                        if (inHeader) tuningId = -1
                         var multi = false
                         var moved = 0f
                         var lastHaptic = 0L
@@ -215,7 +230,11 @@ fun SpectrumWaterfall(
                             val dx = pressed.first().positionChange().x
                             if (dx == 0f) continue
                             moved += abs(dx)
-                            if (tuningId > 0) {
+                            if (inHeader) {
+                                // 拖刻度条：整段频谱跟着走（超出硬件带宽时中心频率也跟着搬）
+                                controller.panByFraction(dx / width)
+                                pressed.first().consume()
+                            } else if (tuningId > 0) {
                                 controller.tuneVfoByFraction(tuningId, dx / width)
                                 pressed.first().consume()
                                 val now = System.currentTimeMillis()
@@ -229,8 +248,7 @@ fun SpectrumWaterfall(
                         // 手势结束：让控制器的拖动累加器复位，下次从当前位置重新起算
                         controller.endTuneGesture()
 
-                        // 没有拖动 = 单击：把选中 VFO 移到点到的位置；
-                        // 300ms 内的第二次单击视为双击 → 复位缩放
+                        // 没有拖动 = 单击：刻度条上双击复位缩放；频谱上单击把选中 VFO 移过去
                         if (!multi && moved < 8.dp.toPx()) {
                             val now = System.currentTimeMillis()
                             if (now - lastTapAt < 300L) {
@@ -238,14 +256,16 @@ fun SpectrumWaterfall(
                                 lastTapAt = 0L
                             } else {
                                 lastTapAt = now
-                                if (grabbed != null) {
-                                    controller.selectVfo(grabbed.id)
-                                } else {
-                                    st.selectedVfo?.let {
-                                        controller.setVfoFreq(it.id, hzAt(down.position.x))
+                                if (!inHeader) {
+                                    if (grabbed != null) {
+                                        controller.selectVfo(grabbed.id)
+                                    } else {
+                                        st.selectedVfo?.let {
+                                            controller.setVfoFreq(it.id, hzAt(down.position.x))
+                                        }
                                     }
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         }
                     }
@@ -256,6 +276,9 @@ fun SpectrumWaterfall(
             drawRect(color = chart.canvasBg, size = Size(w, size.height))
 
             drawRuler(textMeasurer, st, chart, colors.textTertiary, rulerH, fftTop, fftH, w)
+
+            // 频段带：刻度条正下方那一条，把"这一段频率是干什么的"标出来
+            drawBandPlan(textMeasurer, st, bandList, rulerH, bandH, w, colors.textPrimary)
 
             // FFT 曲线。帧状态在**绘制阶段**读取：只让绘制失效，
             // 不触发重组与重新测量布局（20Hz 重组整棵树就是"滑动卡"的来源）。
@@ -473,21 +496,91 @@ private fun DrawScope.drawRuler(
 ) {
     drawRect(color = chart.canvasBg.copy(alpha = 0.96f), topLeft = Offset(0f, 0f), size = Size(w, rulerH))
 
-    val tickCount = if (w > 900f) 7 else 5
-    val ticks = FreqFormat.axisTicks(state.view.centerHz, state.view.spanHz, tickCount)
+    // 刻度按"整齐步进"生成，位置由频率决定：拖动频谱时线跟着一起走，
+    // 数字始终是 100.0 / 100.5 这类固定值。密度按可用宽度自适应。
+    val maxTicks = (w / 170f).toInt().coerceIn(3, 9)
+    val view = state.view
+    val ticks = FreqFormat.axisTicks(view.startHz, view.spanHz, maxTicks)
     val style = TextStyle(fontSize = 9.sp, color = labelColor)
 
-    ticks.forEachIndexed { i, hz ->
-        val x = w * i / (tickCount - 1)
+    var lastRight = -Float.MAX_VALUE
+    for (tick in ticks) {
+        val x = tick.frac * w
+        // 竖线先画：它是网格，标签重叠时也只跳过文字
         drawLine(chart.grid, Offset(x, plotTop), Offset(x, plotTop + plotH), strokeWidth = 1f)
-        val layout = textMeasurer.measure(FreqFormat.axisLabel(hz, state.view.spanHz), style)
-        val tx = when (i) {
-            0 -> 3f
-            tickCount - 1 -> w - layout.size.width - 3f
-            else -> x - layout.size.width / 2f
-        }
+
+        val layout = textMeasurer.measure(tick.label, style)
+        var tx = x - layout.size.width / 2f
+        if (tx < 2f) tx = 2f
+        if (tx + layout.size.width > w - 2f) tx = w - layout.size.width - 2f
+        // 与上一个标签挤在一起就只留线不留字
+        if (tx < lastRight + 4f) continue
         drawText(layout, topLeft = Offset(tx, (rulerH - layout.size.height) / 2f))
+        lastRight = tx + layout.size.width
     }
 
     drawLine(chart.rulerTick, Offset(0f, plotTop), Offset(w, plotTop), strokeWidth = 1f)
+}
+
+/** 频段带里各段用的底色，按顺序轮取（都压暗过，深色主题下不抢频谱）。 */
+private val BAND_TINTS = intArrayOf(
+    0xFF2C4F7C.toInt(), 0xFF2F6350.toInt(), 0xFF57406E.toInt(),
+    0xFF6B4A2A.toInt(), 0xFF2A5F63.toInt(), 0xFF6B3040.toInt()
+)
+
+/**
+ * 画频段带：每段与显示窗口求交，映射成矩形，填色 + 居中文字。
+ *
+ * 文字放不下就整段不画字（留色块），避免糊成一团。
+ */
+private fun DrawScope.drawBandPlan(
+    textMeasurer: TextMeasurer,
+    state: SdrUiState,
+    bands: List<BandEntry>,
+    top: Float,
+    height: Float,
+    w: Float,
+    labelColor: Color
+) {
+    if (bands.isEmpty() || height <= 0f) return
+    val view = state.view
+    val start = view.startHz
+    val end = start + view.spanHz
+    val style = TextStyle(fontSize = 9.sp, color = labelColor)
+
+    // 颜色按频段在表里的位置取，不按渲染顺序：否则拖动时同一段会换颜色
+    bands.forEachIndexed { idx, b ->
+        if (b.endHz <= start || b.startHz >= end) return@forEachIndexed
+        val x0 = ((maxOf(b.startHz, start) - start).toDouble() / view.spanHz * w).toFloat()
+        val x1 = ((minOf(b.endHz, end) - start).toDouble() / view.spanHz * w).toFloat()
+        val bw = (x1 - x0).coerceAtLeast(1f)
+        if (bw < 2f) return@forEachIndexed
+
+        drawRect(
+            color = Color(BAND_TINTS[idx % BAND_TINTS.size]).copy(alpha = 0.55f),
+            topLeft = Offset(x0, top),
+            size = Size(bw, height)
+        )
+        // 段间用背景色细线分开，看起来像"分区"而不是一整条
+        drawLine(Color(0xFF000000).copy(alpha = 0.5f), Offset(x0, top), Offset(x0, top + height), 1f)
+
+        val layout = textMeasurer.measure(
+            text = b.name,
+            style = style,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            constraints = Constraints(maxWidth = (bw - 6f).toInt().coerceAtLeast(1))
+        )
+        // 文字比色块还宽就不画了，只留颜色
+        if (layout.size.width <= bw - 4f) {
+            drawText(
+                layout,
+                topLeft = Offset(
+                    x0 + (bw - layout.size.width) / 2f,
+                    top + (height - layout.size.height) / 2f
+                )
+            )
+        }
+    }
+    drawLine(Color(0xFF000000).copy(alpha = 0.6f), Offset(0f, top + height), Offset(w, top + height), 1f)
 }

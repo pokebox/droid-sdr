@@ -1,5 +1,6 @@
 package org.sdrpp.nativeapp.ui.drawer
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,9 +35,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.sdrpp.nativeapp.core.BandChart
 import org.sdrpp.nativeapp.core.ConnectionError
 import org.sdrpp.nativeapp.core.ConnectionState
 import org.sdrpp.nativeapp.core.FFT_SIZES
@@ -68,7 +73,8 @@ fun ControlSidePanel(
     onPrefsChange: (UiPrefs) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    showClose: Boolean = true
+    showClose: Boolean = true,
+    onBandsReload: () -> Unit = {}
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
@@ -181,6 +187,8 @@ fun ControlSidePanel(
             ) { onPrefsChange(prefs.copy(colormap = it)) }
         }
 
+        BandPlanSection(onBandsReload)
+
         PanelSection("关于") {
             Text("SDR++ 原生界面", color = c.textSecondary, style = t.body)
             Text(
@@ -198,6 +206,64 @@ fun ControlSidePanel(
             }
         }
         Spacer(Modifier.height(32.dp))
+    }
+}
+
+@Composable
+private fun BandPlanSection(onBandsReload: () -> Unit) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    var label by remember { mutableStateOf(BandChart.sourceLabel(ctx)) }
+    var custom by remember { mutableStateOf(BandChart.hasCustom(ctx)) }
+
+    // 选 CSV 文件导入。格式：起始,结束,名称[,模式]，单位默认 MHz
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val r = BandChart.importCsv(ctx, uri)
+        label = BandChart.sourceLabel(ctx)
+        custom = BandChart.hasCustom(ctx)
+        onBandsReload()
+        val msg = when {
+            r.error != null -> "导入失败：${r.error}"
+            r.skipped > 0 -> "已导入 ${r.ok} 段，跳过 ${r.skipped} 行"
+            else -> "已导入 ${r.ok} 段"
+        }
+        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    PanelSection("频率刻度") {
+        Text("当前频段表：$label", style = t.body, color = c.textPrimary)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "刻度条下方那条色带就是频段标注，拖动刻度条可以平移整段频谱。",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = {
+                runCatching { picker.launch(arrayOf("text/*", "text/csv", "application/csv", "*/*")) }
+                    .onFailure { Toast.makeText(ctx, "打不开文件选择器", Toast.LENGTH_SHORT).show() }
+            }) { Text("导入 CSV") }
+            if (custom) {
+                TextButton(onClick = {
+                    BandChart.resetToBuiltin(ctx)
+                    label = BandChart.sourceLabel(ctx)
+                    custom = false
+                    onBandsReload()
+                    Toast.makeText(ctx, "已恢复内置频段表", Toast.LENGTH_SHORT).show()
+                }) { Text("恢复内置") }
+            }
+        }
+        Text(
+            "格式：起始,结束,名称[,模式]，例如\n87.5,108,FM 广播,wfm\n" +
+                "单位默认 MHz，也可写 108000000（Hz）或 108M / 530k；# 开头是注释。",
+            style = t.caption,
+            color = c.textTertiary
+        )
     }
 }
 
