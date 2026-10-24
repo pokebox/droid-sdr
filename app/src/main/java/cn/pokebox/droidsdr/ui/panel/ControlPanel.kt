@@ -1,5 +1,15 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.material.icons.filled.MoreVert
+import cn.pokebox.droidsdr.core.TxFile
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Delete
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -37,6 +47,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.AudioEncoders
 import cn.pokebox.droidsdr.core.BandPlan
 import cn.pokebox.droidsdr.core.Bookmark
+import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.DemodMode
 import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.RecordStorage
@@ -758,6 +770,8 @@ fun RecordPanel(
             }
         }
 
+        TxSection(state, controller)
+
         if (state.recording.path.isNotEmpty() && !state.recording.active) {
             PanelSection("最近一次录制") {
                 if (state.recording.copyFailed) {
@@ -1092,6 +1106,281 @@ fun BookmarkPanel(
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/**
+ * IQ 发射：把录下来的基带原样发回去。
+ *
+ * HackRF 是半双工的 —— 发射期间接收会被自动停掉，发完恢复（native 侧处理）。
+ * 采样率跟随录音文件头，不在这里选：改了速度波形就变形了。
+ */
+@Composable
+private fun TxSection(state: SdrUiState, controller: SdrController) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+
+    // 不一定刚连接过——进这一页就把已有的录音扫出来
+    LaunchedEffect(Unit) { controller.refreshTxFiles() }
+
+    PanelSection("IQ 发射") {
+        Text(
+            "把录下来的 IQ 原样发回去：采样率、中心频率都取自文件头，波形不改。",
+            style = t.caption,
+            color = c.textTertiary
+        )
+
+        if (state.tx.files.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text("暂无可发射的录音（先在上面录一段）", style = t.caption, color = c.warning)
+            return@PanelSection
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("录音文件（${state.tx.files.size}）", style = t.caption, color = c.textTertiary)
+        Spacer(Modifier.height(4.dp))
+        // 平时只露当前选中的那一条，其余收进弹窗——列表长了也不用滚面板
+        val cur = state.tx.files.firstOrNull { it.name == state.tx.selected }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(c.bgSurfaceRaised)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    cur?.name ?: "未选择",
+                    style = t.body,
+                    color = c.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    cur?.let { metaLine(it) } ?: "",
+                    style = t.caption,
+                    color = c.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(
+                onClick = { controller.setTxListOpen(true) },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = c.textSecondary)
+            }
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "TX 增益 · ${state.tx.vgaGainDb} dB",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        ValueSlider(
+            value = state.tx.vgaGainDb / 47f,
+            range = 0f..1f,
+            label = "${state.tx.vgaGainDb} dB",
+            onChange = { controller.setTxGain((it * 47f).toInt()) }
+        )
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { controller.setTxAmp(!state.tx.amp) }
+        ) {
+            Switch(
+                checked = state.tx.amp,
+                onCheckedChange = null,
+                colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
+        }
+
+        Spacer(Modifier.height(12.dp))
+        // 尺寸对齐录制按钮（44dp 高），整行宽方便点
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .background(
+                    if (state.tx.playing) c.dangerBg else c.bgSurfaceRaised,
+                    RoundedCornerShape(8.dp)
+                )
+                .border(
+                    1.dp,
+                    if (state.tx.playing) c.danger else c.borderDefault,
+                    RoundedCornerShape(8.dp)
+                )
+                .clickable(enabled = state.connection == ConnectionState.Connected) {
+                    if (state.tx.playing) controller.stopTx() else controller.startTx()
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = if (state.tx.playing) Icons.Default.Stop else Icons.Default.PlayArrow,
+                contentDescription = null,
+                tint = if (state.tx.playing) c.danger else c.accentPrimary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (state.tx.playing) "停止发射" else "发射",
+                style = t.label,
+                color = if (state.tx.playing) c.danger else c.accentPrimary
+            )
+        }
+        if (state.tx.playing) {
+            Text("发射中（接收已暂停）", style = t.caption, color = c.danger)
+        }
+        state.tx.error?.let {
+            Spacer(Modifier.height(4.dp))
+            Text(it, style = t.caption, color = c.warning)
+        }
+    }
+
+    if (state.tx.listOpen) {
+        TxFileListDialog(state, controller)
+    }
+
+    // 刚录完：允许改名，默认就是自动生成的那个名字，直接确定也不影响
+    state.tx.pendingRename?.let { pending ->
+        var text by remember(pending) { mutableStateOf(pending.removeSuffix(".wav")) }
+        var err by remember(pending) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { controller.dismissRename() },
+            title = { Text("给这段录音起个名字") },
+            text = {
+                Column {
+                    Text(
+                        "留空点确定就保持现在的名字",
+                        style = t.caption,
+                        color = c.textTertiary
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it; err = null },
+                        singleLine = true,
+                        isError = err != null,
+                        label = { Text(".wav 会自动补") }
+                    )
+                    err?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(it, style = t.caption, color = c.danger)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val e = controller.renameTxFile(pending, text.ifBlank { pending })
+                    if (e != null) { err = e }
+                }) { Text("确定", color = c.accentPrimary) }
+            },
+            dismissButton = {
+                TextButton(onClick = { controller.dismissRename() }) {
+                    Text("保持原名", color = c.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * 文件列表弹窗：选、删、长按改名都在这里。
+ *
+ * 主面板只显示当前选中的一条，列表再长也不会把面板撑开。
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun TxFileListDialog(state: SdrUiState, controller: SdrController) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    AlertDialog(
+        onDismissRequest = { controller.setTxListOpen(false) },
+        title = { Text("选择录音（${state.tx.files.size}）") },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "点一行选中，点右侧垃圾桶删除，长按改名",
+                    style = t.caption,
+                    color = c.textTertiary
+                )
+                Spacer(Modifier.height(8.dp))
+                state.tx.files.forEach { f ->
+                    val on = f.name == state.tx.selected
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (on) c.accentSubtle else Color.Transparent)
+                            .combinedClickable(
+                                onClick = { controller.selectTxFile(f.name) },
+                                onLongClick = { controller.promptRename(f.name) }
+                            )
+                            .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = on,
+                            onClick = { controller.selectTxFile(f.name) },
+                            colors = RadioButtonDefaults.colors(selectedColor = c.accentPrimary)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                f.name,
+                                style = t.body,
+                                color = if (on) c.textPrimary else c.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                metaLine(f),
+                                style = t.caption,
+                                color = c.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = { controller.deleteTxFile(f.name) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Delete,
+                                contentDescription = "删除 ${f.name}",
+                                tint = c.danger,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { controller.setTxListOpen(false) }) {
+                Text("关闭", color = c.accentPrimary)
+            }
+        }
+    )
+}
+
+/** 列表第二行：体积 · 录制时间 · 中心频率（改了名就没有频率那段了）。 */
+private fun metaLine(f: TxFile): String {
+    val sb = StringBuilder(String.format(java.util.Locale.US, "%.1f MB", f.mb))
+    if (f.timeMs > 0L) {
+        sb.append(" · ")
+        sb.append(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(f.timeMs)))
+    }
+    f.freqHz?.let {
+        sb.append(" · ")
+        sb.append(String.format(java.util.Locale.US, "%.3f MHz", it / 1e6))
+    }
+    return sb.toString()
 }
 
 // ---------------------------------------------------------------- 复用件

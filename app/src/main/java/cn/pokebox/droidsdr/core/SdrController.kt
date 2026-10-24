@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -208,6 +209,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         levelJob = viewModelScope.launch {
             while (isActive) {
                 delay(200)
+                // 发射是 native 线程跑的，运行状态靠轮询同步回来
+                val txNow = runCatching { SdrNative.txRunning() }.getOrDefault(false)
+                if (txNow != _uiState.value.tx.playing) {
+                    _uiState.value = _uiState.value.copy(
+                        tx = _uiState.value.tx.copy(playing = txNow)
+                    )
+                }
                 val st = _uiState.value
                 if (st.connection != ConnectionState.Connected || !SdrNative.available) continue
 
@@ -565,6 +573,117 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * **不是静噪**：解调照常跑，录制抽头在静音之前取数，所以"静音 + 录制"能后台录。
      */
+    // ---------------------------------------------------------------- IQ 录制 / 发射
+
+    /** 发射文件取自 IQ 录制的暂存目录（还没被搬到 SAF 的那批）。 */
+    private fun txDir(): File = RecordStorage.defaultDir(app)
+
+    /** 重新扫描可发射的录音。进发射面板、录完、连接时都会调。 */
+    fun refreshTxFiles() {
+        val list = runCatching {
+            txDir().listFiles { f -> f.isFile && f.name.endsWith(".wav", true) }
+                ?.sortedByDescending { it.lastModified() }
+                ?.map { f ->
+                    // 文件名前缀里带着中心频率：iq_<kHz>k_<kHz>k_<日期>_<时间>.wav
+                    val hz = Regex("""^iq_(\d+)k_""").find(f.name)
+                        ?.groupValues?.getOrNull(1)?.toLongOrNull()?.times(1000)
+                    TxFile(f.name, f.length(), hz, f.lastModified())
+                }
+                .orEmpty()
+        }.getOrDefault(emptyList())
+        val cur = _uiState.value.tx
+        val names = list.map { it.name }
+        _uiState.value = _uiState.value.copy(
+            tx = cur.copy(
+                files = list,
+                selected = cur.selected?.takeIf { it in names } ?: names.firstOrNull()
+            )
+        )
+    }
+
+    /** 录制刚结束时置上，UI 据此弹重命名对话框。 */
+    fun promptRename(name: String) {
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(pendingRename = name)
+        )
+    }
+
+    fun dismissRename() {
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(pendingRename = null)
+        )
+    }
+
+    /**
+     * 重命名录音（.wav 自动补）。返回错误文案，null 表示成功。
+     *
+     * 拒绝：空名、路径分隔符、Windows 非法字符、重名 —— 与桌面版规矩一致。
+     */
+    fun renameTxFile(old: String, input: String): String? {
+        val base = input.trim().removeSuffix(".wav").removeSuffix(".WAV")
+        if (base.isEmpty()) { return "名字不能为空" }
+        if (base.any { it in "\\/:*?\"<>|" }) { return "名字里不能有 \\ / : * ? \" < > |" }
+        val target = File(txDir(), "$base.wav")
+        if (target.exists()) { return "已经有同名录音了" }
+        val src = File(txDir(), old)
+        if (!src.exists()) { return "源文件不存在" }
+        if (!src.renameTo(target)) { return "重命名失败" }
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(pendingRename = null, selected = target.name)
+        )
+        refreshTxFiles()
+        return null
+    }
+
+    fun setTxListOpen(open: Boolean) {
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(listOpen = open)
+        )
+    }
+
+    fun selectTxFile(name: String) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(selected = name, error = null))
+    }
+
+    fun setTxGain(db: Int) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(vgaGainDb = db.coerceIn(0, 47)))
+    }
+
+    fun setTxAmp(on: Boolean) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(amp = on))
+    }
+
+    /** 发射当前选中的录音。中心频率沿用当前硬件中心（录制时就是它）。 */
+    fun startTx() {
+        val st = _uiState.value
+        val name = st.tx.selected
+        if (name == null) {
+            _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
+            return
+        }
+        val ok = runCatching {
+            SdrNative.txPlay(
+                File(txDir(), name).absolutePath,
+                st.hwCenterHz,
+                st.tx.vgaGainDb,
+                st.tx.amp
+            )
+        }.getOrDefault(false)
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(playing = ok, error = if (ok) null else "发射启动失败")
+        )
+    }
+
+    fun stopTx() {
+        runCatching { SdrNative.txStop() }
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(playing = false))
+    }
+
+    fun deleteTxFile(name: String) {
+        runCatching { File(txDir(), name).delete() }
+        refreshTxFiles()
+    }
+
     /** 扬声器输出延迟（毫秒）。0 = 关闭，>0 时夹到 10~20000。只影响播放，录音不受影响。 */
     fun setVfoDelay(id: Int, ms: Int) {
         val clamped = if (ms <= 0) 0 else ms.coerceIn(10, 20_000)
@@ -961,6 +1080,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 view = ViewState(centerHz = hwCenter, spanHz = st.sampleRateHz.toLong())
             )
             vfos.forEach { applyVfoSettings(it) }
+            refreshTxFiles()
 
             audio.start()
         }
@@ -1006,6 +1126,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val tree = treeUri()
             runCatching { SdrNative.recordStop() }
             _uiState.value = cur.copy(recording = RecordingState())
+            // 本地暂存（没设保存目录）时文件就留在这儿，正好可以发射
+            refreshTxFiles()
+            staged.takeIf { it.isNotEmpty() }?.let { promptRename(File(it).name) }
             // IQ 动辄几个 GB，搬运放到后台，搬完再把最终位置写回界面
             if (tree != null && staged.isNotEmpty()) {
                 _uiState.value = _uiState.value.copy(

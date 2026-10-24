@@ -12,10 +12,13 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <hackrf.h>
@@ -38,6 +41,34 @@ namespace {
         std::string out(c ? c : "");
         if (c) { env->ReleaseStringUTFChars(s, c); }
         return out;
+    }
+
+    // ---------------------------------------------------------------- TX 回放
+    struct TxState {
+        std::vector<int8_t> data;   // 交错 I/Q，已转成 HackRF 原生 int8
+        size_t pos = 0;
+        std::atomic<bool> active{false};
+        std::atomic<bool> cancel{false};
+    };
+    TxState g_tx;
+    std::thread g_txThread;
+    std::atomic<bool> g_txRunning{false};
+
+    int txCallback(hackrf_transfer* t) {
+        if (!g_tx.active.load() || g_tx.cancel.load()) { return -1; }
+        size_t need = (size_t)t->buffer_length;
+        size_t remain = g_tx.data.size() - g_tx.pos;
+        size_t n = need < remain ? need : remain;
+        if (n > 0) { memcpy(t->buffer, g_tx.data.data() + g_tx.pos, n); }
+        if (n < need) { memset(t->buffer + n, 0, need - n); }
+        g_tx.pos += n;
+        // 发完就返回 -1 让 libhackrf 收尾；同时清 active——
+        // 发送线程正是靠这个标志退出的，不在这里清就会永远等下去
+        if (g_tx.pos >= g_tx.data.size()) {
+            g_tx.active.store(false);
+            return -1;
+        }
+        return 0;
     }
 
     int rxCallback(hackrf_transfer* transfer) {
@@ -97,6 +128,122 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setUsbDevice(
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_selectSource(JNIEnv*, jobject, jstring) {
     return g_dev ? JNI_TRUE : JNI_FALSE;
+}
+
+// ---------------------------------------------------------------- IQ 发射
+
+/** 读 WAV（2ch/16bit）→ int8 交错 IQ。返回帧数，0 表示失败。 */
+static uint64_t loadWavToIq(const std::string& path, std::vector<int8_t>& out, uint32_t& sampleRate) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) { return 0; }
+    uint8_t h[44];
+    if (fread(h, 1, 44, f) != 44 || memcmp(h, "RIFF", 4) != 0 || memcmp(h + 8, "WAVE", 4) != 0) {
+        fclose(f);
+        LOGE("tx: 不是合法 WAV");
+        return 0;
+    }
+    sampleRate = (uint32_t)h[24] | ((uint32_t)h[25] << 8) |
+                 ((uint32_t)h[26] << 16) | ((uint32_t)h[27] << 24);
+    const uint32_t dataBytes = (uint32_t)h[40] | ((uint32_t)h[41] << 8) |
+                               ((uint32_t)h[42] << 16) | ((uint32_t)h[43] << 24);
+    const uint64_t frames = dataBytes / 4;
+    out.resize((size_t)frames * 2);
+    std::vector<int16_t> tmp((size_t)frames * 2);
+    const size_t got = fread(tmp.data(), 2, (size_t)frames * 2, f);
+    fclose(f);
+    if (got == 0) { return 0; }
+    for (size_t i = 0; i < got; i++) { out[i] = (int8_t)(tmp[i] >> 8); }
+    return got / 2;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
+        JNIEnv* env, jobject, jstring path, jlong centerHz, jint vgaGain, jboolean amp) {
+    if (!g_dev) { LOGE("txPlay: 设备未打开"); return JNI_FALSE; }
+    if (g_txRunning.load()) { LOGE("txPlay: 正在发射"); return JNI_FALSE; }
+    const std::string p = jstr(env, path);
+    std::vector<int8_t> iq;
+    uint32_t sr = 0;
+    const uint64_t frames = loadWavToIq(p, iq, sr);
+    if (frames == 0) { return JNI_FALSE; }
+
+    g_txRunning.store(true);
+    if (g_txThread.joinable()) { g_txThread.join(); }
+    // TX 会改采样率和中心频率，发完必须还原，否则接收侧频谱整个错位
+    const double savedSr = sdr::Engine::get().sampleRate();
+    const uint64_t savedFreq = (uint64_t)sdr::Engine::get().center();
+
+    g_txThread = std::thread([iq = std::move(iq), centerHz, vgaGain, amp, sr,
+                              savedSr, savedFreq]() mutable {
+        // 半双工：先停接收，发完再恢复
+        const bool wasRx = g_rxRunning.exchange(false);
+        if (wasRx) {
+            hackrf_stop_rx(g_dev);
+            sdr::Engine::get().stop();
+        }
+
+        g_tx.data = std::move(iq);
+        g_tx.pos = 0;
+        g_tx.cancel.store(false);
+
+        // 采样率必须跟着录音走：原样发回去才对得上
+        if (sr >= 2000000u) {
+            hackrf_set_sample_rate(g_dev, (double)sr);
+        } else {
+            LOGE("tx: %u Hz 低于 HackRF 的 2 MS/s 下限，波形会被拉伸", sr);
+        }
+        hackrf_set_freq(g_dev, (uint64_t)centerHz);
+        hackrf_set_txvga_gain(g_dev, (uint32_t)vgaGain);
+        hackrf_set_amp_enable(g_dev, amp ? 1 : 0);
+        g_tx.active.store(true);
+
+        const int r = hackrf_start_tx(g_dev, txCallback, nullptr);
+        if (r == HACKRF_SUCCESS) {
+            LOGI("tx start: %lld Hz, %zu 样本", (long long)centerHz, g_tx.data.size() / 2);
+            // 等到发完或取消；超时兜底（时长 + 3 秒），避免回调不再被调用时挂死
+            const auto maxWait = std::chrono::milliseconds(
+                (long long)(g_tx.data.size() * 500 / (sr ? sr : 2000000)) + 3000);
+            const auto started = std::chrono::steady_clock::now();
+            while (g_tx.active.load() && !g_tx.cancel.load()) {
+                if (std::chrono::steady_clock::now() - started > maxWait) {
+                    LOGE("tx: 等待超时，强制收尾");
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            hackrf_stop_tx(g_dev);
+        } else {
+            LOGE("hackrf_start_tx failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+        }
+        g_tx.active.store(false);
+        g_tx.data.clear();
+        g_tx.data.shrink_to_fit();
+
+        hackrf_set_amp_enable(g_dev, 0);
+        if (wasRx) {
+            // 还原接收时的射频参数
+            hackrf_set_sample_rate(g_dev, savedSr);
+            hackrf_set_freq(g_dev, savedFreq);
+            sdr::Engine::get().start();
+            if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+                g_rxRunning.store(true);
+            }
+        }
+        g_txRunning.store(false);
+        LOGI("tx done");
+    });
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_txStop(JNIEnv*, jobject) {
+    g_tx.cancel.store(true);
+    g_tx.active.store(false);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_txRunning(JNIEnv*, jobject) {
+    return g_txRunning.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL

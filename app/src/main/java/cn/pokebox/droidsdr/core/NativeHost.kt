@@ -78,6 +78,15 @@ object SdrNative {
      */
     external fun readFft(out: FloatArray): Int
 
+    // ---------------- IQ 录制 / 发射 ----------------
+
+    /** 把 WAV 里的 IQ 通过 HackRF 发出去（半双工：发射期间接收会停）。 */
+    external fun txPlay(path: String, centerHz: Long, vgaGain: Int, amp: Boolean): Boolean
+
+    external fun txStop()
+
+    external fun txRunning(): Boolean
+
     // ---- VFO ----
     external fun vfoAdd(freqHz: Double, mode: Int, bandwidthHz: Double): Int
     external fun vfoRemove(id: Int)

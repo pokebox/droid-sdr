@@ -237,6 +237,41 @@ data class SavedVfo(
     val delayMs: Int = 0
 )
 
+/**
+ * IQ 录制 / 发射状态。
+ *
+ * 录的是**整个源带宽**的原始 IQ（1:1，无重采样），因此录下来能原样发回去。
+ * 代价是体积：2 MS/s 约 8 MB/s、16 MS/s 约 64 MB/s，录制时长要自己掂量。
+ */
+/**
+ * 一条可发射的录音。
+ *
+ * `freqHz` 从文件名解析（`iq_<kHz>k_<kHz>k_<日期>_<时间>.wav`）——
+ * 用户重命名后可能就没有这段前缀了，那时为 null，界面上只是不显示频率。
+ * `timeMs` 用文件修改时间，重命名不影响。
+ */
+data class TxFile(
+    val name: String,
+    val bytes: Long,
+    val freqHz: Long? = null,
+    val timeMs: Long = 0L
+) {
+    val mb: Double get() = bytes / 1048576.0
+}
+
+data class TxState(
+    val files: List<TxFile> = emptyList(),
+    val selected: String? = null,
+    val playing: Boolean = false,
+    /** 非空时弹出重命名对话框（录制刚结束，这个名字是自动生成的）。 */
+    val pendingRename: String? = null,
+    /** 文件列表弹窗是否打开。 */
+    val listOpen: Boolean = false,
+    val vgaGainDb: Int = 20,
+    val amp: Boolean = false,
+    val error: String? = null
+)
+
 /** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */
 data class SdrUiState(
     val connection: ConnectionState = ConnectionState.Disconnected,
@@ -249,6 +284,7 @@ data class SdrUiState(
     val display: DisplayConfig = DisplayConfig(),
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
+    val tx: TxState = TxState(),
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),
     /** 当前选中 VFO 的音频电平，画电平条用。 */
