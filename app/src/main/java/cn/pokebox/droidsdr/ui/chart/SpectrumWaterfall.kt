@@ -91,11 +91,9 @@ fun SpectrumWaterfall(
     val st by rememberUpdatedState(state)
     val bandList by rememberUpdatedState(bands)
 
-    // 矮屏（横屏）把刻度带压薄：22+15dp 在 550dp 高的屏上占了 7%
-    val compactHeader = LocalConfiguration.current.screenHeightDp < 600
-    val rulerH = with(density) { (if (compactHeader) 18.dp else 22.dp).toPx() }
+    val rulerH = with(density) { 22.dp.toPx() }
     // 频段带：刻度条下面那一条"这段是 FM 广播"的色块（与 SDR++ 桌面版的位置一致）
-    val bandH = with(density) { (if (compactHeader) 12.dp else 15.dp).toPx() }
+    val bandH = with(density) { 15.dp.toPx() }
     val headerH = rulerH + bandH
     val vfoHitPx = with(density) { 22.dp.toPx() }
 

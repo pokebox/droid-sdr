@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui
 
+import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -33,12 +34,18 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +110,22 @@ fun SdrApp(controller: SdrController) {
     var tab by remember { mutableIntStateOf(0) }
 
     val wide = useWideLayout()
+
+    // 横屏把系统状态栏收起来：550dp 高的屏上，那条黑边占 50dp（近 10%），
+    // 而横屏看频谱时顶栏信息基本没用。下滑仍能临时唤出。
+    val view = LocalView.current
+    val activity = LocalContext.current as? Activity
+    LaunchedEffect(wide) {
+        val win = activity?.window ?: return@LaunchedEffect
+        val ctl = WindowCompat.getInsetsController(win, view)
+        if (wide) {
+            ctl.hide(WindowInsetsCompat.Type.statusBars())
+        } else {
+            ctl.show(WindowInsetsCompat.Type.statusBars())
+        }
+        ctl.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
 
     SdrTheme(darkTheme = prefs.darkTheme, tablet = wide) {
         Surface(modifier = Modifier.fillMaxSize(), color = SdrTheme.colors.bgBase) {
@@ -283,7 +306,8 @@ private fun WideLayout(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .statusBarsPadding()
+            // 状态栏已经隐藏，只让开挖孔（横屏时挖孔在左侧）
+            .displayCutoutPadding()
             .navigationBarsPadding()
     ) {
         // 左：解调控制（常驻，平板空间够）
@@ -307,7 +331,6 @@ private fun WideLayout(
             FrequencyHeader(
                 state = state,
                 controller = controller,
-                compact = true,
                 trailing = {
                     Box(
                         modifier = Modifier
