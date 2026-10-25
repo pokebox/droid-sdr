@@ -199,7 +199,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
 
         const int r = hackrf_start_tx(g_dev, txCallback, nullptr);
         if (r == HACKRF_SUCCESS) {
-            LOGI("tx start: %lld Hz, %zu 样本", (long long)centerHz, g_tx.data.size() / 2);
+            LOGI("tx start: %lld Hz, %.0f Hz, %zu 样本", (long long)centerHz, (double)sr, g_tx.data.size() / 2);
             // 等到发完或取消；超时兜底（时长 + 3 秒），避免回调不再被调用时挂死
             const auto maxWait = std::chrono::milliseconds(
                 (long long)(g_tx.data.size() * 500 / (sr ? sr : 2000000)) + 3000);

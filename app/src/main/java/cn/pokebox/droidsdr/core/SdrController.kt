@@ -578,15 +578,42 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** 发射文件取自 IQ 录制的暂存目录（还没被搬到 SAF 的那批）。 */
     private fun txDir(): File = RecordStorage.defaultDir(app)
 
+    private fun sidecarOf(wavName: String): File =
+        File(txDir(), wavName.removeSuffix(".wav").removeSuffix(".WAV") + ".json")
+
+    private fun readSidecarFreq(wavName: String): Long? = runCatching {
+        val f = sidecarOf(wavName)
+        if (!f.exists()) { return null }
+        org.json.JSONObject(f.readText()).optLong("freqHz", 0L).takeIf { it > 0L }
+    }.getOrNull()
+
+    /**
+     * 把录制参数写到同名 .json。
+     *
+     * 文件名里的频率在改名之后就没了，所以参数必须有独立载体——
+     * 发射要按录制时的频率和采样率走，跟当前瀑布图看哪儿无关。
+     */
+    private fun writeSidecar(wavName: String, freqHz: Long, sampleRate: Int) {
+        runCatching {
+            sidecarOf(wavName).writeText(
+                org.json.JSONObject()
+                    .put("freqHz", freqHz)
+                    .put("sampleRate", sampleRate)
+                    .toString()
+            )
+        }
+    }
+
     /** 重新扫描可发射的录音。进发射面板、录完、连接时都会调。 */
     fun refreshTxFiles() {
         val list = runCatching {
             txDir().listFiles { f -> f.isFile && f.name.endsWith(".wav", true) }
                 ?.sortedByDescending { it.lastModified() }
                 ?.map { f ->
-                    // 文件名前缀里带着中心频率：iq_<kHz>k_<kHz>k_<日期>_<时间>.wav
-                    val hz = Regex("""^iq_(\d+)k_""").find(f.name)
-                        ?.groupValues?.getOrNull(1)?.toLongOrNull()?.times(1000)
+                    // 优先读 sidecar（改名后仍然有效），没有再退回文件名解析
+                    val hz = readSidecarFreq(f.name)
+                        ?: Regex("""^iq_(\d+)k_""").find(f.name)
+                            ?.groupValues?.getOrNull(1)?.toLongOrNull()?.times(1000)
                     TxFile(f.name, f.length(), hz, f.lastModified())
                 }
                 .orEmpty()
@@ -628,6 +655,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val src = File(txDir(), old)
         if (!src.exists()) { return "源文件不存在" }
         if (!src.renameTo(target)) { return "重命名失败" }
+        // 录制参数跟着文件走，不然改名后就没法按原频率发射了
+        runCatching {
+            val oldJson = sidecarOf(old)
+            if (oldJson.exists()) { oldJson.renameTo(sidecarOf(target.name)) }
+        }
         _uiState.value = _uiState.value.copy(
             tx = _uiState.value.tx.copy(pendingRename = null, selected = target.name)
         )
@@ -653,7 +685,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(amp = on))
     }
 
-    /** 发射当前选中的录音。中心频率沿用当前硬件中心（录制时就是它）。 */
+    /**
+     * 发射当前选中的录音。
+     *
+     * 频率/采样率**一律用录制时的**（采样率 native 从 WAV 头读，频率从这里传），
+     * 跟当前瀑布图看哪个频段无关——否则等于把录在 433 的波形从 100 发出去，必然不对。
+     * 发射期间接收会停（半双工），结束后按原参数恢复，不影响接收侧设置。
+     */
     fun startTx() {
         val st = _uiState.value
         val name = st.tx.selected
@@ -661,10 +699,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
             return
         }
+        val freq = st.tx.files.firstOrNull { it.name == name }?.freqHz
+        if (freq == null) {
+            _uiState.value = st.copy(
+                tx = st.tx.copy(error = "这个录音查不到录制频率（缺同名 .json 且文件名被改过）")
+            )
+            return
+        }
         val ok = runCatching {
             SdrNative.txPlay(
                 File(txDir(), name).absolutePath,
-                st.hwCenterHz,
+                freq,
                 st.tx.vgaGainDb,
                 st.tx.amp
             )
@@ -681,6 +726,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun deleteTxFile(name: String) {
         runCatching { File(txDir(), name).delete() }
+        runCatching { sidecarOf(name).delete() }
         refreshTxFiles()
     }
 
@@ -1126,6 +1172,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val tree = treeUri()
             runCatching { SdrNative.recordStop() }
             _uiState.value = cur.copy(recording = RecordingState())
+            if (staged.isNotEmpty()) {
+                writeSidecar(File(staged).name, cur.hwCenterHz, cur.sampleRateHz)
+            }
             // 本地暂存（没设保存目录）时文件就留在这儿，正好可以发射
             refreshTxFiles()
             staged.takeIf { it.isNotEmpty() }?.let { promptRename(File(it).name) }
