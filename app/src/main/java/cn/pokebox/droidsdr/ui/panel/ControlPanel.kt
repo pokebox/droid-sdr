@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material.icons.filled.MoreVert
@@ -1229,13 +1230,30 @@ private fun TxSection(state: SdrUiState, controller: SdrController) {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                if (state.tx.playing) "停止发射" else "发射",
+                if (state.tx.playing) {
+                    "发射中 ${(state.tx.progress * 100).toInt()}%"
+                } else {
+                    "发射"
+                },
                 style = t.label,
                 color = if (state.tx.playing) c.danger else c.accentPrimary
             )
+            if (state.tx.playing) {
+                Spacer(Modifier.width(12.dp))
+                // 进度条压在按钮里，不用另开一行
+                LinearProgressIndicator(
+                    progress = { state.tx.progress },
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = c.danger,
+                    trackColor = c.bgBase,
+                )
+            }
         }
         if (state.tx.playing) {
-            Text("发射中（接收已暂停）", style = t.caption, color = c.danger)
+            Text("发射期间接收暂停，结束后自动恢复原参数", style = t.caption, color = c.textTertiary)
         }
         state.tx.error?.let {
             Spacer(Modifier.height(4.dp))

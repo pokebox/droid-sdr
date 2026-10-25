@@ -241,6 +241,12 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txStop(JNIEnv*, jobject) {
     g_tx.active.store(false);
 }
 
+JNIEXPORT jfloat JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_txProgress(JNIEnv*, jobject) {
+    if (g_tx.data.empty()) { return 0.0f; }
+    return (jfloat)((double)g_tx.pos / (double)g_tx.data.size());
+}
+
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_txRunning(JNIEnv*, jobject) {
     return g_txRunning.load() ? JNI_TRUE : JNI_FALSE;

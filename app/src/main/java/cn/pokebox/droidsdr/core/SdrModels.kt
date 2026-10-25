@@ -263,6 +263,8 @@ data class TxState(
     val files: List<TxFile> = emptyList(),
     val selected: String? = null,
     val playing: Boolean = false,
+    /** 发射进度 0..1。 */
+    val progress: Float = 0f,
     /** 非空时弹出重命名对话框（录制刚结束，这个名字是自动生成的）。 */
     val pendingRename: String? = null,
     /** 文件列表弹窗是否打开。 */

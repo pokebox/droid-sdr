@@ -87,6 +87,9 @@ object SdrNative {
 
     external fun txRunning(): Boolean
 
+    /** 发射进度 0..1。 */
+    external fun txProgress(): Float
+
     // ---- VFO ----
     external fun vfoAdd(freqHz: Double, mode: Int, bandwidthHz: Double): Int
     external fun vfoRemove(id: Int)

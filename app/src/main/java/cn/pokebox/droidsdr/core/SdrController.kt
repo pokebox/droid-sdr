@@ -211,9 +211,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 delay(200)
                 // 发射是 native 线程跑的，运行状态靠轮询同步回来
                 val txNow = runCatching { SdrNative.txRunning() }.getOrDefault(false)
-                if (txNow != _uiState.value.tx.playing) {
+                val txProg = if (txNow) runCatching { SdrNative.txProgress() }.getOrDefault(0f) else 0f
+                val tx = _uiState.value.tx
+                if (txNow != tx.playing || txProg != tx.progress) {
                     _uiState.value = _uiState.value.copy(
-                        tx = _uiState.value.tx.copy(playing = txNow)
+                        tx = tx.copy(playing = txNow, progress = txProg)
                     )
                 }
                 val st = _uiState.value
