@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -53,6 +54,211 @@ namespace {
     TxState g_tx;
     std::thread g_txThread;
     std::atomic<bool> g_txRunning{false};
+
+    // ---------------------------------------------------------------- PTT（对讲）
+
+    /**
+     * 按住说话的发射流。
+     *
+     * 麦克风给的是 48 kHz 单声道 PCM，这里**在 2 MS/s 上直接调制**：
+     * 线性插值把语音升到 2 M，再做 FM/AM。之所以不先调制到窄速率再插值，
+     * 是为了避开插值镜像——那种做法镜像会落在 ±(2M-500k) 处一起发出去。
+     *
+     * 计算量：2M 样本/秒 × (插值 + sincos) ≈ 100 MFLOPS，现代手机单核能承受。
+     */
+    // ---------------- PTT 调制：按模式区分的参数与音频链 ----------------
+
+    /**
+     * 三种模式的调制参数。数值取自各自的标准：
+     * NFM  —— 12.5k 信道，Δf 2.5k，语音 300~3000，6dB/oct 预加重
+     * WFM  —— 广播，Δf 75k，音频到 15k，50µs 预加重，含 19k 导频/38k 差信号/57k RDS
+     * AM   —— 语音 300~3000，调制深度 0.9
+     */
+    struct PttProfile {
+        const char* name;
+        bool fm;
+        double deviation;
+        double lpHz;
+        double hpHz;
+        double preemphUs;
+        bool stereo;     // 19k 导频 + 38k DSB
+        float amDepth;
+    };
+
+    const PttProfile kProfileNfm = { "NFM", true,  2500.0,  3000.0, 300.0, 0.0,   false, 0.0f };
+    const PttProfile kProfileWfm = { "WFM", true, 75000.0, 15000.0,  30.0, 50.0,  true,  0.0f };
+    const PttProfile kProfileAm  = { "AM",  false,      0.0,  3000.0, 300.0, 0.0,   false, 0.9f };
+
+    /** 正弦查表：19k/38k/57k 共用一个相位累加器（57k = 19k×3），省掉 2/3 的三角函数。 */
+    struct SinTable {
+        static constexpr int N = 8192;
+        float v[N];
+        SinTable() {
+            for (int i = 0; i < N; i++) {
+                v[i] = (float)sin(2.0 * M_PI * (double)i / (double)N);
+            }
+        }
+        inline float at(double phase01) const {
+            int i = (int)(phase01 * N) & (N - 1);
+            return v[i];
+        }
+    };
+    const SinTable g_sin;
+
+    /**
+     * 一阶音频链：高通 → 低通 → 预加重 → 限幅。
+     * 语音场景一阶足够，二阶的相位失真反而让声音发闷。
+     */
+    struct AudioChain {
+        double hpA = 0.0, lpA = 0.0, pre = 0.0;
+        double hpX1 = 0.0, hpY1 = 0.0, lpY1 = 0.0, preX1 = 0.0;
+
+        void setup(const PttProfile& p, double sr) {
+            hpA = 1.0 / (1.0 + 2.0 * M_PI * p.hpHz / sr);
+            lpA = 1.0 - exp(-2.0 * M_PI * p.lpHz / sr);
+            // 预加重：一阶高通，转角 f = 1/(2πτ)
+            pre = p.preemphUs > 0.0 ? exp(-1.0 / (p.preemphUs * 1e-6 * sr)) : 0.0;
+        }
+
+        inline float run(float x0, const PttProfile& p) {
+            // 高通（去直流和低频嗡声）
+            const double y1 = hpA * (hpY1 + x0 - hpX1);
+            hpX1 = x0; hpY1 = y1;
+            double x = y1;
+            // 低通
+            lpY1 += lpA * (x - lpY1);
+            x = lpY1;
+            // 预加重：一阶差分 y = x - a·x[n-1]，a = e^(-1/(τ·sr))
+            // 高频被抬起来，正好补偿接收端去加重的衰减；随后除以 (1+a) 让增益回到 1 附近
+            if (p.preemphUs > 0.0) {
+                const double px = preX1;
+                preX1 = x;
+                x = (x - pre * px) / (1.0 + pre);
+            }
+            // 限幅（FM/AM 都怕过调制）
+            float v = (float)x;
+            if (v > 1.0f) { v = 1.0f; }
+            if (v < -1.0f) { v = -1.0f; }
+            return v;
+        }
+    };
+
+    struct PttState {
+        std::atomic<bool> on{false};
+        PttProfile profile = kProfileNfm;
+        AudioChain chain;
+
+        std::mutex mtx;
+        std::deque<float> pcm;        // 48k 单声道，已采到的语音
+        std::vector<int8_t> iq;       // 2M 交错 I/Q（int8），待发
+        size_t iqR = 0;
+        double phase = 0.0;           // 载波相位
+        double ipos = 0.0;            // 插值位置（相对 pcm 头）
+        double auxPhase = 0.0;        // 19k 导频相位（38k/57k 由它倍频得到）
+        std::thread worker;
+    };
+    PttState g_ptt;
+
+    /**
+     * 语音队列 → 2 MS/s IQ。
+     *
+     * 流程：48k 语音 → 音频链（高通/低通/预加重/限幅）→ 插值到 2 M
+     *       → [WFM: 加 19k 导频与 38k 差信号，构成复合基带] → FM/AM 调制。
+     *
+     * 19k/38k 共用一个相位累加器（38k = 19k×2），查表代替 sin/cos。
+     */
+    void pttWorker() {
+        constexpr double kOut = 2000000.0;
+        constexpr double kIn = 48000.0;
+        const double step = kIn / kOut;
+        const int block = 40000;          // 20ms
+        const double wfm = 19000.0 / kOut; // 19k 每样本的相位增量（0..1 归一）
+
+        while (g_ptt.on.load()) {
+            std::vector<int8_t> chunk;
+            {
+                std::lock_guard<std::mutex> lk(g_ptt.mtx);
+                if (g_ptt.pcm.size() < 2400) {          // 50ms 就够，别攒太多（延迟）
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                    continue;
+                }
+                chunk.reserve((size_t)block * 2);
+                const PttProfile& p = g_ptt.profile;
+                const double k = p.fm ? (2.0 * M_PI * p.deviation / kOut) : 0.0;
+                const double pilotAmp = p.stereo ? 0.09 : 0.0;   // 导频占 9%（标准 8~10%）
+
+                for (int n = 0; n < block; n++) {
+                    size_t i0 = (size_t)g_ptt.ipos;
+                    float v = 0.0f;
+                    if (i0 + 1 < g_ptt.pcm.size()) {
+                        const float frac = (float)(g_ptt.ipos - (double)i0);
+                        const float a = g_ptt.pcm[i0];
+                        const float b = g_ptt.pcm[i0 + 1];
+                        v = a + (b - a) * frac;
+                        g_ptt.ipos += step;
+                    }
+                    float x;
+                    if (p.stereo) {
+                        // 手机只有一个麦克风，L == R，所以 38k 差信号为 0；
+                        // 但导频照发，接收端才会切到立体声模式（两声道内容相同）
+                        g_ptt.auxPhase += wfm;
+                        if (g_ptt.auxPhase >= 1.0) { g_ptt.auxPhase -= 1.0; }
+                        const float pilot = g_sin.at(g_ptt.auxPhase);
+                        const float sub38 = g_sin.at(g_ptt.auxPhase * 2.0);   // 差信号（此处为空）
+                        x = v * (1.0f - pilotAmp) + pilotAmp * pilot + 0.0f * sub38;
+                    } else {
+                        x = v;
+                    }
+
+                    float ii, qq;
+                    if (p.fm) {
+                        g_ptt.phase += k * x;
+                        if (g_ptt.phase > 2.0 * M_PI) { g_ptt.phase -= 2.0 * M_PI; }
+                        if (g_ptt.phase < 0.0) { g_ptt.phase += 2.0 * M_PI; }
+                        const double ph = g_ptt.phase / (2.0 * M_PI);
+                        ii = g_sin.at(ph + 0.25);      // cos = sin(θ+π/2)
+                        qq = g_sin.at(ph);
+                    } else {
+                        ii = 1.0f + p.amDepth * x;
+                        qq = 0.0f;
+                    }
+                    int vi = (int)(ii * 100.0f);
+                    int vq = (int)(qq * 100.0f);
+                    chunk.push_back((int8_t)(vi > 127 ? 127 : (vi < -127 ? -127 : vi)));
+                    chunk.push_back((int8_t)(vq > 127 ? 127 : (vq < -127 ? -127 : vq)));
+                }
+
+                const size_t consumed = (size_t)g_ptt.ipos;
+                if (consumed > 2400) {
+                    g_ptt.pcm.erase(g_ptt.pcm.begin(), g_ptt.pcm.begin() + (long)consumed);
+                    g_ptt.ipos -= (double)consumed;
+                }
+
+                const size_t capIq = 2000000 / 2 * 2;   // 400ms 上限
+                if (g_ptt.iq.size() > capIq && g_ptt.iqR > 0) {
+                    g_ptt.iq.erase(g_ptt.iq.begin(), g_ptt.iq.begin() + (long)g_ptt.iqR);
+                    g_ptt.iqR = 0;
+                }
+                g_ptt.iq.insert(g_ptt.iq.end(), chunk.begin(), chunk.end());
+            }
+        }
+    }
+
+    int pttTxCallback(hackrf_transfer* t) {
+        if (!g_ptt.on.load()) { return -1; }
+        size_t need = (size_t)t->buffer_length;
+        size_t avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
+        size_t n = need < avail ? need : avail;
+        {
+            std::lock_guard<std::mutex> lk(g_ptt.mtx);
+            avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
+            n = need < avail ? need : avail;
+            if (n > 0) { memcpy(t->buffer, g_ptt.iq.data() + g_ptt.iqR, n); }
+            g_ptt.iqR += n;
+        }
+        if (n < need) { memset(t->buffer + n, 0, need - n); }
+        return 0;
+    }
 
     int txCallback(hackrf_transfer* t) {
         if (!g_tx.active.load() || g_tx.cancel.load()) { return -1; }
@@ -239,6 +445,124 @@ JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_txStop(JNIEnv*, jobject) {
     g_tx.cancel.store(true);
     g_tx.active.store(false);
+}
+
+// ---------------------------------------------------------------- PTT（按住说话）
+
+/**
+ * 开始对讲发射。
+ *
+ * @param fm        true 走 FM（WFM/NFM），false 走 AM
+ * @param devHz     频偏，取带宽的 40% 左右，剩下留给语音本身
+ * @param centerHz  发射中心频率（= 当前通道频率）
+ */
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
+        JNIEnv*, jobject, jint mode, jlong centerHz, jint vgaGain, jboolean amp) {
+    if (!g_dev) { LOGE("pttStart: 设备未打开"); return JNI_FALSE; }
+    if (g_ptt.on.load()) { return JNI_TRUE; }
+
+    // 半双工：先停接收
+    const bool wasRx = g_rxRunning.exchange(false);
+    if (wasRx) {
+        hackrf_stop_rx(g_dev);
+        sdr::Engine::get().stop();
+    }
+
+    const double savedSr = sdr::Engine::get().sampleRate();
+    const uint64_t savedFreq = (uint64_t)sdr::Engine::get().center();
+
+    {
+        std::lock_guard<std::mutex> lk(g_ptt.mtx);
+        g_ptt.pcm.clear();
+        g_ptt.iq.clear();
+        g_ptt.iqR = 0;
+        g_ptt.phase = 0.0;
+        g_ptt.ipos = 0.0;
+    }
+    // 0=NFM 1=WFM 2=AM
+    const PttProfile& prof = mode == 1 ? kProfileWfm : (mode == 2 ? kProfileAm : kProfileNfm);
+    g_ptt.profile = prof;
+    g_ptt.chain = AudioChain();
+    g_ptt.chain.setup(prof, 48000.0);
+    g_ptt.on.store(true);
+
+    if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
+    g_ptt.worker = std::thread(pttWorker);
+
+    hackrf_set_sample_rate(g_dev, 2000000.0);
+    hackrf_set_freq(g_dev, (uint64_t)centerHz);
+    hackrf_set_txvga_gain(g_dev, (uint32_t)vgaGain);
+    hackrf_set_amp_enable(g_dev, amp ? 1 : 0);
+
+    const int r = hackrf_start_tx(g_dev, pttTxCallback, nullptr);
+    if (r != HACKRF_SUCCESS) {
+        LOGE("ptt start failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+        g_ptt.on.store(false);
+        if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
+        hackrf_set_amp_enable(g_dev, 0);
+        if (wasRx) {
+            hackrf_set_sample_rate(g_dev, savedSr);
+            hackrf_set_freq(g_dev, savedFreq);
+            sdr::Engine::get().start();
+            if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+                g_rxRunning.store(true);
+            }
+        }
+        return JNI_FALSE;
+    }
+    LOGI("ptt start: %lld Hz, %s, dev %.0f Hz, 音频 %.0f~%.0f Hz%s",
+         (long long)centerHz, prof.name, prof.deviation, prof.hpHz, prof.lpHz,
+         prof.stereo ? "（含 19k 导频）" : "");
+    return JNI_TRUE;
+}
+
+/** 麦克风数据入队（48k 单声道 float，已归一化到 -1..1）。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttPush(
+        JNIEnv* env, jobject, jfloatArray samples, jint count) {
+    if (!g_ptt.on.load() || count <= 0) { return; }
+    jfloat tmp[512];
+    int done = 0;
+    std::lock_guard<std::mutex> lk(g_ptt.mtx);
+    while (done < count) {
+        const int n = std::min((int)(sizeof(tmp) / sizeof(tmp[0])), count - done);
+        env->GetFloatArrayRegion(samples, done, n, tmp);
+        // 音频链必须在 48k 域跑：系数是按 48k 算的，放到 2M 域会让截止频率偏 41 倍
+        for (int i = 0; i < n; i++) {
+            g_ptt.pcm.push_back(g_ptt.chain.run(tmp[i], g_ptt.profile));
+        }
+        done += n;
+    }
+    // 语音缓冲封顶 1 秒，防止采集端跑飞把内存撑大
+    while (g_ptt.pcm.size() > 48000) { g_ptt.pcm.pop_front(); }
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
+    if (!g_ptt.on.exchange(false)) { return; }
+    hackrf_stop_tx(g_dev);
+    if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
+    hackrf_set_amp_enable(g_dev, 0);
+    {
+        std::lock_guard<std::mutex> lk(g_ptt.mtx);
+        g_ptt.pcm.clear();
+        g_ptt.iq.clear();
+        g_ptt.iqR = 0;
+    }
+    // 恢复接收：频率和采样率都还原成通话前的值
+    hackrf_set_sample_rate(g_dev, sdr::Engine::get().sampleRate());
+    hackrf_set_freq(g_dev, (uint64_t)sdr::Engine::get().center());
+    sdr::Engine::get().start();
+    if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+        g_rxRunning.store(true);
+    }
+    LOGI("ptt stop");
+}
+
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttActive(JNIEnv*, jobject) {
+    return g_ptt.on.load() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jfloat JNICALL

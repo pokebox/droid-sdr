@@ -90,6 +90,25 @@ object SdrNative {
     /** 发射进度 0..1。 */
     external fun txProgress(): Float
 
+    // ---------------- 对讲（PTT）----------------
+
+    /**
+     * 开始对讲发射（半双工：会先停接收）。
+     *
+     * @param mode 0=NFM 1=WFM 2=AM。三种模式的频偏、音频带宽、预加重、
+     *             是否带 19k 立体声导频都由 native 侧的 profile 决定，
+     *             调用方不需要（也不应该）自己算频偏。
+     */
+    external fun pttStart(mode: Int, centerHz: Long, vgaGain: Int, amp: Boolean): Boolean
+
+    /** 喂麦克风 PCM（48k 单声道，-1..1）。 */
+    external fun pttPush(samples: FloatArray, count: Int)
+
+    /** 停止发射并恢复接收。 */
+    external fun pttStop()
+
+    external fun pttActive(): Boolean
+
     // ---- VFO ----
     external fun vfoAdd(freqHz: Double, mode: Int, bandwidthHz: Double): Int
     external fun vfoRemove(id: Int)
