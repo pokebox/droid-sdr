@@ -1,5 +1,11 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import android.content.pm.PackageManager
+import android.Manifest
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -435,6 +441,8 @@ fun VfoPanel(
                 onChange = { controller.setVfoBandwidth(vfo.id, it.toInt()) }
             )
         }
+        PttBar(state, controller)
+
         PanelSection("音量") {
             ValueSlider(
                 value = vfo.volume,
@@ -1385,6 +1393,95 @@ private fun TxFileListDialog(state: SdrUiState, controller: SdrController) {
             }
         }
     )
+}
+
+
+/**
+ * 按住说话。
+ *
+ * 按下即开始（半双工：接收会停），松开立刻停并发起恢复。
+ * 权限没给就先申请，拿到后不自动开始——得用户再按一次，避免"松手了还在发"。
+ */
+@Composable
+private fun PttBar(state: SdrUiState, controller: SdrController) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    val on = state.tx.pttOn
+
+    val permLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            controller.pttStart()
+        }
+    }
+
+    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .background(
+                    if (on) c.danger else c.bgSurfaceRaised,
+                    RoundedCornerShape(10.dp)
+                )
+                .border(
+                    1.dp,
+                    if (on) c.danger else c.borderDefault,
+                    RoundedCornerShape(10.dp)
+                )
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onPress = {
+                            val granted = ContextCompat.checkSelfPermission(
+                                ctx, Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                return@detectTapGestures
+                            }
+                            controller.pttStart()
+                            tryAwaitRelease()
+                            controller.pttStop()
+                        }
+                    )
+                },
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Mic,
+                contentDescription = null,
+                tint = if (on) c.textOnAccent else c.textSecondary,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                if (on) "正在发射 · 松开发送" else "按住说话",
+                style = t.label,
+                color = if (on) c.textOnAccent else c.textSecondary
+            )
+        }
+        // 三种模式的参数差得很远，说清楚现在用的是哪套，别让人以为"带宽 150k 就发 150k"
+        val vfoNow = state.selectedVfo
+        val hint = when (vfoNow?.mode) {
+            DemodMode.NFM -> "窄带 FM · Δf 2.5 kHz · 语音 300–3000 Hz · 占用 ≈11 kHz"
+            DemodMode.WFM -> "广播 FM · Δf 75 kHz · 含 19k 立体声导频（单麦克风，两声道相同）"
+            DemodMode.AM, DemodMode.DSB -> "AM · 调制深度 90% · 语音 300–3000 Hz"
+            null -> "先选一个通道"
+            else -> "${vfoNow.mode.label} 不支持对讲"
+        }
+        Text(
+            hint,
+            style = t.caption,
+            color = c.textTertiary,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+        state.tx.pttError?.let {
+            Text(it, style = t.caption, color = c.warning, modifier = Modifier.padding(top = 2.dp))
+        }
+    }
 }
 
 /** 列表第二行：体积 · 录制时间 · 中心频率（改了名就没有频率那段了）。 */

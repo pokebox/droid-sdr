@@ -265,6 +265,10 @@ data class TxState(
     val playing: Boolean = false,
     /** 发射进度 0..1。 */
     val progress: Float = 0f,
+    /** 对讲：正在按住说话。 */
+    val pttOn: Boolean = false,
+    /** 对讲不可用的原因（模式不支持、没接设备等）。 */
+    val pttError: String? = null,
     /** 非空时弹出重命名对话框（录制刚结束，这个名字是自动生成的）。 */
     val pendingRename: String? = null,
     /** 文件列表弹窗是否打开。 */

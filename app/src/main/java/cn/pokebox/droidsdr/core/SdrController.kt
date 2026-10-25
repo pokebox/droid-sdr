@@ -669,6 +669,121 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return null
     }
 
+    // ---------------------------------------------------------------- 对讲（PTT）
+
+    private var pttRecorder: android.media.AudioRecord? = null
+    private var pttJob: Job? = null
+
+    /**
+     * 当前通道用哪套调制参数。
+     *
+     * 频偏/音频带宽/预加重全部由模式决定（NFM 2.5k、WFM 75k、AM 深度 0.9），
+     * 不在 Kotlin 侧算——算错了就是超占带宽。
+     */
+    private fun pttMode(): Pair<Int, String?>? {
+        val st = _uiState.value
+        if (st.connection != ConnectionState.Connected) { return null }
+        val mode = st.selectedVfo?.mode ?: return null
+        return when (mode) {
+            DemodMode.NFM -> 0 to null
+            DemodMode.WFM -> 1 to null
+            DemodMode.AM, DemodMode.DSB -> 2 to null
+            else -> 0 to "${mode.label} 不支持对讲（只有 NFM/WFM/AM）"
+        }
+    }
+
+    fun pttStart() {
+        if (_uiState.value.tx.pttOn) { return }
+        val st = _uiState.value
+        val vfo = st.selectedVfo
+        if (vfo == null) {
+            _uiState.value = st.copy(tx = st.tx.copy(pttError = "没有选中通道"))
+            return
+        }
+        val plan = pttMode()
+        if (plan == null) {
+            _uiState.value = st.copy(tx = st.tx.copy(pttError = "先连接设备"))
+            return
+        }
+        val (modeId, err) = plan
+        if (err != null) {
+            _uiState.value = st.copy(tx = st.tx.copy(pttError = err))
+            return
+        }
+
+        val ok = runCatching {
+            SdrNative.pttStart(modeId, vfo.freqHz, st.tx.vgaGainDb, st.tx.amp)
+        }.getOrDefault(false)
+        if (!ok) {
+            _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttError = "发射启动失败"))
+            return
+        }
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttOn = true, pttError = null))
+        startMic()
+    }
+
+    fun pttStop() {
+        if (!_uiState.value.tx.pttOn) { return }
+        stopMic()
+        runCatching { SdrNative.pttStop() }
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttOn = false))
+    }
+
+    /** 48k 单声道浮点采集，读一块推一块。 */
+    private fun startMic() {
+        stopMic()
+        pttJob = viewModelScope.launch(Dispatchers.IO) {
+            val rate = 48_000
+            val minBuf = android.media.AudioRecord.getMinBufferSize(
+                rate,
+                android.media.AudioFormat.CHANNEL_IN_MONO,
+                android.media.AudioFormat.ENCODING_PCM_FLOAT
+            ).coerceAtLeast(4096)
+            val rec = runCatching {
+                android.media.AudioRecord(
+                    // VOICE_COMMUNICATION 自带回声消除/降噪，对讲场景比 MIC 合适
+                    android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    rate,
+                    android.media.AudioFormat.CHANNEL_IN_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_FLOAT,
+                    minBuf * 2
+                )
+            }.getOrNull()
+            if (rec == null || rec.state != android.media.AudioRecord.STATE_INITIALIZED) {
+                runCatching { rec?.release() }
+                _uiState.value = _uiState.value.copy(
+                    tx = _uiState.value.tx.copy(pttOn = false, pttError = "麦克风打不开")
+                )
+                runCatching { SdrNative.pttStop() }
+                return@launch
+            }
+            pttRecorder = rec
+            rec.startRecording()
+            val buf = FloatArray(960)   // 20ms @48k
+            try {
+                while (isActive) {
+                    val n = rec.read(buf, 0, buf.size, android.media.AudioRecord.READ_BLOCKING)
+                    if (n > 0) {
+                        SdrNative.pttPush(buf, n)
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { rec.stop() }
+                runCatching { rec.release() }
+                if (pttRecorder === rec) { pttRecorder = null }
+            }
+        }
+    }
+
+    private fun stopMic() {
+        pttJob?.cancel()
+        pttJob = null
+        runCatching { pttRecorder?.stop() }
+        runCatching { pttRecorder?.release() }
+        pttRecorder = null
+    }
+
     fun setTxListOpen(open: Boolean) {
         _uiState.value = _uiState.value.copy(
             tx = _uiState.value.tx.copy(listOpen = open)
@@ -1296,6 +1411,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        stopMic()
+        runCatching { if (SdrNative.available) SdrNative.pttStop() }
         renderJob?.cancel()
         levelJob?.cancel()
         recorders.values.forEach { runCatching { it.stop() } }
