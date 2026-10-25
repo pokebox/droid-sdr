@@ -275,6 +275,34 @@ data class TxState(
     val listOpen: Boolean = false,
     val vgaGainDb: Int = 20,
     val amp: Boolean = false,
+    /**
+     * 发射音量（0~100）：native 侧的 AGC 把麦克风语音拉到这个电平上，
+     * 太小自动放大、太大自动缩小。100% ≈ 满频偏。
+     */
+    val levelPercent: Int = 85,
+    /**
+     * 对讲发射频率微调（Hz）。
+     *
+     * HackRF 的 25MHz 晶振有 ppm 级误差，到 430MHz 就是几 kHz —— 广播 FM 有
+     * 200kHz 的余量不在乎，12.5kHz 信道的对讲机就不行了（偏出中频滤波器就是
+     * "听得到载波、听不清话"）。这个值用来补掉那点误差。
+     */
+    val freqTrimHz: Int = 0,
+    /**
+     * NFM 频偏（Hz）。对讲机的信道宽度决定它能容忍多少频偏：
+     * 12.5k 信道配 2.5k、20k 配 4k、25k 配 5k。选小了就是"信号灯亮但听不见"，
+     * 选大了就占邻道（接收端反而破音）。
+     */
+    val nfmDevHz: Int = 2_500,
+    /**
+     * CTCSS 亚音下标（0 = 关闭，其余对应 native 的 kCtcssHz）。
+     *
+     * 对讲机开了亚音接收时，只认带对应亚音的载波：没有亚音它一直是静音，
+     * 但载波灯照样会亮 —— 这是"灯亮、完全没声音"最常见的原因。
+     */
+    val ctcssIdx: Int = 0,
+    /** 发 1kHz 单音做诊断（忽略麦克风）。 */
+    val testTone: Boolean = false,
     val error: String? = null
 )
 

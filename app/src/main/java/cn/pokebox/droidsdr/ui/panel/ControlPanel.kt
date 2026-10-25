@@ -33,6 +33,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,6 +85,7 @@ import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.normalizeDb
 import cn.pokebox.droidsdr.core.vfoColor
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -1466,7 +1469,16 @@ private fun PttBar(state: SdrUiState, controller: SdrController) {
         // 三种模式的参数差得很远，说清楚现在用的是哪套，别让人以为"带宽 150k 就发 150k"
         val vfoNow = state.selectedVfo
         val hint = when (vfoNow?.mode) {
-            DemodMode.NFM -> "窄带 FM · Δf 2.5 kHz · 语音 300–3000 Hz · 占用 ≈11 kHz"
+            DemodMode.NFM -> {
+                val tone = if (state.tx.ctcssIdx > 0) " · 亚音 ${ctcssLabel(state.tx.ctcssIdx)}" else ""
+                String.format(
+                    java.util.Locale.US,
+                    "窄带 FM · Δf %.1f kHz · 语音 300–3000 Hz · 占用 ≈%.1f kHz%s",
+                    state.tx.nfmDevHz / 1000.0,
+                    (state.tx.nfmDevHz * 2.0 + 6000.0) / 1000.0,
+                    tone
+                )
+            }
             DemodMode.WFM -> "广播 FM · Δf 75 kHz · 含 19k 立体声导频（单麦克风，两声道相同）"
             DemodMode.AM, DemodMode.DSB -> "AM · 调制深度 90% · 语音 300–3000 Hz"
             null -> "先选一个通道"
@@ -1478,10 +1490,231 @@ private fun PttBar(state: SdrUiState, controller: SdrController) {
             color = c.textTertiary,
             modifier = Modifier.padding(top = 4.dp)
         )
+        // 错误要紧跟在按钮/参数下面：面板往下滚了半天才看到"麦克风打不开"就白试了
         state.tx.pttError?.let {
             Text(it, style = t.caption, color = c.warning, modifier = Modifier.padding(top = 2.dp))
         }
+
+        // ---- 发射音量（AGC 目标）----
+        // 手机麦克风的原始电平各家差 20dB 以上，直接送进调制器就是"有的听不见、
+        // 有的过调制"。这里给的是**目标**，AGC 自己往上抬或往下压。
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "发射音量 · ${state.tx.levelPercent}%",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        ValueSlider(
+            value = state.tx.levelPercent / 100f,
+            range = 0.05f..1f,
+            label = "${state.tx.levelPercent}%",
+            onChange = { controller.setTxLevel((it * 100f).roundToInt()) }
+        )
+        Text(
+            "发送时自动把语音调到这个电平：小了放大、大了压小，100% ≈ 满频偏",
+            style = t.caption,
+            color = c.textTertiary
+        )
+
+        // 只有按住说话时才有意义，平时不占地方
+        if (on) {
+            var agc by remember { mutableStateOf(floatArrayOf(-120f, -120f, 0f)) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    controller.pttStats()?.let { agc = it }
+                    delay(120)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            LevelBar(label = "麦克风", db = agc[0], muted = false)
+            Spacer(Modifier.height(4.dp))
+            LevelBar(label = "已调理", db = agc[1], muted = false)
+            Text(
+                "AGC ${String.format(java.util.Locale.US, "%+.1f dB", agc[2])}",
+                style = t.caption,
+                color = c.textTertiary,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+
+        // ---- 频率微调 ----
+        // HackRF 用 25MHz 晶振，到 430MHz 有几 kHz 误差：广播 FM 不在乎，
+        // 12.5kHz 信道的对讲机会"听得到载波、听不清话"，靠这格补掉。
+        // 步进 50Hz：8.6kHz 的偏差用它挪，100Hz 一步在窄带信道上还是偏粗。
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "TX 频率微调 · ${trimLabel(state.tx.freqTrimHz)}",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        ValueSlider(
+            value = (state.tx.freqTrimHz + 15_000) / 30_000f,
+            range = 0f..1f,
+            label = trimLabel(state.tx.freqTrimHz),
+            onChange = { controller.setTxFreqTrim(((it * 30_000f - 15_000f) / 50f).roundToInt() * 50) }
+        )
+        Text(
+            "按住说话时也能直接滑：对讲机出声的那个点就是要补的偏差（±15 kHz，50 Hz 一步）",
+            style = t.caption,
+            color = c.textTertiary
+        )
+
+        // ---- 发射功率 ----
+        // 对讲机的静噪是"载波 + 信噪比"双判据：信号够亮灯、但信噪比不够时它照样不出声。
+        // 所以这边能加就加——反正只在按住说话的几秒里发射。
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "TX 增益 · ${state.tx.vgaGainDb} dB${if (state.tx.amp) " + AMP" else ""}",
+            style = t.caption,
+            color = c.textTertiary
+        )
+        ValueSlider(
+            value = state.tx.vgaGainDb / 47f,
+            range = 0f..1f,
+            label = "${state.tx.vgaGainDb} dB",
+            onChange = { controller.setTxGain((it * 47f).toInt()) }
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallChip(
+                "AMP +14 dB",
+                active = state.tx.amp,
+                onClick = { controller.setTxAmp(!state.tx.amp) }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "对讲机灯亮却不出声时，先把增益拉满再开 AMP（近距离测试才用）",
+                style = t.caption,
+                color = c.textTertiary,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        // ---- NFM 专属：信道宽度与亚音 ----
+        // 这两项是"对讲机能亮接收灯、却一点声音都没有"的两大原因：
+        // 频偏选小了只有几百 Hz（对讲机听不见），亚音没发对则它一直静音。
+        if (vfoNow?.mode == DemodMode.NFM) {
+            Spacer(Modifier.height(10.dp))
+            Text("对讲机信道宽度", style = t.caption, color = c.textTertiary)
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                NFM_CHANNELS.forEach { (label, dev) ->
+                    SmallChip(
+                        label,
+                        active = state.tx.nfmDevHz == dev,
+                        onClick = { controller.setNfmDev(dev) }
+                    )
+                }
+            }
+            Text(
+                "选小了：信号灯亮但听不见；选大了：占邻道、接收端破音。不确定就从 12.5k 试",
+                style = t.caption,
+                color = c.textTertiary,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "CTCSS 亚音 · ${ctcssLabel(state.tx.ctcssIdx)}",
+                style = t.caption,
+                color = c.textTertiary
+            )
+            // 38 个标准频点必须是"点选"的：滑条在 38 档上手指一滑就跨三四档，
+            // 差 1.2Hz 对讲机的解码器就认不出来，等于白设。
+            val ctcssList = rememberLazyListState()
+            LaunchedEffect(state.tx.ctcssIdx) {
+                // 选中项自动滚进视野（往前留一格，别贴在左边缘）
+                ctcssList.animateScrollToItem((state.tx.ctcssIdx - 1).coerceAtLeast(0))
+            }
+            LazyRow(
+                state = ctcssList,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 4.dp)
+            ) {
+                items(CTCSS_HZ.size) { i ->
+                    SmallChip(
+                        ctcssChipLabel(i),
+                        active = state.tx.ctcssIdx == i,
+                        onClick = { controller.setCtcssIdx(i) }
+                    )
+                }
+            }
+            Text(
+                "对讲机开了亚音就必须发同一个频点，否则它一直静音（载波灯照样亮）。" +
+                    "不确定就先在对讲机上把亚音关掉",
+                style = t.caption,
+                color = c.textTertiary,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+
+        // ---- 测试音：先确认链路，再调参数 ----
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SmallChip(
+                "测试音 1 kHz",
+                active = state.tx.testTone,
+                onClick = { controller.setTestTone(!state.tx.testTone) }
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "打开后按住说话只发单音，能立刻分清是链路不通还是参数不对",
+                style = t.caption,
+                color = c.textTertiary,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
+}
+
+/**
+ * 对讲机信道宽度 → 频偏档位。
+ *
+ * 频偏取信道的 20%：再大，语音峰值 + 亚音就会溢出信道（卡森带宽 ≈ 2(Δf + fm)）。
+ */
+private val NFM_CHANNELS = listOf(
+    "12.5k" to 2_500,
+    "20k" to 4_000,
+    "25k" to 5_000
+)
+
+/**
+ * 标准 CTCSS 频点，**必须与 native 侧 ptt_mod.h 的 kCtcssHz 逐项一致**
+ * （下标就是传给 JNI 的值，改一边不改另一边就会发错亚音）。
+ */
+private val CTCSS_HZ = floatArrayOf(
+    0f,
+    67.0f, 69.3f, 71.9f, 74.4f, 77.0f, 79.7f, 82.5f, 85.4f, 88.5f, 91.5f,
+    94.8f, 97.4f, 100.0f, 103.5f, 107.2f, 110.9f, 114.8f, 118.8f, 123.0f,
+    127.3f, 131.8f, 136.5f, 141.3f, 146.2f, 151.4f, 156.7f, 162.2f, 167.9f,
+    173.8f, 179.9f, 186.2f, 192.8f, 203.5f, 210.7f, 218.1f, 225.7f, 233.6f,
+    241.8f, 250.3f
+)
+
+private fun ctcssLabel(idx: Int): String {
+    if (idx <= 0) { return "关闭" }
+    val hz = CTCSS_HZ.getOrElse(idx) { 0f }
+    return if (hz <= 0f) "关闭" else String.format(java.util.Locale.US, "%.1f Hz", hz)
+}
+
+/** 芯片里只放数字（"88.5"），带单位会把 38 个 chip 撑得太宽。 */
+private fun ctcssChipLabel(idx: Int): String {
+    if (idx <= 0) { return "关闭" }
+    val hz = CTCSS_HZ.getOrElse(idx) { 0f }
+    if (hz <= 0f) { return "关闭" }
+    return if (hz == kotlin.math.floor(hz)) {
+        String.format(java.util.Locale.US, "%.0f", hz)
+    } else {
+        String.format(java.util.Locale.US, "%.1f", hz)
+    }
+}
+
+/** 频率微调读数：0 显示"0"，其它带正负号，用 Hz/kHz 两档免得读数太长。 */
+private fun trimLabel(hz: Int): String = when {
+    hz == 0 -> "0"
+    kotlin.math.abs(hz) < 1000 -> String.format(java.util.Locale.US, "%+d Hz", hz)
+    else -> String.format(java.util.Locale.US, "%+.1f kHz", hz / 1000.0)
 }
 
 /** 列表第二行：体积 · 录制时间 · 中心频率（改了名就没有频率那段了）。 */

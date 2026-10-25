@@ -98,11 +98,43 @@ object SdrNative {
      * @param mode 0=NFM 1=WFM 2=AM。三种模式的频偏、音频带宽、预加重、
      *             是否带 19k 立体声导频都由 native 侧的 profile 决定，
      *             调用方不需要（也不应该）自己算频偏。
+     * @param level 发射音量 0~100：native 侧的 AGC 把语音拉到这个电平上，
+     *              小了自动放大、大了自动缩小，100% ≈ 满频偏。
+     * @param devHz 频偏（Hz），0 = 用该模式的默认值。对讲机 12.5k/20k/25k
+     *              信道分别对应 2500/4000/5000。
+     * @param ctcssIdx CTCSS 亚音下标（0 = 不发）。对讲机开了亚音接收时，
+     *              没有亚音就一直是静音——载波灯照亮，但一点声音都没有。
+     * @param testTone 发 1kHz 单音（忽略麦克风），用来判断链路通不通。
+     * @param trimHz 频率微调（Hz）。HackRF 晶振误差到 430MHz 有 ±8.6kHz，
+     *               比 12.5k 信道的一半还宽——偏了就是"灯亮、完全没声"。
+     *               发射中还能用 pttSetTrim 继续改。
      */
-    external fun pttStart(mode: Int, centerHz: Long, vgaGain: Int, amp: Boolean): Boolean
+    external fun pttStart(
+        mode: Int,
+        centerHz: Long,
+        vgaGain: Int,
+        amp: Boolean,
+        level: Int,
+        devHz: Int,
+        ctcssIdx: Int,
+        testTone: Boolean,
+        trimHz: Int
+    ): Boolean
+
+    /** 发射中实时改频率微调（Hz），按住说话时滑滑块就能扫到正确频点。 */
+    external fun pttSetTrim(hz: Int)
 
     /** 喂麦克风 PCM（48k 单声道，-1..1）。 */
     external fun pttPush(samples: FloatArray, count: Int)
+
+    /** 发射过程中改音量：AGC 在几十毫秒内跟到新目标。 */
+    external fun pttSetLevel(level: Int)
+
+    /**
+     * AGC 的实时状态：[0] 麦克风原始电平 [1] AGC 之后电平（dBFS）[2] 当前增益（dB）。
+     * 界面上的电平条与"AGC +12dB"就是读这个。
+     */
+    external fun pttStats(): FloatArray
 
     /** 停止发射并恢复接收。 */
     external fun pttStop()

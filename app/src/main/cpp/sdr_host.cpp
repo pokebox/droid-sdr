@@ -24,6 +24,7 @@
 
 #include <hackrf.h>
 
+#include "ptt_mod.h"
 #include "radio_engine.h"
 
 #define TAG "sdrhost"
@@ -67,94 +68,34 @@ namespace {
      * 计算量：2M 样本/秒 × (插值 + sincos) ≈ 100 MFLOPS，现代手机单核能承受。
      */
     // ---------------- PTT 调制：按模式区分的参数与音频链 ----------------
-
-    /**
-     * 三种模式的调制参数。数值取自各自的标准：
-     * NFM  —— 12.5k 信道，Δf 2.5k，语音 300~3000，6dB/oct 预加重
-     * WFM  —— 广播，Δf 75k，音频到 15k，50µs 预加重，含 19k 导频/38k 差信号/57k RDS
-     * AM   —— 语音 300~3000，调制深度 0.9
-     */
-    struct PttProfile {
-        const char* name;
-        bool fm;
-        double deviation;
-        double lpHz;
-        double hpHz;
-        double preemphUs;
-        bool stereo;     // 19k 导频 + 38k DSB
-        float amDepth;
-    };
-
-    const PttProfile kProfileNfm = { "NFM", true,  2500.0,  3000.0, 300.0, 0.0,   false, 0.0f };
-    const PttProfile kProfileWfm = { "WFM", true, 75000.0, 15000.0,  30.0, 50.0,  true,  0.0f };
-    const PttProfile kProfileAm  = { "AM",  false,      0.0,  3000.0, 300.0, 0.0,   false, 0.9f };
-
-    /** 正弦查表：19k/38k/57k 共用一个相位累加器（57k = 19k×3），省掉 2/3 的三角函数。 */
-    struct SinTable {
-        static constexpr int N = 8192;
-        float v[N];
-        SinTable() {
-            for (int i = 0; i < N; i++) {
-                v[i] = (float)sin(2.0 * M_PI * (double)i / (double)N);
-            }
-        }
-        inline float at(double phase01) const {
-            int i = (int)(phase01 * N) & (N - 1);
-            return v[i];
-        }
-    };
-    const SinTable g_sin;
-
-    /**
-     * 一阶音频链：高通 → 低通 → 预加重 → 限幅。
-     * 语音场景一阶足够，二阶的相位失真反而让声音发闷。
-     */
-    struct AudioChain {
-        double hpA = 0.0, lpA = 0.0, pre = 0.0;
-        double hpX1 = 0.0, hpY1 = 0.0, lpY1 = 0.0, preX1 = 0.0;
-
-        void setup(const PttProfile& p, double sr) {
-            hpA = 1.0 / (1.0 + 2.0 * M_PI * p.hpHz / sr);
-            lpA = 1.0 - exp(-2.0 * M_PI * p.lpHz / sr);
-            // 预加重：一阶高通，转角 f = 1/(2πτ)
-            pre = p.preemphUs > 0.0 ? exp(-1.0 / (p.preemphUs * 1e-6 * sr)) : 0.0;
-        }
-
-        inline float run(float x0, const PttProfile& p) {
-            // 高通（去直流和低频嗡声）
-            const double y1 = hpA * (hpY1 + x0 - hpX1);
-            hpX1 = x0; hpY1 = y1;
-            double x = y1;
-            // 低通
-            lpY1 += lpA * (x - lpY1);
-            x = lpY1;
-            // 预加重：一阶差分 y = x - a·x[n-1]，a = e^(-1/(τ·sr))
-            // 高频被抬起来，正好补偿接收端去加重的衰减；随后除以 (1+a) 让增益回到 1 附近
-            if (p.preemphUs > 0.0) {
-                const double px = preX1;
-                preX1 = x;
-                x = (x - pre * px) / (1.0 + pre);
-            }
-            // 限幅（FM/AM 都怕过调制）
-            float v = (float)x;
-            if (v > 1.0f) { v = 1.0f; }
-            if (v < -1.0f) { v = -1.0f; }
-            return v;
-        }
-    };
+    // 语音调理链（限带/预加重/AGC/限幅）与三套模式参数都在 ptt_mod.h 里，
+    // 单独抽出来的原因是它能脱离设备跑（见 tools/ptt_sim.cpp）。
+    using namespace pttmod;
 
     struct PttState {
         std::atomic<bool> on{false};
-        PttProfile profile = kProfileNfm;
-        AudioChain chain;
+        Profile profile = kProfileNfm;
+        VoiceChain voice;
+        TxAgc agc;
 
         std::mutex mtx;
-        std::deque<float> pcm;        // 48k 单声道，已采到的语音
+        std::deque<float> pcm;        // 48k 单声道，已调理（预加重+AGC+限幅）的语音
         std::vector<int8_t> iq;       // 2M 交错 I/Q（int8），待发
         size_t iqR = 0;
         double phase = 0.0;           // 载波相位
         double ipos = 0.0;            // 插值位置（相对 pcm 头）
         double auxPhase = 0.0;        // 19k 导频相位（38k/57k 由它倍频得到）
+        // CTCSS 亚音：对讲机开了亚音接收，没有亚音就一直是静音（灯照亮）
+        double tonePhase = 0.0;
+        double toneInc = 0.0;         // 每样本相位增量，0 = 不发亚音
+        float toneAmp = 0.0f;         // 亚音占的调制幅度（标准 15%）
+        // 1kHz 测试音：绕开麦克风，用来分清"链路不通"还是"参数不对"
+        bool testTone = false;
+        double testPhase = 0.0;
+        /** 本次发射的标称中心频率（不含微调）。pttSetTrim 用它重算 LO。 */
+        int64_t baseHz = 0;
+        /** 当前实际设给 LO 的频率，避免滑块重复触发时白写寄存器。 */
+        int64_t curHz = 0;
         std::thread worker;
     };
     PttState g_ptt;
@@ -162,8 +103,8 @@ namespace {
     /**
      * 语音队列 → 2 MS/s IQ。
      *
-     * 流程：48k 语音 → 音频链（高通/低通/预加重/限幅）→ 插值到 2 M
-     *       → [WFM: 加 19k 导频与 38k 差信号，构成复合基带] → FM/AM 调制。
+     * 流程：48k 语音（入队前已经过 band→预加重→AGC→限幅）
+     *       → 插值到 2 M → [WFM: 加 19k 导频与 38k 差信号，构成复合基带] → FM/AM 调制。
      *
      * 19k/38k 共用一个相位累加器（38k = 19k×2），查表代替 sin/cos。
      */
@@ -178,14 +119,19 @@ namespace {
             std::vector<int8_t> chunk;
             {
                 std::lock_guard<std::mutex> lk(g_ptt.mtx);
-                if (g_ptt.pcm.size() < 2400) {          // 50ms 就够，别攒太多（延迟）
-                    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+                // 测试音不看麦克风：它的意义就是"链路能不能通"，麦克风坏了也得发得出去
+                if (g_ptt.pcm.size() < 2400 && !g_ptt.testTone) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(4));   // 50ms 就够，别攒太多（延迟）
                     continue;
                 }
                 chunk.reserve((size_t)block * 2);
-                const PttProfile& p = g_ptt.profile;
+                const Profile& p = g_ptt.profile;
                 const double k = p.fm ? (2.0 * M_PI * p.deviation / kOut) : 0.0;
                 const double pilotAmp = p.stereo ? 0.09 : 0.0;   // 导频占 9%（标准 8~10%）
+                const double toneInc = g_ptt.toneInc;
+                const float toneAmp = g_ptt.toneAmp;
+                const bool testTone = g_ptt.testTone;
+                const double testInc = 1000.0 / kOut;            // 1 kHz
 
                 for (int n = 0; n < block; n++) {
                     size_t i0 = (size_t)g_ptt.ipos;
@@ -198,16 +144,29 @@ namespace {
                         g_ptt.ipos += step;
                     }
                     float x;
-                    if (p.stereo) {
+                    if (testTone) {
+                        // 调试用：不经过麦克风，直接发 1kHz 单音（70% 频偏）。
+                        // 对讲机听不到"嘟——"就是链路问题（频率/亚音/模式），
+                        // 听得见就说明链路通，问题在麦克风或语音调理。
+                        g_ptt.testPhase += testInc;
+                        if (g_ptt.testPhase >= 1.0) { g_ptt.testPhase -= 1.0; }
+                        x = 0.7f * g_sin.at(g_ptt.testPhase);
+                    } else if (p.stereo) {
                         // 手机只有一个麦克风，L == R，所以 38k 差信号为 0；
                         // 但导频照发，接收端才会切到立体声模式（两声道内容相同）
                         g_ptt.auxPhase += wfm;
                         if (g_ptt.auxPhase >= 1.0) { g_ptt.auxPhase -= 1.0; }
                         const float pilot = g_sin.at(g_ptt.auxPhase);
-                        const float sub38 = g_sin.at(g_ptt.auxPhase * 2.0);   // 差信号（此处为空）
-                        x = v * (1.0f - pilotAmp) + pilotAmp * pilot + 0.0f * sub38;
+                        x = v * (1.0f - pilotAmp) + pilotAmp * pilot;
                     } else {
                         x = v;
+                    }
+                    // 亚音单独叠在最后：测试音也**必须**带亚音，否则对讲机照样静音，
+                    // 这个诊断就白做了（它是 67~250Hz，在语音带通 300Hz 之外，互不干扰）。
+                    if (toneAmp > 0.0f) {
+                        g_ptt.tonePhase += toneInc;
+                        if (g_ptt.tonePhase >= 1.0) { g_ptt.tonePhase -= 1.0; }
+                        x = x * (1.0f - toneAmp) + toneAmp * g_sin.at(g_ptt.tonePhase);
                     }
 
                     float ii, qq;
@@ -452,13 +411,19 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txStop(JNIEnv*, jobject) {
 /**
  * 开始对讲发射。
  *
- * @param fm        true 走 FM（WFM/NFM），false 走 AM
- * @param devHz     频偏，取带宽的 40% 左右，剩下留给语音本身
- * @param centerHz  发射中心频率（= 当前通道频率）
+ * @param mode       0=NFM 1=WFM 2=AM
+ * @param centerHz   发射中心频率（= 当前通道频率 + 用户微调）
+ * @param level      发射音量 0~100：AGC 把语音拉到这个电平（100 ≈ 满频偏）
+ * @param devHz      频偏覆盖（0 = 用 profile 默认值）。对讲机 12.5k/20k/25k
+ *                   信道对应的频偏是 2.5k/4k/5k，选错了要么听不见要么占邻道。
+ * @param ctcssIdx   亚音下标（kCtcssHz 的下标，0 = 不发亚音）
+ * @param testTone   发 1kHz 单音（诊断用，忽略麦克风）
+ * @param trimHz     频率微调（Hz），补 HackRF 晶振误差。发射中还能用 pttSetTrim 改。
  */
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
-        JNIEnv*, jobject, jint mode, jlong centerHz, jint vgaGain, jboolean amp) {
+        JNIEnv*, jobject, jint mode, jlong centerHz, jint vgaGain, jboolean amp,
+        jint level, jint devHz, jint ctcssIdx, jboolean testTone, jint trimHz) {
     if (!g_dev) { LOGE("pttStart: 设备未打开"); return JNI_FALSE; }
     if (g_ptt.on.load()) { return JNI_TRUE; }
 
@@ -479,19 +444,36 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         g_ptt.iqR = 0;
         g_ptt.phase = 0.0;
         g_ptt.ipos = 0.0;
+        g_ptt.auxPhase = 0.0;
+        g_ptt.tonePhase = 0.0;
+        g_ptt.testPhase = 0.0;
     }
     // 0=NFM 1=WFM 2=AM
-    const PttProfile& prof = mode == 1 ? kProfileWfm : (mode == 2 ? kProfileAm : kProfileNfm);
+    Profile prof = mode == 1 ? kProfileWfm : (mode == 2 ? kProfileAm : kProfileNfm);
+    // 频偏允许被 UI 覆盖：不同信道宽度要不同的频偏，写死在 profile 里不够用
+    if (prof.fm && devHz > 0) { prof.deviation = (double)devHz; }
     g_ptt.profile = prof;
-    g_ptt.chain = AudioChain();
-    g_ptt.chain.setup(prof, 48000.0);
+    g_ptt.voice = VoiceChain();
+    g_ptt.voice.setup(prof, 48000.0);
+    g_ptt.agc = TxAgc();
+    g_ptt.agc.targetRms = levelToTargetRms(level);   // 100% ≈ 满频偏
+
+    // 亚音只加在 NFM 上（mode 0）：AM 没有频偏可用，WFM 是广播制式更不该带。
+    // 用户可能刚从 NFM 切到 WFM，ctcssIdx 还留着上次的值，所以这里必须按模式卡住。
+    const float ctcss = (mode == 0 && ctcssIdx > 0 && ctcssIdx < kCtcssCount)
+                        ? kCtcssHz[ctcssIdx] : 0.0f;
+    g_ptt.toneInc = ctcss > 0.0f ? (double)ctcss / 2000000.0 : 0.0;
+    g_ptt.toneAmp = ctcss > 0.0f ? kCtcssAmp : 0.0f;
+    g_ptt.testTone = (testTone == JNI_TRUE);
+    g_ptt.baseHz = (int64_t)centerHz;
+    g_ptt.curHz = (int64_t)centerHz + (int64_t)trimHz;
     g_ptt.on.store(true);
 
     if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
     g_ptt.worker = std::thread(pttWorker);
 
     hackrf_set_sample_rate(g_dev, 2000000.0);
-    hackrf_set_freq(g_dev, (uint64_t)centerHz);
+    hackrf_set_freq(g_dev, (uint64_t)((int64_t)centerHz + (int64_t)trimHz));
     hackrf_set_txvga_gain(g_dev, (uint32_t)vgaGain);
     hackrf_set_amp_enable(g_dev, amp ? 1 : 0);
 
@@ -511,9 +493,12 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         }
         return JNI_FALSE;
     }
-    LOGI("ptt start: %lld Hz, %s, dev %.0f Hz, 音频 %.0f~%.0f Hz%s",
-         (long long)centerHz, prof.name, prof.deviation, prof.hpHz, prof.lpHz,
-         prof.stereo ? "（含 19k 导频）" : "");
+    LOGI("ptt start: %lld Hz (微调 %+d), %s, dev %.0f Hz, 音频 %.0f~%.0f Hz, 预加重 %.0fµs/+%.1fdB, 音量 %d%%, 亚音 %.1f Hz%s%s",
+         (long long)((int64_t)centerHz + (int64_t)trimHz), (int)trimHz,
+         prof.name, prof.deviation, prof.hpHz, prof.lpHz,
+         prof.preemphUs, prof.preemphDb, (int)level, ctcss,
+         prof.stereo ? "（含 19k 导频）" : "",
+         g_ptt.testTone ? "（测试音 1kHz）" : "");
     return JNI_TRUE;
 }
 
@@ -528,10 +513,13 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttPush(
     while (done < count) {
         const int n = std::min((int)(sizeof(tmp) / sizeof(tmp[0])), count - done);
         env->GetFloatArrayRegion(samples, done, n, tmp);
-        // 音频链必须在 48k 域跑：系数是按 48k 算的，放到 2M 域会让截止频率偏 41 倍
-        for (int i = 0; i < n; i++) {
-            g_ptt.pcm.push_back(g_ptt.chain.run(tmp[i], g_ptt.profile));
-        }
+        // 全部在 48k 域跑：系数是按 48k 算的，放到 2M 域会让截止频率偏 41 倍。
+        // 顺序是 限带 → 预加重 → AGC → 软限幅：
+        // AGC 放在预加重之后，它测到的才是真正送进调制器的信号，频偏才可预测。
+        for (int i = 0; i < n; i++) { tmp[i] = g_ptt.voice.band(tmp[i]); }
+        for (int i = 0; i < n; i++) { tmp[i] = g_ptt.voice.emphasis(tmp[i]); }
+        g_ptt.agc.process(tmp, n, 48000.0);
+        for (int i = 0; i < n; i++) { g_ptt.pcm.push_back(softLimit(tmp[i])); }
         done += n;
     }
     // 语音缓冲封顶 1 秒，防止采集端跑飞把内存撑大
@@ -563,6 +551,50 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttActive(JNIEnv*, jobject) {
     return g_ptt.on.load() ? JNI_TRUE : JNI_FALSE;
+}
+
+/**
+ * 发射音量（0~100）：AGC 的目标电平。
+ *
+ * 具体是"拉到满频偏的百分之多少"：NFM 满频偏 2.5kHz，75% 就是语音峰值约 1.9kHz，
+ * 留一点余量给齿音和爆破音。发射过程中也能改，AGC 会在 20~250ms 内跟上。
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttSetLevel(JNIEnv*, jobject, jint level) {
+    std::lock_guard<std::mutex> lk(g_ptt.mtx);
+    g_ptt.agc.targetRms = levelToTargetRms(level);
+}
+
+/**
+ * 发射中实时改频率（Hz，相对标称中心频率）。
+ *
+ * 为什么需要：HackRF 用 25MHz 晶振，20ppm 在 430MHz 就是 ±8.6kHz ——
+ * 比 12.5k 信道的一半还宽。找正确频点时如果只能"松手→改→再按"，
+ * 扫一遍要按十几次；这里直接重设 LO，按住不放滑滑块就能听对讲机
+ * 什么时候出声。（代价是每次改频有 PLL 重锁的轻微瞬态，扫频够用。）
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttSetTrim(JNIEnv*, jobject, jint hz) {
+    if (!g_dev || !g_ptt.on.load()) { return; }
+    const int64_t want = g_ptt.baseHz + (int64_t)hz;
+    if (want == g_ptt.curHz) { return; }     // 滑块会连续触发，频率没变就别写
+    g_ptt.curHz = want;
+    hackrf_set_freq(g_dev, (uint64_t)want);
+}
+
+/** AGC 状态：[0] 输入电平 dBFS [1] AGC 之后 dBFS [2] 当前增益 dB。 */
+JNIEXPORT jfloatArray JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttStats(JNIEnv* env, jobject) {
+    jfloat v[3];
+    {
+        std::lock_guard<std::mutex> lk(g_ptt.mtx);
+        v[0] = g_ptt.agc.inRmsDb;
+        v[1] = g_ptt.agc.outRmsDb;
+        v[2] = g_ptt.agc.gainDb;
+    }
+    jfloatArray arr = env->NewFloatArray(3);
+    if (arr) { env->SetFloatArrayRegion(arr, 0, 3, v); }
+    return arr;
 }
 
 JNIEXPORT jfloat JNICALL

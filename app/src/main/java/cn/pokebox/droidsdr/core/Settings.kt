@@ -65,6 +65,37 @@ class Settings(context: Context) {
         get() = sp.getFloat("lastRfSquelchDb", -120f)
         set(v) = sp.edit().putFloat("lastRfSquelchDb", v).apply()
 
+    // ---- 发射（IQ 回放 + 对讲）----
+    // 增益是跟着天线/距离调的，每次重开都要重新找一遍太麻烦，存下来
+
+    var txVgaGainDb: Int
+        get() = sp.getInt("txVgaGain", 20)
+        set(v) = sp.edit().putInt("txVgaGain", v.coerceIn(0, 47)).apply()
+
+    var txAmp: Boolean
+        get() = sp.getBoolean("txAmp", false)
+        set(v) = sp.edit().putBoolean("txAmp", v).apply()
+
+    /** 发射音量（AGC 目标电平，0~100）。 */
+    var txLevelPercent: Int
+        get() = sp.getInt("txLevel", 85)
+        set(v) = sp.edit().putInt("txLevel", v.coerceIn(5, 100)).apply()
+
+    /** 对讲发射频率微调（Hz）。 */
+    var txFreqTrimHz: Int
+        get() = sp.getInt("txFreqTrim", 0)
+        set(v) = sp.edit().putInt("txFreqTrim", v.coerceIn(-15_000, 15_000)).apply()
+
+    /** NFM 频偏（Hz）：12.5k 信道 2500、20k 4000、25k 5000。 */
+    var txNfmDevHz: Int
+        get() = sp.getInt("txNfmDev", 2_500)
+        set(v) = sp.edit().putInt("txNfmDev", v.coerceIn(1_000, 7_500)).apply()
+
+    /** CTCSS 亚音下标（0 = 关闭）。对讲机开了亚音就必须发。 */
+    var txCtcssIdx: Int
+        get() = sp.getInt("txCtcss", 0)
+        set(v) = sp.edit().putInt("txCtcss", v.coerceIn(0, 39)).apply()
+
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
@@ -164,6 +195,13 @@ class Settings(context: Context) {
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
         sp.putString("recordTreeUri", state.recordTreeUri.orEmpty())
         sp.putString("recordTreeLabel", state.recordTreeLabel)
+        // 发射参数：对讲音量与频率微调是"调到能用"之后不想再调一遍的东西
+        sp.putInt("txVgaGain", state.tx.vgaGainDb)
+        sp.putBoolean("txAmp", state.tx.amp)
+        sp.putInt("txLevel", state.tx.levelPercent)
+        sp.putInt("txFreqTrim", state.tx.freqTrimHz)
+        sp.putInt("txNfmDev", state.tx.nfmDevHz)
+        sp.putInt("txCtcss", state.tx.ctcssIdx)
         // 通道快照：断开时 state.vfos 会被清空，那种情况不能覆盖——
         // 否则用户拔一次设备，下次启动就"一个通道都没有"了
         if (state.vfos.isNotEmpty()) {
@@ -206,7 +244,15 @@ class Settings(context: Context) {
             autoBandPlan = autoBandPlan,
             bookmarks = bookmarks,
             recordTreeUri = recordTreeUri.ifEmpty { null },
-            recordTreeLabel = recordTreeLabel
+            recordTreeLabel = recordTreeLabel,
+            tx = TxState(
+                vgaGainDb = txVgaGainDb,
+                amp = txAmp,
+                levelPercent = txLevelPercent,
+                freqTrimHz = txFreqTrimHz,
+                nfmDevHz = txNfmDevHz,
+                ctcssIdx = txCtcssIdx
+            )
         )
     }
 

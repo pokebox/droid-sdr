@@ -712,7 +712,20 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }
 
         val ok = runCatching {
-            SdrNative.pttStart(modeId, vfo.freqHz, st.tx.vgaGainDb, st.tx.amp)
+            // 频偏档位只对 NFM 生效：WFM 必须保持 75k，传 2500 过去整条广播就废了
+            val dev = if (vfo.mode == DemodMode.NFM) st.tx.nfmDevHz else 0
+            // 频率微调只作用于对讲：IQ 回放必须严格按文件头里的中心频率发
+            SdrNative.pttStart(
+                modeId,
+                vfo.freqHz,
+                st.tx.vgaGainDb,
+                st.tx.amp,
+                st.tx.levelPercent,
+                dev,
+                st.tx.ctcssIdx,
+                st.tx.testTone,
+                st.tx.freqTrimHz
+            )
         }.getOrDefault(false)
         if (!ok) {
             _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttError = "发射启动失败"))
@@ -796,10 +809,71 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun setTxGain(db: Int) {
         _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(vgaGainDb = db.coerceIn(0, 47)))
+        persist()
+    }
+
+    /**
+     * 发射音量（0~100）：AGC 的目标电平。
+     *
+     * 发射中也能调——native 侧的 AGC 会在几十毫秒内跟到新目标，
+     * 所以"按住说话"的当下就能听出差别，不用松手再试。
+     */
+    fun setTxLevel(percent: Int) {
+        val p = percent.coerceIn(5, 100)
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(levelPercent = p))
+        if (SdrNative.available && _uiState.value.tx.pttOn) {
+            runCatching { SdrNative.pttSetLevel(p) }
+        }
+        persist()
+    }
+
+    /**
+     * 对讲发射频率微调（±15kHz）：用来补 HackRF 的晶振误差。
+     *
+     * 正在发射时直接改 LO，不用松手重按——找正确频点时按住不放滑滑块，
+     * 对讲机什么时候出声那个点就是要补的偏差。
+     */
+    fun setTxFreqTrim(hz: Int) {
+        val v = hz.coerceIn(-15_000, 15_000)
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(freqTrimHz = v))
+        if (SdrNative.available && _uiState.value.tx.pttOn) {
+            runCatching { SdrNative.pttSetTrim(v) }
+        }
+        persist()
+    }
+
+    /**
+     * NFM 频偏档位：跟着对讲机的信道宽度走（12.5k/20k/25k → 2.5k/4k/5k）。
+     *
+     * 下一轮按 PTT 才生效——频偏在 pttStart 时算进调制系数，改配置需要重开。
+     */
+    fun setNfmDev(hz: Int) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(nfmDevHz = hz.coerceIn(1_000, 7_500)))
+        persist()
+    }
+
+    /** CTCSS 亚音下标（0 = 关闭）。同样在下次 pttStart 生效。 */
+    fun setCtcssIdx(idx: Int) {
+        // 上界是 38（0=关闭 + 38 个 EIA 频点），写成 39 会滑到一个空档：
+        // 界面显示"关闭"、native 侧按越界拒发，等于悄悄不发亚音。
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(ctcssIdx = idx.coerceIn(0, 38)))
+        persist()
+    }
+
+    /** 1kHz 测试音：只影响下一次按住说话。 */
+    fun setTestTone(on: Boolean) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(testTone = on))
+    }
+
+    /** AGC 实时状态：[0] 输入 [1] 输出（dBFS）[2] 增益（dB）；没在发射时返回 null。 */
+    fun pttStats(): FloatArray? {
+        if (!SdrNative.available || !_uiState.value.tx.pttOn) { return null }
+        return runCatching { SdrNative.pttStats() }.getOrNull()
     }
 
     fun setTxAmp(on: Boolean) {
         _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(amp = on))
+        persist()
     }
 
     /**
