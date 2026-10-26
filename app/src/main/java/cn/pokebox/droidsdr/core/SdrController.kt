@@ -1535,8 +1535,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun recallBookmark(b: Bookmark) {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return
-        // 书签里存的是精确频率，回访时不应被粒度吸附
-        setVfoFreq(vfo.id, b.frequencyHz, snap = false)
+        // 书签里存的是精确频率，回访时不应被粒度吸附；
+        // 模式也以书签为准，所以这里要关掉频段表自动选模式——否则会先切一次自动模式，
+        // 紧接着再切书签模式，白重建两遍解调链。
+        setVfoFreq(vfo.id, b.frequencyHz, snap = false, autoMode = false)
         setVfoMode(vfo.id, b.mode)
     }
 

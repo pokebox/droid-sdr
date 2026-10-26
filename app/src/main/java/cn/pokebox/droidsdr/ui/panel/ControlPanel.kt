@@ -445,6 +445,16 @@ fun VfoPanel(
                 enabled = vfo.mode.minBw != vfo.mode.maxBw,
                 onChange = { controller.setVfoBandwidth(vfo.id, it.toInt()) }
             )
+            // 带宽到顶时通道滤波器会把邻台一起放进来（WFM 250k 时通道 ±122.5k，
+            // 而电台间隔只有 100k）。这时听到"两种声音"不是模式的问题，是带宽的问题。
+            if (vfo.mode.maxBw > vfo.mode.minBw && vfo.bandwidthHz >= vfo.mode.maxBw * 95 / 100) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "已接近该模式上限：邻台会一起被解调进来（听到叠加的声音就把带宽调小）",
+                    style = SdrTheme.type.caption,
+                    color = SdrTheme.colors.warning
+                )
+            }
         }
         PttBar(state, controller)
 

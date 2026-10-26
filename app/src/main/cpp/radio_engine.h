@@ -86,6 +86,13 @@ public:
 
     bool init(const std::string& root);
     void shutdown();
+    /**
+     * 拆掉所有通道链（并清空列表）。
+     *
+     * 断开/重连时必须走这里：链是独立线程，只停喂数据的话它们还在跑，
+     * 下一次 connect 再建一套就会出现"同一频率两条链同时出声"。
+     */
+    void removeAllVfos();
 
     void setSampleRate(double sr);
     void setCenter(double hz);

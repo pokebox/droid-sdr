@@ -648,7 +648,18 @@ Java_cn_pokebox_droidsdr_core_SdrNative_release(JNIEnv*, jobject) {
     if (g_rxRunning.exchange(false) && g_dev) {
         hackrf_stop_rx(g_dev);
     }
+    // 三件事，缺一不可：
+    //   1. stop()        停喂数据线程
+    //   2. removeAllVfos 拆掉各通道的解调链 —— 它们是独立线程，不拆就会一直活着，
+    //                    下次 initialize 再建一套链就变成"同频两条链同时出声"
+    //                    （听感：切换模式后两种解调叠在一起）
+    //   3. stopRecord    收掉 IQ 录制，不然文件句柄一直开着
+    // 但**不能**用 shutdown()：它会把引擎实例整个释放掉，而 initialize() 有
+    // `g_initialized` 守卫，第二次不会重新 init —— 之后 start() 拿不到 _impl，
+    // 表现为"连着但没声音、也没有 status 日志"。
     sdr::Engine::get().stop();
+    sdr::Engine::get().removeAllVfos();
+    sdr::Engine::get().stopRecord();
     if (g_dev) {
         int r = hackrf_close(g_dev);
         g_dev = nullptr;

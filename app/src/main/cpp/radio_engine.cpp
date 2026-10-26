@@ -79,6 +79,13 @@ struct DelayLine {
         frames.store(f);
     }
 
+    /** 丢掉已缓存的历史样本（换链时用），延迟帧数设置保持不变。 */
+    void flush() {
+        std::lock_guard<std::mutex> lk(mtx);
+        std::fill(buf.begin(), buf.end(), (int16_t)0);
+        w = 0;
+    }
+
     /** 就地延迟：读旧样本 → 输出 → 再写入新样本（两趟，避免延迟小于一块时读到刚写的数据）。 */
     void process(dsp::stereo_t* io, int count, dsp::stereo_t* scratch) {
         const int d = frames.load();
@@ -159,6 +166,21 @@ struct AudioRing {
         std::lock_guard<std::mutex> lk(mtx);
         head = 0;
         fill = 0;
+        std::fill(buf.begin(), buf.end(), (int16_t)0);
+    }
+
+    /**
+     * 清空并重新对齐时间轴。
+     *
+     * 换解调链时必须调用：环里还压着旧链的音频（最多 0.5 s），
+     * 不清的话切完模式头几帧仍然是"上一个模式的声音"，很容易被当成
+     * "两个解调叠在一起"。pushed 接回当前播放位置，避免时间轴跳变。
+     */
+    void flushRing(uint64_t timeline) {
+        std::lock_guard<std::mutex> lk(mtx);
+        head = 0;
+        fill = 0;
+        pushed = timeline;
         std::fill(buf.begin(), buf.end(), (int16_t)0);
     }
 
@@ -431,6 +453,36 @@ double deempTau(int mode) {
     return DEEMP_TAUS[mode];
 }
 
+/** 各解调模式的 IF 采样率。rebuildVfo 与 setVfoBandwidth 必须用同一份，别再抄一遍。 */
+double ifRateForMode(int mode) {
+    switch (mode) {
+        case DEMOD_WFM: return 250000.0;
+        case DEMOD_AM: return 15000.0;
+        case DEMOD_DSB:
+        case DEMOD_USB:
+        case DEMOD_LSB: return 24000.0;
+        case DEMOD_CW: return 3000.0;
+        case DEMOD_RAW: return 48000.0;
+        default: return 50000.0;
+    }
+}
+
+/**
+ * 通道滤波器的实际带宽上限。
+ *
+ * `RxVFO` 里 `filterNeeded = (bandwidth != outSamplerate)`：带宽正好等于 IF 采样率时
+ * 通道滤波器会被**整体旁路**。注意这不是 bug —— 旁路后的有效带宽就是整个 ±sr/2，
+ * 与"按标称带宽建一个滤波器"是同一件事，实测频响也一致。
+ *
+ * 之所以还是留 2% 余量：NFM/AM/WFM 的带宽上限恰好等于各自的 IF 采样率
+ * （50k / 15k / 250k），拖到最大时会切到"无滤波器"那条代码路径，此时
+ * `deviation = bw/2` 与滤波器不再对应，同一档带宽在不同采样率下行为也不一致。
+ * 钳一下只保留一条路径，代价是上限比标称小 2%，对听感没有影响。
+ */
+double channelBandwidth(double requested, double ifRate) {
+    return std::min(requested, ifRate * 0.98);
+}
+
 }  // namespace
 
 /** 单条 VFO 链。成员顺序即创建顺序，析构自动逆序释放。 */
@@ -450,6 +502,10 @@ struct Engine::Vfo {
     dsp::sink::Handler<uint8_t>* rdsSink = nullptr;
     /** 每次重建都换一个新的解码器：换台之后不该还挂着上一个台的节目名。 */
     rds::Decoder* rdsDec = nullptr;
+    /** RDS 硬判符号计数（1187.5 bit/s）。为 0 说明 57k 支路没通，不是电台不发。 */
+    std::atomic<uint32_t> rdsSymbols{0};
+    /** RDSDemod 输出块计数（用来区分"没有数据"和"数据里没符号"）。 */
+    std::atomic<uint32_t> rdsBlocks{0};
     // ---- AF 链 ----
     dsp::multirate::RationalResampler<dsp::stereo_t>* afResamp = nullptr;
     dsp::filter::FIR<dsp::stereo_t, float>* hpf = nullptr;
@@ -549,7 +605,14 @@ Engine& Engine::get() {
 }
 
 bool Engine::init(const std::string&) {
-    if (_inited.exchange(true)) { return true; }
+    if (_inited.exchange(true)) {
+        // 二次 initialize：上一次会话没走 release/shutdown 时，旧通道链还在跑
+        // （只停过喂数据线程）。这里必须先拆干净，否则新连接会叠在旧链之上，
+        // 表现为同一频率听到两种解调。
+        LOGW("engine init: 引擎已在运行，先拆掉残留的通道链");
+        removeAllVfos();
+        return true;
+    }
     for (int i = 0; i < 256; i++) {
         kIqToFloat[i] = (i < 128 ? (float)i : (float)(i - 256)) / 128.0f;
     }
@@ -560,15 +623,21 @@ bool Engine::init(const std::string&) {
     return true;
 }
 
+void Engine::removeAllVfos() {
+    std::lock_guard<std::mutex> feedLock(_feedMtx);
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) { v->destroy(); }
+    _vfos.clear();
+    _liveVfos.store(0);
+    _audioClock = 0;
+    LOGI("所有通道链已拆除");
+}
+
 void Engine::shutdown() {
     if (!_inited.exchange(false)) { return; }
     stop();
     stopRecord();
-    {
-        std::lock_guard<std::mutex> lk(_vfoMtx);
-        for (auto& v : _vfos) { v->destroy(); }
-        _vfos.clear();
-    }
+    removeAllVfos();
     if (_impl) {
         {
             std::lock_guard<std::mutex> lk(_impl->qMtx);
@@ -809,6 +878,20 @@ void Engine::publishFft(const float* iq, int count) {
              _center.load(), _sampleRate.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
              (unsigned long long)dropped, _audioUnderruns.load(), afill, afillSpread,
              (unsigned long long)aproduced);
+        // 每条通道的 (模式, 带宽) 一起打出来：出"两种声音叠在一起"这类问题时，
+        // 先看这里是一条通道还是两条，以及带宽是不是顶到了会旁路滤波器的值。
+        {
+            std::lock_guard<std::mutex> vl(_vfoMtx);
+            for (auto& v : _vfos) {
+                LOGI("  vfo %d: mode=%d bw=%.0f(实际%.0f) freq=%.0f st=%d lp=%d hp=%d rds=%d sym=%u blk=%u",
+                     v->id, v->p.mode, v->p.bandwidthHz,
+                     channelBandwidth(v->p.bandwidthHz, ifRateForMode(v->p.mode)), v->p.freqHz,
+                     v->p.stereo ? 1 : 0, v->p.lowPass ? 1 : 0, v->p.highPass ? 1 : 0,
+                     v->p.rds ? 1 : 0,
+                     v->rdsSymbols.load(std::memory_order_relaxed),
+                     v->rdsBlocks.load(std::memory_order_relaxed));
+            }
+        }
     }
 }
 
@@ -874,19 +957,13 @@ void Engine::rebuildVfo(Vfo* v) {
     const double sr = _sampleRate.load();
     const double offset = v->p.freqHz - _center.load();
 
-    double ifRate = 50000.0;
-    switch (v->p.mode) {
-        case DEMOD_WFM: ifRate = 250000.0; break;
-        case DEMOD_AM: ifRate = 15000.0; break;
-        case DEMOD_DSB:
-        case DEMOD_USB:
-        case DEMOD_LSB: ifRate = 24000.0; break;
-        case DEMOD_CW: ifRate = 3000.0; break;
-        case DEMOD_RAW: ifRate = AUDIO_SAMPLE_RATE; break;
-        default: ifRate = 50000.0; break;
+    const double ifRate = ifRateForMode(v->p.mode);
+    // 通道带宽必须小于 IF 采样率，否则 RxVFO 会把通道滤波器整个旁路（见 channelBandwidth）
+    double bw = (v->p.mode == DEMOD_RAW) ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+    if (v->p.mode != DEMOD_RAW && bw < v->p.bandwidthHz - 1.0) {
+        LOGW("vfo %d: 带宽 %.0f 达到该模式上限，按 %.0f 处理（避免切到 RxVFO 的无滤波器路径）",
+             v->id, v->p.bandwidthHz, bw);
     }
-    double bw = std::min(v->p.bandwidthHz, ifRate);
-    if (v->p.mode == DEMOD_RAW) { bw = ifRate; }
 
     v->rx = new dsp::channel::RxVFO();
     v->rx->init(&v->in, sr, ifRate, bw, offset);
@@ -899,12 +976,16 @@ void Engine::rebuildVfo(Vfo* v) {
     v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz));
 
     switch (v->p.mode) {
-        case DEMOD_WFM:
-            // 参数顺序照抄上游 WFM 解调器：deviation=bw/2、立体声、低通、RDS。
-            // 立体声/低通默认都为 true，与 SDR++ 的默认勾选状态一致。
-            v->demod = new dsp::demod::BroadcastFM(nullptr, bw / 2.0, ifRate,
-                                                   v->p.stereo, v->p.lowPass, v->p.rds);
+        case DEMOD_WFM: {
+            // 必须用 init() 显式传 6 个参数，**不能**用构造函数：
+            // 上游的 BroadcastFM(...) 只把前 5 个转给 init()，rdsOut 被丢掉了
+            // （`init(in, dev, sr, stereo, lowPass)`），结果 rdsOut 恒为 false，
+            // RDS 支路一个样本都收不到。上游 radio 模块也是自己调 init()。
+            auto* bfm = new dsp::demod::BroadcastFM();
+            bfm->init(nullptr, bw / 2.0, ifRate, v->p.stereo, v->p.lowPass, v->p.rds);
+            v->demod = bfm;
             break;
+        }
         case DEMOD_AM:
             // SDR++ 的 AM 模块默认 carrierAgc = false，即 AUDIO AGC，这里保持一致
             v->demod = new dsp::demod::AM<dsp::stereo_t>(
@@ -948,6 +1029,8 @@ void Engine::rebuildVfo(Vfo* v) {
     if (v->p.mode == DEMOD_WFM && v->p.rds) {
         auto* bfm = static_cast<dsp::demod::BroadcastFM*>(v->demod);
         v->rdsDec = new rds::Decoder();
+        v->rdsSymbols.store(0);
+        LOGI("vfo %d: RDS 支路已建立", v->id);
         v->rdsDemod = new RDSDemod();
         v->rdsDemod->init(&bfm->rdsOut, false);
         v->rdsSink = new dsp::sink::Handler<uint8_t>();
@@ -985,6 +1068,12 @@ void Engine::rebuildVfo(Vfo* v) {
     if (v->hpf) { v->hpf->start(); }
     v->deemp->start();
     v->sink->start();
+
+    // 新链从"当前播放位置"重新起算：环里旧模式的残留必须丢掉，
+    // 否则切完模式还能听到上一段（最多 0.5 s），像是两条链在同时出声。
+    v->audio.flushRing(_audioClock);
+    v->delay.flush();
+    v->gate = 1.0f;   // 静噪增益归位，别把上一段的渐变带过来
 }
 
 void Engine::setVfoFreq(int id, double hz) {
@@ -1015,15 +1104,18 @@ void Engine::setVfoBandwidth(int id, double hz) {
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
         v->p.bandwidthHz = hz;
-        // RxVFO 的通带与 demod 的带宽必须同步，否则滤波器通带和检波器对不上
-        if (v->rx) { v->rx->setBandwidth(hz); }
+        // RxVFO 的通带与 demod 的带宽必须同步，否则滤波器通带和检波器对不上。
+        // 两者都要用**钳过**的带宽，免得带宽正好等于 IF 采样率时切到 RxVFO 的无滤波器路径。
+        const double ifRate = ifRateForMode(v->p.mode);
+        const double bw = (v->p.mode == DEMOD_RAW) ? ifRate : channelBandwidth(hz, ifRate);
+        if (v->rx) { v->rx->setBandwidth(bw); }
         switch (v->p.mode) {
-            case DEMOD_NFM: if (auto* d = dynamic_cast<dsp::demod::FM<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(hz); } break;
-            case DEMOD_WFM: if (auto* d = dynamic_cast<dsp::demod::BroadcastFM*>(v->demod)) { d->setDeviation(hz / 2.0); } break;
-            case DEMOD_AM: if (auto* d = dynamic_cast<dsp::demod::AM<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(hz); } break;
-            case DEMOD_USB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(hz); } break;
-            case DEMOD_LSB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(hz); } break;
-            case DEMOD_DSB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(hz); } break;
+            case DEMOD_NFM: if (auto* d = dynamic_cast<dsp::demod::FM<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
+            case DEMOD_WFM: if (auto* d = dynamic_cast<dsp::demod::BroadcastFM*>(v->demod)) { d->setDeviation(bw / 2.0); } break;
+            case DEMOD_AM: if (auto* d = dynamic_cast<dsp::demod::AM<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
+            case DEMOD_USB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
+            case DEMOD_LSB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
+            case DEMOD_DSB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
             default: break;
         }
         return;
@@ -1295,7 +1387,9 @@ float Engine::vfoLevel(int id) {
 /** RDS 符号流：每字节 1 bit，直接喂给上游的 rds::Decoder（内部逐块做 CRC 与组解析）。 */
 static void rdsHandler(uint8_t* data, int count, void* ctx) {
     auto* v = static_cast<Engine::Vfo*>(ctx);
+    v->rdsBlocks.fetch_add(1, std::memory_order_relaxed);
     if (count <= 0 || !v->rdsDec) { return; }
+    v->rdsSymbols.fetch_add((uint32_t)count, std::memory_order_relaxed);
     v->rdsDec->process(data, count);
 }
 
