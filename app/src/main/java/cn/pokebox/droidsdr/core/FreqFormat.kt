@@ -44,6 +44,22 @@ object FreqFormat {
     }
 
     /**
+     * 带单位的频率读数：按量级自动切 kHz / MHz / GHz。
+     *
+     * 书签列表只写 `439.600` 的话，用户分不清是 MHz 还是 kHz——尤其短波
+     * 7.074 MHz 与对讲 439.600 MHz 混在一个列表里时。
+     *
+     * 精度：kHz 取到 100 Hz（530 kHz / 100.8 kHz，尾零去掉），
+     * MHz 与 GHz 固定 3 位小数——频率读数习惯定点，`433.920 MHz` 比 `433.92 MHz`
+     * 更像仪表，也和顶部大读数一致。
+     */
+    fun withUnit(hz: Long): String = when {
+        hz < 1_000_000L -> trimZeros(hz / 1_000.0) + " kHz"
+        hz < 1_000_000_000L -> String.format(Locale.US, "%.3f MHz", hz / 1_000_000.0)
+        else -> String.format(Locale.US, "%.3f GHz", hz / 1_000_000_000.0)
+    }
+
+    /**
      * 带宽显示，最多一位小数。
      *
      * 带宽是要"调到整数"的参数（12.5k / 150k / 2.8k / 200 Hz 都是标准值），

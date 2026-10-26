@@ -26,3 +26,6 @@ app/src/main/jniLibs/
 
 # 主机侧测试工具的可执行文件
 tools/*.exe
+
+# 真机验证截图（本机调试产物，不入库；docs/ 下的 *.md 文档照常入库）
+docs/*.png

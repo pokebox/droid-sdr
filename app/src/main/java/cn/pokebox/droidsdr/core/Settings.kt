@@ -117,23 +117,20 @@ class Settings(context: Context) {
         get() = sp.getBoolean("darkTheme", true)
         set(v) = sp.edit().putBoolean("darkTheme", v).apply()
 
-    /** 书签用一行一条的文本存，避免为几个字段引 JSON 依赖。 */
+    /**
+     * 书签用一行一条的文本存，避免为几个字段引 JSON 依赖。
+     *
+     * 编解码在 [BookmarkCodec]（纯函数、可在 JVM 单测里断言）：7 个字段的往返、
+     * 4/5/6 字段旧格式的解析、旧版自动频率名迁移成空标题，都在那边一起测。
+     */
     var bookmarks: List<Bookmark>
-        get() = sp.getString("bookmarks", "")
-            .orEmpty()
-            .lineSequence()
-            .mapNotNull { line ->
-                val p = line.split('\u0001')
-                if (p.size < 4) return@mapNotNull null
-                val id = p[0].toLongOrNull() ?: return@mapNotNull null
-                val hz = p[1].toLongOrNull() ?: return@mapNotNull null
-                Bookmark(id, hz, p[2], DemodMode.fromId(p[3]))
-            }
-            .toList()
-        set(v) = sp.edit().putString(
-            "bookmarks",
-            v.joinToString("\n") { "${it.id}\u0001${it.frequencyHz}\u0001${it.name}\u0001${it.mode.id}" }
-        ).apply()
+        get() = BookmarkCodec.decode(sp.getString("bookmarks", "").orEmpty())
+        set(v) = sp.edit().putString("bookmarks", BookmarkCodec.encode(v)).apply()
+
+    /** 书签文件夹（一行一条 `id\1name`）。 */
+    var bookmarkFolders: List<BookmarkFolder>
+        get() = BookmarkCodec.decodeFolders(sp.getString("bookmarkFolders", "").orEmpty())
+        set(v) = sp.edit().putString("bookmarkFolders", BookmarkCodec.encodeFolders(v)).apply()
 
     /**
      * 上次开着的通道。启动时按这份快照重建，而不是"永远只开一个"。
@@ -229,6 +226,7 @@ class Settings(context: Context) {
         }
         sp.apply()
         this.bookmarks = state.bookmarks
+        this.bookmarkFolders = state.bookmarkFolders
     }
 
     /** 启动时把存下来的参数还原成初始状态。 */
@@ -254,6 +252,7 @@ class Settings(context: Context) {
             ),
             autoBandPlan = autoBandPlan,
             bookmarks = bookmarks,
+            bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },
             recordTreeLabel = recordTreeLabel,
             tx = TxState(

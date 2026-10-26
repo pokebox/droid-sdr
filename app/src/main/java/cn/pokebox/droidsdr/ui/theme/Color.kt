@@ -81,7 +81,15 @@ val DarkColors = SdrColors(
     textSecondary = Color(0xFF98A3B0),
     textTertiary = Color(0xFF78838F),
     textHint = Color(0xFF8A94A0),
-    textDisabled = Color(0xFF454E5A),
+    // 禁用态文字。**两套皮肤故意不同源，别拿"一致性"把它们统一成同一个公式**：
+    //   · 暗色：#78838F @40% over bgSurfaceRaised #1A2029 的合成值
+    //     R 0.4*0x78+0.6*0x1A=0x40、G 0.4*0x83+0.6*0x20=0x48、B 0.4*0x8F+0.6*0x29=0x52 → #404852
+    //     对 #1A2029 的对比度 2.4:1，成立。
+    //   · 亮色：#404852 这个公式值在 #FFFFFF 上只有 1.68:1，低于"禁用文字 ≥ 2.0:1"的下限
+    //     （用户找不到"这里有个按钮，只是点不动"），所以取刚好过线的截断值 #A8B2BE（2.15:1）。
+    // 为什么下限是 2.0 而不是 WCAG 的 4.5：WCAG 1.4.3 豁免 inactive 组件——
+    // 禁用态不需要"读得清"，只需要"找得到"。同理禁用态也不得与 textTertiary 同色。
+    textDisabled = Color(0xFF404852),
     textOnAccent = Color(0xFF06121A),
 
     accentPrimary = Color(0xFF58C8E8),
@@ -119,6 +127,8 @@ val LightColors = SdrColors(
     textSecondary = Color(0xFF4C5766),
     textTertiary = Color(0xFF6B7684),
     textHint = Color(0xFF63707E),
+    // 见暗色 textDisabled 的注释：这里故意**不是**叠色公式值（那会是 #C4C8CE，仅 1.68:1），
+    // 而是"禁用文字对 bgSurfaceRaised ≥ 2.0:1"的截断值。
     textDisabled = Color(0xFFA8B2BE),
     textOnAccent = Color(0xFFFFFFFF),
 
@@ -136,6 +146,24 @@ val LightColors = SdrColors(
 
     isDark = false
 )
+
+/**
+ * 禁用态按钮要不要额外画 1dp 边框。
+ *
+ * 亮色皮肤下 `bgSurfaceRaised` 与 `bgBase` 都是近白（#FFFFFF / #FFFFFF），
+ * 禁用按钮把底色换成 bgSurfaceRaised 之后**轮廓直接消失**——那时不只是文字变淡，
+ * 而是"按钮没了"。所以亮度差 < 4% 时一律补 1dp `borderDefault` 把边界画出来。
+ *
+ * 暗色不补：`#1A2029` 与 `#0B0D10` 约 7.7% 的 sRGB 亮度差已经够读出边界，
+ * 再加框只会显脏。
+ *
+ * 用 sRGB 三通道均值而不是线性 luminance：后者在深色区被压得过小，
+ * 会把"暗色其实看得出边界"误判成需要描边。
+ */
+fun SdrColors.disabledButtonNeedsBorder(): Boolean {
+    fun avg(c: Color): Float = (c.red + c.green + c.blue) / 3f
+    return kotlin.math.abs(avg(bgSurfaceRaised) - avg(bgBase)) < 0.04f
+}
 
 /**
  * 图表层颜色。与皮肤解耦：频谱容器在亮色皮肤下仍然是暗岛（#05070A），

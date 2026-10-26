@@ -229,11 +229,29 @@ data class RecordingState(
     val copyFailed: Boolean = false
 )
 
+/**
+ * 一个书签。
+ *
+ * [name] 的语义是**用户可编辑的短标题**（≤20 字，可空），不再是自动生成的频率串：
+ * 自动频率串在列表里与"没有标题"是同一件事，却被当成数据存了下来，
+ * 结果用户想改名时得先删掉一段自己从没输入过的文字。
+ * 空标题时界面用频率当标题显示。
+ */
 data class Bookmark(
     val id: Long,
     val frequencyHz: Long,
-    val name: String,
-    val mode: DemodMode
+    val name: String = "",
+    val mode: DemodMode,
+    /** 备注，可空。 */
+    val note: String = "",
+    /** 所属文件夹 id；null = 未分类。文件夹删掉后成员回到 null，书签本身不删。 */
+    val folderId: String? = null
+)
+
+/** 书签文件夹。只有名字，不嵌套——SDR 场景里两级就够，嵌套会让"记住频率"这件事变重。 */
+data class BookmarkFolder(
+    val id: String,
+    val name: String
 )
 
 /** 显示参数。对应 SDR++ 的 Display 菜单。 */
@@ -324,6 +342,24 @@ data class TxFile(
 data class TxState(
     val files: List<TxFile> = emptyList(),
     val selected: String? = null,
+    /**
+     * 选中文件的绝对路径。
+     *
+     * 私有目录里的文件为 null（按 [name] 在录制目录里找就行）；
+     * 外部目录（`content://`）里的文件**必须**有值——native 只吃真实路径，
+     * 所以发之前先复制到缓存，再把这里的值换成缓存副本的绝对路径。
+     */
+    val selectedPath: String? = null,
+    /** 选中的文件是否在外部目录（`content://`）——按钮文案据此区分"发射"与"复制并发"。 */
+    val selectedExternal: Boolean = false,
+    /** 选中文件的字节数（判断要不要长按式二次确认）。 */
+    val selectedBytes: Long = 0L,
+    /** 选中文件对应的录制频率；null = 查不到（缺 sidecar 且文件名被改过）。 */
+    val selectedFreqHz: Long? = null,
+    /** 准备进度 0..1；null = 没有在准备。 */
+    val prepProgress: Float? = null,
+    /** 准备进度文案（`准备中 34%` / `正在保存…`）。 */
+    val prepLabel: String? = null,
     val playing: Boolean = false,
     /** 发射进度 0..1。 */
     val progress: Float = 0f,
@@ -380,6 +416,8 @@ data class SdrUiState(
     val display: DisplayConfig = DisplayConfig(),
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
+    /** 书签文件夹。与 [bookmarks] 一起持久化，成员关系靠 [Bookmark.folderId]。 */
+    val bookmarkFolders: List<BookmarkFolder> = emptyList(),
     val tx: TxState = TxState(),
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),

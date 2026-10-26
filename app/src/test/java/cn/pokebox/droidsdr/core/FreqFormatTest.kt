@@ -125,4 +125,28 @@ class FreqFormatTest {
             summaryWidthDp(worstSquelchSummary) <= availableForSquelch
         )
     }
+
+    /**
+     * 书签与提示语里的频率必须带单位，且按量级切换 kHz / MHz / GHz。
+     *
+     * 只写 `439.600` 时，短波 `7.074` 和对讲 `439.600` 在同一个列表里无法区分
+     * ——用户得先知道自己在哪个频段才能读。三条边界（1 MHz / 1 GHz）各验一次，
+     * 因为跨量级的分支写错只会表现为"单位不对"，不会崩。
+     */
+    @Test
+    fun withUnit_switchesUnitByMagnitude() {
+        // kHz 段：尾零去掉，保留 100 Hz 精度
+        assertEquals("530 kHz", FreqFormat.withUnit(530_000))
+        assertEquals("100.8 kHz", FreqFormat.withUnit(100_800))
+        // MHz 段：固定 3 位小数（仪表读数习惯，与顶部大读数一致）
+        assertEquals("1.008 MHz", FreqFormat.withUnit(1_008_000))
+        assertEquals("7.074 MHz", FreqFormat.withUnit(7_074_000))
+        assertEquals("145.500 MHz", FreqFormat.withUnit(145_500_000))
+        assertEquals("433.920 MHz", FreqFormat.withUnit(433_920_000))
+        // GHz 段
+        assertEquals("1.090 GHz", FreqFormat.withUnit(1_090_000_000))
+        // 边界：恰好 1 MHz 进 MHz 段，恰好 1 GHz 进 GHz 段，不能落到下一档
+        assertEquals("1.000 MHz", FreqFormat.withUnit(1_000_000))
+        assertEquals("1.000 GHz", FreqFormat.withUnit(1_000_000_000))
+    }
 }

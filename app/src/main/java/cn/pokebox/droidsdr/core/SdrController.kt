@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr.core
 
 import android.app.Application
+import android.net.Uri
 import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -220,6 +221,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     _uiState.value = _uiState.value.copy(
                         tx = tx.copy(playing = txNow, progress = txProg)
                     )
+                    // native 自己播完（不是用户点停止）也要收尾：缓存副本要删掉，
+                    // selectedPath 要清掉，否则下次点发射会去发一个已经不存在的临时文件
+                    if (tx.playing && !txNow) finishTx()
                 }
                 val st = _uiState.value
                 if (st.connection != ConnectionState.Connected || !SdrNative.available) continue
@@ -594,8 +598,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** 发射文件取自 IQ 录制的暂存目录（还没被搬到 SAF 的那批）。 */
     private fun txDir(): File = RecordStorage.defaultDir(app)
 
+    /**
+     * 外部文件发射用的缓存目录。
+     *
+     * **绝不能放在 `files/recordings/` 下**：那会被 [refreshTxFiles] 与录制文件列表扫进来，
+     * 于是每发一次外部文件，列表里就多出一条"副本"——用户删掉它，正在发的就没数据了。
+     * 放在 `cacheDir/tx-temp/` 里，系统空间紧张时还能自己回收。
+     */
+    private fun txTempDir(): File = File(app.cacheDir, "tx-temp").apply { mkdirs() }
+
+    /** 当前选中但还没复制到本地缓存的外部文件（`content://`，native 读不了）。 */
+    private var pendingExternal: RecordingFile? = null
+
+    private var prepJob: Job? = null
+
     private fun sidecarOf(wavName: String): File =
-        File(txDir(), wavName.removeSuffix(".wav").removeSuffix(".WAV") + ".json")
+        File(txDir(), RecordingFiles.sidecarName(wavName))
 
     private fun readSidecarFreq(wavName: String): Long? = runCatching {
         val f = sidecarOf(wavName)
@@ -636,10 +654,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }.getOrDefault(emptyList())
         val cur = _uiState.value.tx
         val names = list.map { it.name }
+        // 选择可能是外部目录里的文件（不在这个列表里），别因为刷新就把它冲掉：
+        // 冲掉之后按钮会去发列表第一条，用户按了一次"发射"却发出另一段录音。
+        val selected = cur.selected?.takeIf { it in names }
+            ?: if (cur.selectedPath != null || pendingExternal != null) cur.selected
+            else names.firstOrNull()
         _uiState.value = _uiState.value.copy(
             tx = cur.copy(
                 files = list,
-                selected = cur.selected?.takeIf { it in names } ?: names.firstOrNull()
+                selected = selected,
+                // 大小必须跟着选中项一起更新：重放标题行要显示「已选 · 594.8 MB」，
+                // 漏了这里就会永远显示 0 B（外部文件的走向另由 txSelectExternal 赋值）
+                selectedBytes = list.firstOrNull { it.name == selected }?.bytes ?: cur.selectedBytes
             )
         )
     }
@@ -660,27 +686,44 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /**
      * 重命名录音（.wav 自动补）。返回错误文案，null 表示成功。
      *
-     * 拒绝：空名、路径分隔符、Windows 非法字符、重名 —— 与桌面版规矩一致。
+     * 走 [RecordingFiles.rename]，所以同名 `.json` 会跟着一起改名——
+     * 只改 wav 的后果是"改完名就发不出去了"（频率跟着旧名字）。
      */
     fun renameTxFile(old: String, input: String): String? {
-        val base = input.trim().removeSuffix(".wav").removeSuffix(".WAV")
-        if (base.isEmpty()) { return "名字不能为空" }
-        if (base.any { it in "\\/:*?\"<>|" }) { return "名字里不能有 \\ / : * ? \" < > |" }
-        val target = File(txDir(), "$base.wav")
-        if (target.exists()) { return "已经有同名录音了" }
         val src = File(txDir(), old)
         if (!src.exists()) { return "源文件不存在" }
-        if (!src.renameTo(target)) { return "重命名失败" }
-        // 录制参数跟着文件走，不然改名后就没法按原频率发射了
-        runCatching {
-            val oldJson = sidecarOf(old)
-            if (oldJson.exists()) { oldJson.renameTo(sidecarOf(target.name)) }
-        }
-        _uiState.value = _uiState.value.copy(
-            tx = _uiState.value.tx.copy(pendingRename = null, selected = target.name)
+        val file = RecordingFile(
+            name = old,
+            sizeBytes = src.length(),
+            modified = src.lastModified(),
+            location = src.absolutePath,
+            external = false,
+            mime = RecordStorage.mimeOf(old),
+            origin = "应用目录"
         )
-        refreshTxFiles()
-        return null
+        return when (val r = RecordingFiles.rename(app, file, input)) {
+            is RenameOutcome.Error -> r.message
+            is RenameOutcome.Ok -> {
+                _uiState.value = _uiState.value.copy(
+                    tx = _uiState.value.tx.copy(pendingRename = null, selected = r.name)
+                )
+                refreshTxFiles()
+                null
+            }
+            is RenameOutcome.SidecarLost -> {
+                // 文件能发（名字里还有频率时照样能发），但参数丢了。改名算成功，
+                // 只把提醒放在 error 上——判失败会让用户以为名字没改。
+                _uiState.value = _uiState.value.copy(
+                    tx = _uiState.value.tx.copy(
+                        pendingRename = null,
+                        selected = r.name,
+                        error = "已改名，但参数文件没跟上"
+                    )
+                )
+                refreshTxFiles()
+                null
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 对讲（PTT）
@@ -818,7 +861,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun selectTxFile(name: String) {
-        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(selected = name, error = null))
+        val cur = _uiState.value
+        val bytes = cur.tx.files.firstOrNull { it.name == name }?.bytes ?: 0L
+        _uiState.value = cur.copy(
+            tx = cur.tx.copy(selected = name, selectedBytes = bytes, error = null)
+        )
     }
 
     fun setTxGain(db: Int) {
@@ -896,6 +943,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 频率/采样率**一律用录制时的**（采样率 native 从 WAV 头读，频率从这里传），
      * 跟当前瀑布图看哪个频段无关——否则等于把录在 433 的波形从 100 发出去，必然不对。
      * 发射期间接收会停（半双工），结束后按原参数恢复，不影响接收侧设置。
+     *
+     * 路径优先用 [TxState.selectedPath]（外部文件复制出来的缓存副本），
+     * 没有才回落到录制目录里的同名文件。
      */
     fun startTx() {
         val st = _uiState.value
@@ -904,16 +954,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
             return
         }
-        val freq = st.tx.files.firstOrNull { it.name == name }?.freqHz
+        val freq = st.tx.selectedFreqHz ?: st.tx.files.firstOrNull { it.name == name }?.freqHz
         if (freq == null) {
             _uiState.value = st.copy(
                 tx = st.tx.copy(error = "这个录音查不到录制频率（缺同名 .json 且文件名被改过）")
             )
             return
         }
+        val path = st.tx.selectedPath ?: File(txDir(), name).absolutePath
         val ok = runCatching {
             SdrNative.txPlay(
-                File(txDir(), name).absolutePath,
+                path,
                 freq,
                 st.tx.vgaGainDb,
                 st.tx.amp
@@ -926,12 +977,214 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun stopTx() {
         runCatching { SdrNative.txStop() }
-        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(playing = false))
+        finishTx()
+    }
+
+    /**
+     * 发射收尾：删缓存副本、清掉"当前发射的是谁"。
+     *
+     * native 播完时 `playing` 由轮询改成 false，走的是 [finishTx] 同一条路——
+     * 不清的话下次点发射会去发一个已经删掉的临时文件。
+     */
+    private fun finishTx() {
+        val st = _uiState.value
+        val cachePath = txTempDir().absolutePath
+        // 只删缓存副本：私有目录里的原文件不能动
+        if (st.tx.selectedPath?.startsWith(cachePath) == true) {
+            runCatching { File(st.tx.selectedPath).delete() }
+        }
+        // 注意**不清** pendingExternal：外部文件再发一次还要靠它重新复制。
+        // 清了的话第二次点发射会去录制目录找同名文件，直接"发射启动失败"。
+        prepJob?.cancel()
+        prepJob = null
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(
+                playing = false,
+                selectedPath = null,
+                selectedExternal = pendingExternal?.external == true,
+                prepProgress = null,
+                prepLabel = null
+            )
+        )
+    }
+
+    /**
+     * 进录制页时清理 `cacheDir/tx-temp/` 里的孤儿文件。
+     *
+     * 进程被杀时复制到一半的副本没人删，攒久了白占几十上百 MB。
+     * 正在发射时不动——那是正在用的数据。
+     */
+    fun cleanTxTemp() {
+        if (_uiState.value.tx.playing) return
+        runCatching { txTempDir().listFiles()?.forEach { it.delete() } }
+    }
+
+    /**
+     * 选中一个要发射的文件（可以来自私有目录，也可以来自外部目录）。
+     *
+     * 外部文件的复制不在这一步做：选中是"我正在看这一条"，复制是"我要发了"。
+     * 混在一起会让用户点一下列表就白白拷几十 MB。
+     */
+    fun txSelectExternal(file: RecordingFile) {
+        prepJob?.cancel()
+        prepJob = null
+        pendingExternal = file
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(
+                selected = file.name,
+                selectedPath = if (file.external) null else file.location,
+                selectedExternal = file.external,
+                selectedBytes = file.sizeBytes,
+                selectedFreqHz = null,
+                prepProgress = null,
+                prepLabel = null,
+                error = null
+            )
+        )
+        // 频率要读 sidecar（小文件），顺手在 IO 上读掉：等到按发射那一刻才发现没有，
+        // 用户已经点了第二次，还得回去确认"到底哪个文件缺参数"
+        viewModelScope.launch(Dispatchers.IO) {
+            val hz = RecordingFiles.sidecarFreq(app, file)
+            withContext(Dispatchers.Main) {
+                val cur = _uiState.value.tx
+                if (cur.selected == file.name) {
+                    _uiState.value = _uiState.value.copy(tx = cur.copy(selectedFreqHz = hz))
+                }
+            }
+        }
+    }
+
+    /**
+     * 发射按钮的统一入口：需要复制的先复制，准备好了**自动开始**。
+     *
+     * 外部文件（`content://`）native 读不了，必须先落到 `cacheDir/tx-temp/`。
+     * 复制大文件时按 100ms 推一次进度——每读一块就更新会把主线程打满，
+     * 表现是进度条一顿一顿、按钮点不动。
+     */
+    fun prepareTxIfNeeded() {
+        val st = _uiState.value
+        if (st.tx.selected == null) {
+            _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
+            return
+        }
+        if (st.tx.prepProgress != null) return   // 已经在准备，重复点不叠加
+
+        val ext = pendingExternal
+        if (ext == null) { startTx(); return }
+
+        if (!ext.external) {
+            // 私有文件：路径已知，只补一次频率（同名 json 就在旁边）
+            viewModelScope.launch(Dispatchers.IO) {
+                val hz = RecordingFiles.sidecarFreq(app, ext)
+                withContext(Dispatchers.Main) {
+                    _uiState.value = _uiState.value.copy(
+                        tx = _uiState.value.tx.copy(
+                            selectedPath = ext.location,
+                            selectedFreqHz = hz ?: _uiState.value.tx.selectedFreqHz
+                        )
+                    )
+                    startTx()
+                }
+            }
+            return
+        }
+
+        prepJob?.cancel()
+        prepJob = viewModelScope.launch(Dispatchers.IO) {
+            val dst = File(txTempDir(), ext.name)
+            runCatching { dst.delete() }
+            pushPrep(0f)
+            val total = ext.sizeBytes.coerceAtLeast(1L)
+            var copied = 0L
+            var lastPush = 0L
+            val ok = runCatching {
+                val input = app.contentResolver.openInputStream(Uri.parse(ext.location))
+                    ?: return@runCatching false
+                input.use { ins ->
+                    dst.outputStream().use { out ->
+                        val buf = ByteArray(1 shl 16)
+                        while (isActive) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            copied += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastPush >= 100L) {
+                                lastPush = now
+                                pushPrep((copied.toFloat() / total).coerceIn(0f, 0.99f))
+                            }
+                        }
+                    }
+                }
+                true
+            }.getOrDefault(false)
+
+            // 大小对不上（provider 截断、源被改）也算失败：发半截文件比不发更糟
+            val sizeOk = !ok || ext.sizeBytes <= 0L || dst.length() == ext.sizeBytes
+            if (!ok || !sizeOk) {
+                runCatching { dst.delete() }
+                withContext(Dispatchers.Main) {
+                    _uiState.value = _uiState.value.copy(
+                        tx = _uiState.value.tx.copy(
+                            prepProgress = null,
+                            prepLabel = null,
+                            error = "复制失败（文件可能已被移动或删除）"
+                        )
+                    )
+                }
+                return@launch
+            }
+            val hz = RecordingFiles.sidecarFreq(app, ext)
+            withContext(Dispatchers.Main) {
+                _uiState.value = _uiState.value.copy(
+                    tx = _uiState.value.tx.copy(
+                        selectedPath = dst.absolutePath,
+                        selectedExternal = false,
+                        selectedFreqHz = hz ?: _uiState.value.tx.selectedFreqHz,
+                        prepProgress = null,
+                        prepLabel = null
+                    )
+                )
+                // 复制完直接发：用户按的就是"发射"，不该再按第二次
+                startTx()
+            }
+        }
+    }
+
+    /** 取消准备：删掉半截副本，回到可发射态（选中还在，再按一次会重来）。 */
+    fun cancelTxPrepare() {
+        prepJob?.cancel()
+        prepJob = null
+        val name = pendingExternal?.name
+        if (name != null) runCatching { File(txTempDir(), name).delete() }
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(prepProgress = null, prepLabel = null)
+        )
+    }
+
+    /** 准备进度：只在 0..1 之间，且不写到 100%（100% 留给"已开始发射"）。 */
+    private fun pushPrep(p: Float) {
+        _uiState.value = _uiState.value.copy(
+            tx = _uiState.value.tx.copy(
+                prepProgress = p,
+                prepLabel = "准备中 ${(p * 100).toInt()}%"
+            )
+        )
     }
 
     fun deleteTxFile(name: String) {
-        runCatching { File(txDir(), name).delete() }
-        runCatching { sidecarOf(name).delete() }
+        val src = File(txDir(), name)
+        val f = RecordingFile(
+            name = name,
+            sizeBytes = runCatching { src.length() }.getOrDefault(0L),
+            modified = runCatching { src.lastModified() }.getOrDefault(0L),
+            location = src.absolutePath,
+            external = false,
+            mime = RecordStorage.mimeOf(name),
+            origin = "应用目录"
+        )
+        // 成组删除：只删 wav 会留下孤儿 json，下次同名录制时把旧频率喂给发射
+        RecordingFiles.delete(app, f)
         refreshTxFiles()
     }
 
@@ -1446,7 +1699,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             }
             // 本地暂存（没设保存目录）时文件就留在这儿，正好可以发射
             refreshTxFiles()
-            staged.takeIf { it.isNotEmpty() }?.let { promptRename(File(it).name) }
+            // 不再在录制刚结束时弹"给这段录音起个名字"：那一刻用户还在看波形/听结果，
+            // 名字里本来就有频率、采样率、时间，而改名已经随时能在文件列表的 ⋮ 菜单里做。
+            // （`pendingRename` / `renameTxFile` 保留：改名仍走同一条成组改名逻辑。）
             // IQ 动辄几个 GB，搬运放到后台，搬完再把最终位置写回界面
             if (tree != null && staged.isNotEmpty()) {
                 _uiState.value = _uiState.value.copy(
@@ -1516,14 +1771,37 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- 书签
 
-    fun addBookmark() {
+    /**
+     * 上一次书签跳转前的频率与模式，供"撤销"用。
+     *
+     * 只记频率是不够的：书签带着模式，跳过去会把模式也换掉，
+     * 撤销时如果只回频率，用户会停在"频率对了但模式是书签那个"的怪状态。
+     */
+    private var lastRecall: Pair<Long, DemodMode>? = null
+
+    /**
+     * 存下当前频率。
+     *
+     * 只存频率与模式，**不再自动生成标题**：旧版把 `433.920 MHz` 写进 [Bookmark.name]，
+     * 那串东西与"没有标题"在界面上完全一样，却让用户改名时得先删掉一段自己没输入过的字。
+     *
+     * @return 新书签（界面要用它做高亮和「加备注」），没有选中通道时返回 null
+     */
+    fun addBookmark(folderId: String? = null): Bookmark? {
         val cur = _uiState.value
-        val vfo = cur.selectedVfo ?: return
+        val vfo = cur.selectedVfo ?: return null
         val id = (cur.bookmarks.maxOfOrNull { it.id } ?: 0L) + 1
-        _uiState.value = cur.copy(
-            bookmarks = cur.bookmarks + Bookmark(id, vfo.freqHz, FreqFormat.compact(vfo.freqHz, 3), vfo.mode)
+        val b = Bookmark(
+            id = id,
+            frequencyHz = vfo.freqHz,
+            name = "",
+            mode = vfo.mode,
+            note = "",
+            folderId = folderId
         )
+        _uiState.value = cur.copy(bookmarks = cur.bookmarks + b)
         persist()
+        return b
     }
 
     fun removeBookmark(id: Long) {
@@ -1532,14 +1810,130 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    fun recallBookmark(b: Bookmark) {
+    /**
+     * 撤销删除：把同一条书签（含原 id）插回**按 id 排好的位置**。
+     *
+     * 追加到末尾会让它在列表里跳到别处——用户点"撤销"期待的是"刚才那条回来了"，
+     * 位置变了就等于没撤销干净。
+     */
+    fun restoreBookmark(b: Bookmark) {
+        val cur = _uiState.value
+        if (cur.bookmarks.any { it.id == b.id }) return
+        _uiState.value = cur.copy(bookmarks = (cur.bookmarks + b).sortedBy { it.id })
+        persist()
+    }
+
+    /** 改标题/备注/所属文件夹。标题截到 20 字：再长在列表里必然被省略号吃掉。 */
+    fun updateBookmark(id: Long, name: String, note: String, folderId: String?) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            bookmarks = cur.bookmarks.map {
+                if (it.id == id) it.copy(
+                    name = name.trim().take(20),
+                    note = note.trim(),
+                    folderId = folderId
+                ) else it
+            }
+        )
+        persist()
+    }
+
+    fun moveBookmark(id: Long, folderId: String?) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            bookmarks = cur.bookmarks.map { if (it.id == id) it.copy(folderId = folderId) else it }
+        )
+        persist()
+    }
+
+    /**
+     * 新建文件夹。返回**错误文案**，null = 成功。
+     *
+     * 重名要挡住：两个同名文件夹在界面上完全无法区分，用户会以为"移进去没生效"。
+     */
+    fun addBookmarkFolder(name: String): String? {
+        if (createBookmarkFolder(name) != null) return null
+        return folderNameError(name) ?: "新建失败"
+    }
+
+    /**
+     * 新建文件夹并返回它（名字非法或重名返回 null）。
+     *
+     * 与 [addBookmarkFolder] 的分工：界面上"新建文件夹"之后要立刻把书签移进去，
+     * 那时拿不到 id 就没法完成这一步；而错误文案在调用点已经能自己算（它持有 folders 快照）。
+     */
+    fun createBookmarkFolder(name: String): BookmarkFolder? {
+        val trimmed = name.trim().take(20)
+        if (trimmed.isEmpty()) return null
+        val cur = _uiState.value
+        if (cur.bookmarkFolders.any { it.name == trimmed }) return null
+        val nextNum = (cur.bookmarkFolders.maxOfOrNull { it.id.drop(1).toLongOrNull() ?: 0L } ?: 0L) + 1
+        val f = BookmarkFolder("f$nextNum", trimmed)
+        _uiState.value = cur.copy(bookmarkFolders = cur.bookmarkFolders + f)
+        persist()
+        return f
+    }
+
+    /** 文件夹名字的校验文案（界面内联提示用）；null = 可用。 */
+    fun folderNameError(name: String, ignoreId: String? = null): String? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return "名字不能为空"
+        if (trimmed.length > 20) return "名字最多 20 个字"
+        if (_uiState.value.bookmarkFolders.any { it.name == trimmed && it.id != ignoreId }) {
+            return "已有同名文件夹"
+        }
+        return null
+    }
+
+    /** 文件夹改名。同样返回错误文案。 */
+    fun renameBookmarkFolder(id: String, name: String): String? {
+        folderNameError(name, ignoreId = id)?.let { return it }
+        val trimmed = name.trim().take(20)
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            bookmarkFolders = cur.bookmarkFolders.map { if (it.id == id) it.copy(name = trimmed) else it }
+        )
+        persist()
+        return null
+    }
+
+    /**
+     * 删除文件夹。
+     *
+     * **成员书签不删**，只把 `folderId` 置 null 回到未分类——
+     * 用户删的是"分类"，不是里面的频率；顺手删掉书签是不可挽回的。
+     */
+    fun deleteBookmarkFolder(id: String) {
+        val cur = _uiState.value
+        _uiState.value = cur.copy(
+            bookmarkFolders = cur.bookmarkFolders.filterNot { it.id == id },
+            bookmarks = cur.bookmarks.map { if (it.folderId == id) it.copy(folderId = null) else it }
+        )
+        persist()
+    }
+
+    /** 跳到书签。返回是否真的跳了（没有选中通道时为 false，界面据此提示）。 */
+    fun recallBookmark(b: Bookmark): Boolean {
         val st = _uiState.value
-        val vfo = st.selectedVfo ?: return
+        val vfo = st.selectedVfo ?: return false
+        // 跳转前记一笔：撤销要能把频率**和模式**一起还原
+        lastRecall = vfo.freqHz to vfo.mode
         // 书签里存的是精确频率，回访时不应被粒度吸附；
         // 模式也以书签为准，所以这里要关掉频段表自动选模式——否则会先切一次自动模式，
         // 紧接着再切书签模式，白重建两遍解调链。
         setVfoFreq(vfo.id, b.frequencyHz, snap = false, autoMode = false)
         setVfoMode(vfo.id, b.mode)
+        return true
+    }
+
+    /** 撤销上一次书签跳转。返回是否真的还原了（没有跳转记录时为 false）。 */
+    fun undoRecall(): Boolean {
+        val prev = lastRecall ?: return false
+        val vfo = _uiState.value.selectedVfo ?: return false
+        lastRecall = null
+        setVfoFreq(vfo.id, prev.first, snap = false, autoMode = false)
+        setVfoMode(vfo.id, prev.second)
+        return true
     }
 
     /** 数字输入框解析后跳转，支持 kHz/MHz/GHz 后缀。 */

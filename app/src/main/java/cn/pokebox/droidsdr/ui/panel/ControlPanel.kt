@@ -4,28 +4,37 @@ import android.content.pm.PackageManager
 import android.Manifest
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.ExpandMore
-import cn.pokebox.droidsdr.core.TxFile
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.RadioButton
@@ -40,8 +49,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -58,12 +69,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
@@ -76,6 +90,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -83,11 +98,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import cn.pokebox.droidsdr.core.AudioEncoders
 import cn.pokebox.droidsdr.core.BandPlan
 import cn.pokebox.droidsdr.core.Bookmark
@@ -95,6 +113,8 @@ import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.DemodMode
 import cn.pokebox.droidsdr.core.DeempMode
 import cn.pokebox.droidsdr.core.FreqFormat
+import cn.pokebox.droidsdr.core.Kind
+import cn.pokebox.droidsdr.core.RecordingFiles
 import cn.pokebox.droidsdr.core.RecordStorage
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.STEP_STEPS_HZ
@@ -105,7 +125,9 @@ import cn.pokebox.droidsdr.core.normalizeDb
 import cn.pokebox.droidsdr.core.vfoColor
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ln
 import kotlin.math.round
@@ -532,9 +554,13 @@ fun VfoPanel(
                         style = SdrTheme.type.body
                     )
                     Text(
-                        "只停扬声器；解调与录制照常，可后台静默录音",
+                        // 260dp 宽的左栏只放得下两行：原文 23 字会折到第三行，
+                        // 而开关行的行高按两行给，第三行直接被裁掉
+                        "只停扬声器，录制照常",
                         style = SdrTheme.type.hint,
-                        color = SdrTheme.colors.textHint
+                        color = SdrTheme.colors.textHint,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -910,6 +936,18 @@ private fun ModeGrid(selected: DemodMode, onSelect: (DemodMode) -> Unit) {
 
 // ---------------------------------------------------------------- 录制
 
+/**
+ * 录制页。
+ *
+ * 只有两个域，因为录制本来就是两件不同的事：
+ *  - **录音频**：录某条通道解码后的声音，一分钟几 MB，可以边听边录（"收音机"）；
+ *  - **IQ 录制重放**：录整个带宽的基带 1:1，一分钟几十上百 MB，录下来是为了**发回去**
+ *    （"录制重放"）。
+ *
+ * 之前这两件事被摊成六个平铺分区（保存位置 / 通道音频 / IQ 录制 / IQ 发射 / 最近一次 /
+ * 说明），结果是"三段说明 + 两套互不相通的文件列表"，用户每做一件事都得先读完再找控件。
+ * 现在按"干什么"分域：每个域里只有该域的那一个录制按钮、那一个文件入口。
+ */
 @Composable
 fun RecordPanel(
     state: SdrUiState,
@@ -920,198 +958,455 @@ fun RecordPanel(
     val t = SdrTheme.type
     val ctx = LocalContext.current
 
-    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
-        RecordLocationSection(state, controller)
-        ChannelAudioRecordSection(state, controller)
+    var showLocation by remember { mutableStateOf(false) }
+    /** 文件列表变化后自增，用来重算两个域的"数量与占用"。 */
+    var dataVersion by remember { mutableIntStateOf(0) }
+    var stats by remember { mutableStateOf<Map<Kind, Pair<Int, Long>>>(emptyMap()) }
 
-        PanelSection("IQ 录制") {
-            Text(
-                "录制的是解调前的基带 IQ（cs16 WAV，双声道 I/Q），" +
-                    "中心频率与采样率写在文件名里。这样录下来的信号可以事后用 SDR++ 的 File 源回放，" +
-                    "换带宽、换解调模式重新分析。",
-                style = t.hint,
-                color = c.textHint
+    // 进页面：清掉上次进程被杀留下的外部发射副本，并把文件统计刷新一次
+    LaunchedEffect(Unit) { controller.cleanTxTemp() }
+    // 录制结束（path 变化）与增删文件（dataVersion）都要重算：入口行的"数量与占用"
+    // 是用户判断"要不要清一下"的唯一依据，停在旧数字上比不显示更误导
+    LaunchedEffect(
+        dataVersion,
+        state.recordTreeUri,
+        state.recording.active,
+        state.recording.path,
+        state.channelRec.active,
+        state.channelRec.path
+    ) {
+        stats = withContext(Dispatchers.IO) {
+            val all = RecordingFiles.list(
+                ctx,
+                state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
             )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RecordButton(state.recording.active) { controller.toggleRecording() }
-                Spacer(Modifier.width(12.dp))
-                Column {
-                    Text(
-                        when {
-                            state.recording.active -> "录制中"
-                            state.recording.saving -> "正在保存到所选目录…"
-                            else -> "空闲"
-                        },
-                        color = if (state.recording.active) c.danger else c.textSecondary,
-                        style = t.body
-                    )
-                    if (state.recording.active) {
-                        Text(elapsed(state.recording.elapsedMs), color = c.textPrimary, fontSize = 20.sp)
-                    }
-                }
-            }
-            if (state.recording.active) {
-                Spacer(Modifier.height(8.dp))
-                Text(state.recording.fileName, style = t.caption, color = c.textTertiary)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "数据量约 ${estimateMbPerMinute(state.sampleRateHz)} MB/分钟。",
-                    style = t.hint,
-                    color = c.textHint
-                )
+            Kind.entries.associateWith { k ->
+                val of = all.filter { it.kind == k }
+                of.size to of.sumOf { it.sizeBytes }
             }
         }
+    }
 
-        TxSection(state, controller)
-
-        if (state.recording.path.isNotEmpty() && !state.recording.active) {
-            PanelSection("最近一次录制") {
-                if (state.recording.copyFailed) {
-                    Text(
-                        "没能保存到所选文件夹，文件仍在应用私有目录。",
-                        style = t.caption,
-                        color = c.warning
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
-                Text(displayName(state.recording.path), style = t.caption, color = c.textSecondary)
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { shareFile(ctx, state.recording.path) }) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("分享")
-                    }
-                }
-            }
-        }
-
-        PanelSection("说明") {
+    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        LocationRow(state, onClick = { showLocation = true })
+        Spacer(Modifier.height(8.dp))
+        AudioDomain(
+            state = state,
+            controller = controller,
+            count = stats[Kind.AUDIO]?.first ?: 0,
+            bytes = stats[Kind.AUDIO]?.second ?: 0L,
+            onFilesChanged = { dataVersion++; controller.refreshTxFiles() }
+        )
+        Spacer(Modifier.height(8.dp))
+        IqDomain(
+            state = state,
+            controller = controller,
+            count = stats[Kind.IQ]?.first ?: 0,
+            bytes = stats[Kind.IQ]?.second ?: 0L,
+            onFilesChanged = { dataVersion++; controller.refreshTxFiles() }
+        )
+        Spacer(Modifier.height(4.dp))
+        CollapsibleSection(
+            title = "说明",
+            summary = "",
+            defaultExpanded = false
+        ) {
             Text(
-                "· 无论存到哪儿都不需要存储权限：自定义目录走系统的目录授权（SAF）。\n" +
-                    "· 采样率 2 MS/s 时约 23 MB/分钟；提高到 10 MS/s 会到 115 MB/分钟。\n" +
-                    "· 录制与播放并行，录制不影响当前的解调与收听。",
+                "采样率越高文件越大：2 MS/s ≈ 23 MB/分\n录制不影响收听，可并行",
                 style = t.hint,
                 color = c.textHint
             )
         }
         Spacer(Modifier.height(24.dp))
     }
+
+    if (showLocation) {
+        LocationSheet(state, controller, onDismiss = { showLocation = false })
+    }
 }
 
+/** 目录名太长时中间省略：结尾那两个字（通常才是用户认得出的）必须留住。 */
+private fun middleEllipsis(s: String, max: Int = 22): String =
+    if (s.length <= max) s else s.take(max / 2 - 1) + "…" + s.takeLast(max / 2)
+
 /**
- * 录音保存位置。
+ * 保存位置行（44dp，整行可点）。
  *
- * 通道音频与 IQ 录制共用同一个目录设置。目录由系统的 SAF 选择器指定
- * （`ACTION_OPEN_DOCUMENT_TREE`），选一次授权就持久化，重启不用重选。
- *
- * 这里的"自定义目录"不是把 native 的输出路径掰过去——`content://` 没有文件路径，
- * 所以录制期间照旧写 app 私有目录，停止后再把成品复制进所选目录，详见 `RecordStorage`。
+ * 单独一行的理由：它是**两个域共用的前提**，不是某个域的设置。
+ * 之前它挂在"保存位置"分区里还带一段三选一说明，占了半屏却没解决"在哪儿改"这件事。
  */
 @Composable
-private fun RecordLocationSection(state: SdrUiState, controller: SdrController) {
+private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ctx = LocalContext.current
-    var showFiles by remember { mutableStateOf(false) }
+    val custom = !state.recordTreeUri.isNullOrEmpty()
+    val permOk = remember(state.recordTreeUri) {
+        val u = state.recordTreeUri
+        if (u.isNullOrEmpty()) true
+        else runCatching {
+            RecordStorage.hasPermission(ctx, android.net.Uri.parse(u))
+        }.getOrDefault(false)
+    }
+    val name = if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录"
 
-    // 系统目录选择器：返回一棵树的 URI，之后所有录制都往这里存
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("保存位置", style = t.controlLabel, color = c.textSecondary)
+        Spacer(Modifier.width(10.dp))
+        if (!permOk) {
+            Icon(
+                Icons.Default.Warning,
+                contentDescription = null,
+                tint = c.warning,
+                modifier = Modifier.size(14.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "授权失效，点此重选",
+                style = t.body,
+                color = c.warning,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        } else {
+            Text(
+                middleEllipsis(name),
+                style = t.body,
+                color = if (custom) c.textPrimary else c.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("更改", style = t.label, color = c.accentPrimary)
+    }
+}
+
+/** 保存位置弹层：只放"换一个"与"恢复默认"，说明压到一行。 */
+@Composable
+private fun LocationSheet(state: SdrUiState, controller: SdrController, onDismiss: () -> Unit) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    val custom = !state.recordTreeUri.isNullOrEmpty()
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
             controller.setRecordTree(uri, RecordStorage.label(ctx, uri))
+            onDismiss()
         }
     }
 
-    PanelSection("保存位置") {
-        val custom = !state.recordTreeUri.isNullOrEmpty()
-        // 授权可能因重装/系统清理失效，此时写不进去，得先说清楚
-        val permOk = remember(state.recordTreeUri) {
-            val u = state.recordTreeUri
-            if (u.isNullOrEmpty()) true
-            else runCatching {
-                RecordStorage.hasPermission(ctx, android.net.Uri.parse(u))
-            }.getOrDefault(false)
-        }
-        Text(
-            if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录",
-            style = t.body,
-            color = if (custom) c.accentPrimary else c.textPrimary
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            when {
-                !permOk -> "该文件夹的访问授权已失效，录音会先存在应用内，搬运会失败。请重新选择一次。"
-                custom -> "录音停止后会复制到该文件夹，随后删除应用内的暂存文件。"
-                else -> "默认存在应用私有目录（files/recordings），卸载应用时会被一起删除。"
-            },
-            style = t.hint,
-            color = if (!permOk) c.warning else c.textHint
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { runCatching { picker.launch(null) } }) {
-                Text(if (custom) "更换文件夹" else "选择文件夹")
-            }
-            if (custom) {
-                TextButton(onClick = { controller.setRecordTree(null, null) }) {
-                    Text("恢复默认")
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                color = c.bgSurface
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("保存位置", style = t.title, color = c.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录",
+                        style = t.body,
+                        color = c.textPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        if (custom) {
+                            "录音停止后会复制到该文件夹，应用内的暂存随后删除。"
+                        } else {
+                            "存在应用私有目录（files/recordings），卸载应用时会一起删除。"
+                        },
+                        style = t.hint,
+                        color = c.textHint
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    SheetAction("更改文件夹", c.accentPrimary) { runCatching { picker.launch(null) } }
+                    if (custom) {
+                        Spacer(Modifier.height(8.dp))
+                        SheetAction("恢复默认", c.textSecondary) {
+                            controller.setRecordTree(null, null)
+                            onDismiss()
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                        Text("取消", style = t.label, color = c.textSecondary)
+                    }
                 }
             }
         }
-        // 私有目录在系统文件管理器里看不到，必须有这么个出口
-        TextButton(onClick = { showFiles = true }) {
-            Text("查看录制文件")
+    }
+}
+
+@Composable
+private fun SheetAction(text: String, color: Color, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.bgSurfaceRaised)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, style = SdrTheme.type.controlLabel, color = color)
+    }
+}
+
+/**
+ * 域容器。
+ *
+ * 顶部 3dp 色条是"这是哪个域"的唯一线索：IQ 域用强调色、音频域用中性边框色、
+ * 录制中一律变 `danger`。色条贴在容器顶边（用容器自身 clip），
+ * 而不是画在 padding 里面——画在里面会变成"一条装饰线"，读不出"整个域的状态"。
+ *
+ * @param recording 正在录制/发射：描边从 borderSubtle 换成 danger，与色条同时变
+ * @param status 右侧状态位（固定尺寸，不参与压缩）——它要能放"录制中 02:13"这种会变的字
+ */
+@Composable
+private fun DomainBox(
+    accent: Boolean,
+    recording: Boolean,
+    title: String,
+    icon: ImageVector,
+    status: @Composable () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val bar = when {
+        recording -> c.danger
+        accent -> c.accentPrimary
+        else -> c.borderDefault
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(c.bgSurface)
+            .border(
+                1.dp,
+                if (recording) c.danger else c.borderSubtle,
+                RoundedCornerShape(8.dp)
+            )
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .background(bar)
+        )
+        Column(Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(20.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    title,
+                    style = t.caption,
+                    fontWeight = FontWeight.Medium,
+                    color = c.textSecondary,
+                    maxLines = 1
+                )
+                Spacer(Modifier.weight(1f))
+                status()
+            }
+            Spacer(Modifier.height(8.dp))
+            content()
         }
     }
+}
 
-    if (showFiles) {
-        RecordingFilesDialog(
-            treeUri = state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() },
-            onDismiss = { showFiles = false },
-            onRemoved = { controller.forgetRecording(it) }
+/** 域标题右侧的状态位。空字符串时什么都不画，保持标题行的位置稳定。 */
+@Composable
+private fun DomainStatus(text: String, mono: Boolean = true) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    if (text.isEmpty()) return
+    Text(
+        text,
+        style = t.caption,
+        fontFamily = if (mono) NumericFontFamily else null,
+        color = c.danger,
+        maxLines = 1
+    )
+}
+
+/**
+ * 全宽录制按钮 44dp。
+ *
+ * 前置符号是"这是个开关"的唯一线索：空闲时 18dp 实心圆（录音机的红点），
+ * 录制中变成 12dp 方块（停止）。文字随之从「开始录制」变「停止录制」，
+ * 颜色从 textPrimary 变 danger —— 三处同时变，不用猜现在按下去会发生什么。
+ */
+@Composable
+private fun DomainRecordButton(
+    active: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val c = SdrTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) c.dangerBg else c.bgSurfaceRaised)
+            .border(1.dp, if (active) c.danger else c.borderDefault, RoundedCornerShape(8.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(if (active) 12.dp else 18.dp)
+                .background(
+                    if (enabled) c.danger else c.textDisabled,
+                    if (active) RoundedCornerShape(2.dp) else CircleShape
+                )
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (active) "停止录制" else "开始录制",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = when {
+                !enabled -> c.textDisabled
+                active -> c.danger
+                else -> c.textPrimary
+            }
         )
     }
 }
 
 /**
- * 通道音频录制。
+ * 文件入口行 44dp：两个域各自一个，指向同一个列表组件（只是过滤器不同）。
  *
- * 与下面的 IQ 录制是两条独立的路：IQ 是解调前的基带（每 MB 只够几十毫秒），
- * 这里录的是**该通道解码后的音频**，一分钟只有几 MB。
+ * 数量与占用写在这里而不是做成"最近一次录制"：用户要找的是"我录的东西在哪"，
+ * 而不是"上一条叫什么"——后者在列表里第一行就是。
  */
 @Composable
-private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrController) {
+private fun FileEntryRow(count: Int, bytes: Long, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Default.Folder,
+            contentDescription = null,
+            tint = c.textSecondary,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text("文件", style = t.controlLabel, color = c.textSecondary)
+        Spacer(Modifier.width(8.dp))
+        Text(
+            if (count == 0) "暂无" else "$count 个 · ${FileSizeText(bytes)}",
+            style = t.caption,
+            fontFamily = NumericFontFamily,
+            color = c.textTertiary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = c.textTertiary,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+/** 占用体积：直接复用录制文件那边的格式化，避免两处各写一套小数位。 */
+private fun FileSizeText(bytes: Long): String = RecordingFiles.formatSize(bytes)
+
+/**
+ * 域 A：录音频。
+ *
+ * 录的是**该通道解码后的声音**（1 分钟几 MB），与听不听得到无关——静音、静噪关掉
+ * 扬声器时照样录，这是"后台录一段"的前提。
+ */
+@Composable
+private fun AudioDomain(
+    state: SdrUiState,
+    controller: SdrController,
+    count: Int,
+    bytes: Long,
+    onFilesChanged: () -> Unit
+) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ctx = LocalContext.current
-    val vfo = state.selectedVfo
     val rec = state.channelRec
+    val vfo = state.selectedVfo
+    val isOgg = rec.format == "OGG"
+    var showList by remember { mutableStateOf(false) }
 
-    PanelSection("通道音频录制") {
-        if (vfo == null) {
-            Text("未连接设备", style = t.caption, color = c.textTertiary)
-            return@PanelSection
+    DomainBox(
+        accent = false,
+        recording = rec.active,
+        title = "录音频",
+        icon = Icons.Default.Mic,
+        status = {
+            DomainStatus(if (rec.active) "录制中 ${elapsed(rec.elapsedMs)}" else "")
         }
-        Text(
-            "录制 ${vfo.slot + 1} 号通道解码后的音频。静音时照样录（后台静默录音）。",
-            style = t.hint,
-            color = c.textHint
-        )
-        Spacer(Modifier.height(8.dp))
+    ) {
+        // 当前通道：跟着选中通道走，不可点（要换通道就回「解调」页）
+        if (vfo != null) {
+            Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
+                Text(
+                    "当前通道 ${vfo.slot + 1} · ${vfo.mode.label}",
+                    style = t.caption,
+                    color = c.textSecondary,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
 
-        // 格式
-        // 补标题：同一个分区里"采样率"有标题、格式 chips 没有，会让人以为格式是上面说明的一部分。
+        // 说明只有 5 个字：这是本域唯一一条"知道了会少踩坑"的信息
+        Text("静音也照录", style = t.hint, color = c.textHint)
+        Spacer(Modifier.height(6.dp))
+
         Text("音频格式", style = t.controlLabel, color = c.textPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AudioEncoders.Format.entries.forEach { f ->
-                val available = AudioEncoders.isAvailable(f)
                 SmallChip(
                     label = f.label,
                     active = rec.format == f.label,
-                    enabled = available && !rec.active
+                    enabled = AudioEncoders.isAvailable(f) && !rec.active
                 ) {
                     controller.setChannelRecFormat(f, rec.sampleRate)
                 }
@@ -1123,11 +1418,9 @@ private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrControll
             }
         }
 
-        // 采样率（OGG 用 Opus，固定 48k）
         Spacer(Modifier.height(6.dp))
-        val isOgg = rec.format == "OGG"
         Text(
-            if (isOgg) "采样率：48 kHz（Opus 固定）" else "采样率",
+            if (isOgg) "采样率 · 固定 48k" else "采样率",
             style = t.controlLabel,
             color = c.textPrimary
         )
@@ -1135,7 +1428,9 @@ private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrControll
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(48000, 32000, 24000, 16000).forEach { r ->
                     SmallChip(
-                        label = "${r / 1000}k" + if (r == 48000) "（原样）" else "",
+                        // 只给可选值：「（原样）」没有对照物（用户会问"什么原样"），
+                        // 而且原始采样率已经在「文件」行的时长/大小里体现
+                        label = "${r / 1000}k",
                         active = rec.sampleRate == r,
                         enabled = !rec.active
                     ) {
@@ -1149,37 +1444,464 @@ private fun ChannelAudioRecordSection(state: SdrUiState, controller: SdrControll
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RecordButton(rec.active) { controller.toggleChannelRecording() }
-            Spacer(Modifier.width(12.dp))
-            Column {
+        Spacer(Modifier.height(8.dp))
+        DomainRecordButton(
+            active = rec.active,
+            enabled = vfo != null && state.connection == ConnectionState.Connected
+        ) { controller.toggleChannelRecording() }
+
+        if (rec.active) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (rec.active) "录制中 · ${rec.format}" else "未录制",
-                    color = if (rec.active) c.danger else c.textSecondary,
-                    style = t.body
+                    rec.fileName,
+                    style = t.caption,
+                    fontFamily = NumericFontFamily,
+                    color = c.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                if (rec.active) {
-                    Text(elapsed(rec.elapsedMs), color = c.textPrimary, fontSize = 20.sp)
-                    Text(rec.fileName, style = t.caption, color = c.textTertiary)
+                Spacer(Modifier.width(8.dp))
+                // 体积量纲：WAV 是 PCM16 单声道（采样率 × 2 字节），OGG 是 64 kbps 的 Opus
+                Text(
+                    if (isOgg) "0.5 MB/分" else "${rec.sampleRate * 2 * 60 / 1048576} MB/分",
+                    style = t.caption,
+                    fontFamily = NumericFontFamily,
+                    color = c.textTertiary,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // 复制失败：文件没丢，但要让人知道该去哪儿找、怎么重选
+        if (!rec.active && rec.copyFailed) {
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "保存失败，文件仍在应用内",
+                    style = t.caption,
+                    color = c.warning,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(
+                    onClick = { controller.setRecordTree(null, null) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+                ) { Text("重选文件夹", style = t.label, color = c.accentPrimary) }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        FileEntryRow(count, bytes) { showList = true }
+    }
+
+    if (showList) {
+        RecordingListSheet(
+            initialFilter = KindFilter.AUDIO,
+            treeUri = state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() },
+            onDismiss = { showList = false },
+            onChanged = onFilesChanged,
+            onPickLocation = { uri ->
+                controller.setRecordTree(uri, RecordStorage.label(ctx, uri))
+            }
+        )
+    }
+}
+
+/**
+ * 域 B：IQ 录制重放。
+ *
+ * 为什么与音频域分开：这一域的产物**唯一用途是发回去**（1:1 基带，2 MS/s 约 23 MB/分），
+ * 所以"录制"与"重放"是同一个动作的两端，必须放在一起；而音频域的产物是拿来听/分享的。
+ * 之前两者平铺成两个分区 + 一个发射分区，用户很难意识到"录下来的东西就是发射的输入"。
+ */
+@Composable
+private fun IqDomain(
+    state: SdrUiState,
+    controller: SdrController,
+    count: Int,
+    bytes: Long,
+    onFilesChanged: () -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    val rec = state.recording
+    var showList by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf(false) }
+    var showPick by remember { mutableStateOf(false) }
+
+    DomainBox(
+        accent = true,
+        recording = rec.active || state.tx.playing,
+        title = "IQ 录制重放",
+        icon = Icons.Default.PlayArrow,
+        status = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (state.tx.prepProgress != null) {
+                    DomainStatus(state.tx.prepLabel ?: "准备中")
+                } else if (state.tx.playing) {
+                    DomainStatus("发射中 ${(state.tx.progress * 100).toInt()}%")
+                } else if (rec.active) {
+                    DomainStatus("录制中 ${elapsed(rec.elapsedMs)}")
                 }
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clickable { showInfo = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = "IQ 录制与发射说明",
+                        tint = c.textTertiary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+    ) {
+        DomainRecordButton(
+            active = rec.active,
+            enabled = state.connection == ConnectionState.Connected
+        ) { controller.toggleRecording() }
+
+        if (rec.saving) {
+            Spacer(Modifier.height(6.dp))
+            Text("正在保存…", style = t.caption, color = c.textSecondary)
+        }
+        if (rec.active) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    rec.fileName,
+                    style = t.caption,
+                    fontFamily = NumericFontFamily,
+                    color = c.textTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${estimateMbPerMinute(state.sampleRateHz)} MB/分",
+                    style = t.caption,
+                    fontFamily = NumericFontFamily,
+                    color = c.textTertiary,
+                    maxLines = 1
+                )
             }
         }
         if (!rec.active && rec.copyFailed) {
             Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "保存失败，文件仍在应用内",
+                    style = t.caption,
+                    color = c.warning,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                TextButton(
+                    onClick = { controller.setRecordTree(null, null) },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+                ) { Text("重选文件夹", style = t.label, color = c.accentPrimary) }
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+        FileEntryRow(count, bytes) { showList = true }
+
+        Spacer(Modifier.height(4.dp))
+        ReplayBlock(state, controller) { showPick = true }
+    }
+
+    if (showList) {
+        RecordingListSheet(
+            initialFilter = KindFilter.IQ,
+            treeUri = state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() },
+            onDismiss = { showList = false },
+            onChanged = onFilesChanged,
+            onPickLocation = { uri ->
+                controller.setRecordTree(uri, RecordStorage.label(ctx, uri))
+            }
+        )
+    }
+    if (showPick) {
+        RecordingListSheet(
+            initialFilter = KindFilter.IQ,
+            treeUri = state.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() },
+            onDismiss = { showPick = false },
+            onChanged = onFilesChanged,
+            selectMode = true,
+            selectedName = state.tx.selected,
+            onSelect = { controller.txSelectExternal(it) },
+            onPickLocation = { uri ->
+                controller.setRecordTree(uri, RecordStorage.label(ctx, uri))
+            }
+        )
+    }
+    if (showInfo) {
+        InfoSheet(
+            title = "IQ 录制重放",
+            paragraphs = listOf(
+                "录制的是解调前的基带 IQ（cs16 WAV，双声道 I/Q），中心频率与采样率写在文件名里。" +
+                    "这样录下来的信号可以事后用 SDR++ 的 File 源回放，换带宽、换解调模式重新分析。",
+                "重放会把录下来的 IQ 原样发回去：采样率、中心频率都取自文件头，波形不改。"
+            ),
+            onDismiss = { showInfo = false }
+        )
+    }
+}
+
+/**
+ * 重放子块（默认收起）。
+ *
+ * 收起的理由：录制是本域的主业，重放是"录完之后偶尔做一次"。
+ * 但**不能藏起来**——它得在同一屏里被看见，用户才知道"录下来的东西可以发回去"。
+ */
+@Composable
+private fun ReplayBlock(
+    state: SdrUiState,
+    controller: SdrController,
+    onPickFile: () -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val tx = state.tx
+    val prepping = tx.prepProgress != null
+    val playing = tx.playing
+    // 外部文件 + 体积不小：先说清"要复制一份"，别让人以为点了没反应
+    val needsCopy = tx.selectedExternal && tx.selectedBytes >= TX_COPY_HINT_BYTES
+    val buttonText = when {
+        playing -> "发射中 ${(tx.progress * 100).toInt()}%"
+        prepping -> tx.prepLabel ?: "准备中"
+        needsCopy -> "复制并发"
+        else -> "发射"
+    }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                Icons.Default.ExpandMore,
+                contentDescription = if (expanded) "收起重放" else "展开重放",
+                tint = c.textHint,
+                modifier = Modifier
+                    .size(16.dp)
+                    .rotate(if (expanded) 180f else 0f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("重放", style = t.controlLabel, color = c.textSecondary)
+            Spacer(Modifier.weight(1f))
+            // 这里不要显示文件名：展开后下面第一行就是完整文件名，
+            // 两行同一个串（而且都因为列窄被截成 "iq_91950k_10000k_20261026…"）
+            // 等于零信息。标题行只交代"选没选、多大"。
             Text(
-                "没能保存到所选文件夹（目录可能已被删除或授权失效）。" +
-                    "文件还在应用私有目录，可以用下面的「分享上一个文件」导出，或重新选一个文件夹。",
+                when {
+                    tx.selected == null -> "未选择"
+                    playing -> "${(tx.progress * 100).toInt()}%"
+                    else -> "已选 · ${FileSizeText(tx.selectedBytes)}"
+                },
                 style = t.caption,
-                color = c.warning
+                fontFamily = NumericFontFamily,
+                color = if (tx.selected == null) c.textTertiary else c.textSecondary,
+                maxLines = 1
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                Icons.Default.ChevronRight,
+                contentDescription = null,
+                tint = c.textTertiary,
+                modifier = Modifier.size(16.dp)
             )
         }
-        if (!rec.active && rec.path.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            TextButton(onClick = { shareFile(ctx, rec.path) }) {
-                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("分享上一个文件")
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
+            Column {
+                // 选中文件：点开完整列表（选择模式），而不是塞一个下拉——
+                // 录音列表要显示频率、体积、来源，下拉里塞不下也不能滚
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(c.bgSurfaceRaised)
+                        .clickable(onClick = onPickFile)
+                        .padding(start = 10.dp, end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = c.textSecondary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        tx.selected ?: "还没有 IQ 录音",
+                        style = t.body,
+                        color = if (tx.selected == null) c.textTertiary else c.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = "选择录音",
+                        tint = c.textTertiary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                ValueSlider(
+                    title = "TX 增益",
+                    value = tx.vgaGainDb.toFloat(),
+                    range = 0f..47f,
+                    step = 1f,
+                    label = "${tx.vgaGainDb} dB",
+                    hint = null,
+                    onChange = { controller.setTxGain(it.roundToInt()) }
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { controller.setTxAmp(!tx.amp) }
+                ) {
+                    Switch(
+                        checked = tx.amp,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
+                }
+
+                Text(
+                    "发射期间接收暂停，结束后自动恢复原参数",
+                    style = t.hint,
+                    color = c.textHint
+                )
+                Spacer(Modifier.height(8.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (playing) c.dangerBg else c.bgSurfaceRaised)
+                            .border(
+                                1.dp,
+                                if (playing) c.danger else c.borderDefault,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .clickable(
+                                enabled = state.connection == ConnectionState.Connected && !prepping
+                            ) {
+                                if (playing) controller.stopTx() else controller.prepareTxIfNeeded()
+                            },
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (playing) Icons.Default.Stop else Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = when {
+                                prepping -> c.textDisabled
+                                playing -> c.danger
+                                else -> c.accentPrimary
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            buttonText,
+                            style = t.label,
+                            fontFamily = NumericFontFamily,
+                            color = when {
+                                prepping -> c.textDisabled
+                                playing -> c.danger
+                                else -> c.accentPrimary
+                            }
+                        )
+                        if (playing) {
+                            Spacer(Modifier.width(10.dp))
+                            LinearProgressIndicator(
+                                progress = { tx.progress },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(4.dp)
+                                    .clip(RoundedCornerShape(2.dp)),
+                                color = c.danger,
+                                trackColor = c.bgBase
+                            )
+                        }
+                    }
+                    if (prepping) {
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { controller.cancelTxPrepare() }) {
+                            Text("取消", style = t.label, color = c.textSecondary)
+                        }
+                    }
+                }
+
+                tx.error?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = t.caption, color = c.warning)
+                }
+            }
+        }
+    }
+}
+
+/** 复制前提示的体积门槛：20 MB 以下的文件直接静默复制，让用户少看一次"复制中"。 */
+private const val TX_COPY_HINT_BYTES = 20L * 1024 * 1024
+
+/** 说明弹层。长文案从常驻面板里搬出来——需要时看一次，不需要时不占屏。 */
+@Composable
+private fun InfoSheet(
+    title: String,
+    paragraphs: List<String>,
+    onDismiss: () -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+                color = c.bgSurface
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Text(title, style = t.title, color = c.textPrimary)
+                    Spacer(Modifier.height(8.dp))
+                    paragraphs.forEach { p ->
+                        Text(p, style = t.body, color = c.textSecondary)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    SheetAction("知道了", c.accentPrimary, onDismiss)
+                }
             }
         }
     }
@@ -1239,365 +1961,8 @@ private fun SmallChip(
 private fun estimateMbPerMinute(sampleRate: Int): Int =
     (sampleRate.toLong() * 4L * 60L / 1024L / 1024L).toInt()
 
-@Composable
-private fun RecordButton(active: Boolean, onClick: () -> Unit) {
-    val c = SdrTheme.colors
-    Row(
-        modifier = Modifier
-            .height(44.dp)
-            .background(
-                if (active) c.dangerBg else c.bgSurfaceRaised,
-                RoundedCornerShape(8.dp)
-            )
-            .border(1.dp, if (active) c.danger else c.borderDefault, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = if (active) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-            contentDescription = null,
-            tint = if (active) c.danger else c.textPrimary,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            if (active) "停止" else "开始录制",
-            color = if (active) c.danger else c.textPrimary,
-            style = SdrTheme.type.body
-        )
-    }
-}
-
 // ---------------------------------------------------------------- 书签
-
-@Composable
-fun BookmarkPanel(
-    state: SdrUiState,
-    controller: SdrController,
-    modifier: Modifier = Modifier
-) {
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-
-    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
-        PanelSection("书签") {
-            TextButton(onClick = { controller.addBookmark() }) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("保存当前频率")
-            }
-            if (state.bookmarks.isEmpty()) {
-                Text("还没有书签。", style = t.caption, color = c.textTertiary)
-            }
-            state.bookmarks.forEach { b: Bookmark ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { controller.recallBookmark(b) }
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(FreqFormat.compact(b.frequencyHz, 4), color = c.textPrimary, style = t.body)
-                        Text(b.mode.label, style = t.caption, color = c.textTertiary)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clickable { controller.removeBookmark(b.id) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "删除",
-                            tint = c.textTertiary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(24.dp))
-    }
-}
-
-/**
- * IQ 发射：把录下来的基带原样发回去。
- *
- * HackRF 是半双工的 —— 发射期间接收会被自动停掉，发完恢复（native 侧处理）。
- * 采样率跟随录音文件头，不在这里选：改了速度波形就变形了。
- */
-@Composable
-private fun TxSection(state: SdrUiState, controller: SdrController) {
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-
-    // 不一定刚连接过——进这一页就把已有的录音扫出来
-    LaunchedEffect(Unit) { controller.refreshTxFiles() }
-
-    PanelSection("IQ 发射") {
-        Text(
-            "把录下来的 IQ 原样发回去：采样率、中心频率都取自文件头，波形不改。",
-            style = t.hint,
-            color = c.textHint
-        )
-
-        if (state.tx.files.isEmpty()) {
-            Spacer(Modifier.height(8.dp))
-            Text("暂无可发射的录音（先在上面录一段）", style = t.caption, color = c.warning)
-            return@PanelSection
-        }
-
-        Spacer(Modifier.height(8.dp))
-        Text("录音文件（${state.tx.files.size}）", style = t.controlLabel, color = c.textPrimary)
-        Spacer(Modifier.height(4.dp))
-        // 平时只露当前选中的那一条，其余收进弹窗——列表长了也不用滚面板
-        val cur = state.tx.files.firstOrNull { it.name == state.tx.selected }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(c.bgSurfaceRaised)
-                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    cur?.name ?: "未选择",
-                    style = t.body,
-                    color = c.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    cur?.let { metaLine(it) } ?: "",
-                    style = t.caption,
-                    color = c.textTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            IconButton(
-                onClick = { controller.setTxListOpen(true) },
-                modifier = Modifier.size(40.dp)
-            ) {
-                Icon(Icons.Default.MoreVert, contentDescription = "更多", tint = c.textSecondary)
-            }
-        }
-
-        Spacer(Modifier.height(10.dp))
-        ValueSlider(
-            title = "TX 增益",
-            value = state.tx.vgaGainDb.toFloat(),
-            range = 0f..47f,
-            step = 1f,
-            label = "${state.tx.vgaGainDb} dB",
-            hint = "IQ 发射的功率，只影响发射幅度，不改波形",
-            onChange = { controller.setTxGain(it.roundToInt()) }
-        )
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { controller.setTxAmp(!state.tx.amp) }
-        ) {
-            Switch(
-                checked = state.tx.amp,
-                onCheckedChange = null,
-                colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
-        }
-
-        Spacer(Modifier.height(12.dp))
-        // 尺寸对齐录制按钮（44dp 高），整行宽方便点
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .background(
-                    if (state.tx.playing) c.dangerBg else c.bgSurfaceRaised,
-                    RoundedCornerShape(8.dp)
-                )
-                .border(
-                    1.dp,
-                    if (state.tx.playing) c.danger else c.borderDefault,
-                    RoundedCornerShape(8.dp)
-                )
-                .clickable(enabled = state.connection == ConnectionState.Connected) {
-                    if (state.tx.playing) controller.stopTx() else controller.startTx()
-                },
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                imageVector = if (state.tx.playing) Icons.Default.Stop else Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = if (state.tx.playing) c.danger else c.accentPrimary,
-                modifier = Modifier.size(20.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                if (state.tx.playing) {
-                    "发射中 ${(state.tx.progress * 100).toInt()}%"
-                } else {
-                    "发射"
-                },
-                style = t.label,
-                color = if (state.tx.playing) c.danger else c.accentPrimary
-            )
-            if (state.tx.playing) {
-                Spacer(Modifier.width(12.dp))
-                // 进度条压在按钮里，不用另开一行
-                LinearProgressIndicator(
-                    progress = { state.tx.progress },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp)),
-                    color = c.danger,
-                    trackColor = c.bgBase,
-                )
-            }
-        }
-        if (state.tx.playing) {
-            Text("发射期间接收暂停，结束后自动恢复原参数", style = t.hint, color = c.textHint)
-        }
-        state.tx.error?.let {
-            Spacer(Modifier.height(4.dp))
-            Text(it, style = t.caption, color = c.warning)
-        }
-    }
-
-    if (state.tx.listOpen) {
-        TxFileListDialog(state, controller)
-    }
-
-    // 刚录完：允许改名，默认就是自动生成的那个名字，直接确定也不影响
-    state.tx.pendingRename?.let { pending ->
-        var text by remember(pending) { mutableStateOf(pending.removeSuffix(".wav")) }
-        var err by remember(pending) { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { controller.dismissRename() },
-            title = { Text("给这段录音起个名字") },
-            text = {
-                Column {
-                    Text(
-                        "留空点确定就保持现在的名字",
-                        style = t.hint,
-                        color = c.textHint
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it; err = null },
-                        singleLine = true,
-                        isError = err != null,
-                        label = { Text(".wav 会自动补") }
-                    )
-                    err?.let {
-                        Spacer(Modifier.height(4.dp))
-                        Text(it, style = t.caption, color = c.danger)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val e = controller.renameTxFile(pending, text.ifBlank { pending })
-                    if (e != null) { err = e }
-                }) { Text("确定", color = c.accentPrimary) }
-            },
-            dismissButton = {
-                TextButton(onClick = { controller.dismissRename() }) {
-                    Text("保持原名", color = c.textSecondary)
-                }
-            }
-        )
-    }
-}
-
-/**
- * 文件列表弹窗：选、删、长按改名都在这里。
- *
- * 主面板只显示当前选中的一条，列表再长也不会把面板撑开。
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun TxFileListDialog(state: SdrUiState, controller: SdrController) {
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-    AlertDialog(
-        onDismissRequest = { controller.setTxListOpen(false) },
-        title = { Text("选择录音（${state.tx.files.size}）") },
-        text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                Text(
-                    "点一行选中，点右侧垃圾桶删除，长按改名",
-                    style = t.hint,
-                    color = c.textHint
-                )
-                Spacer(Modifier.height(8.dp))
-                state.tx.files.forEach { f ->
-                    val on = f.name == state.tx.selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (on) c.accentSubtle else Color.Transparent)
-                            .combinedClickable(
-                                onClick = { controller.selectTxFile(f.name) },
-                                onLongClick = { controller.promptRename(f.name) }
-                            )
-                            .padding(start = 6.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = on,
-                            onClick = { controller.selectTxFile(f.name) },
-                            colors = RadioButtonDefaults.colors(selectedColor = c.accentPrimary)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                f.name,
-                                style = t.body,
-                                color = if (on) c.textPrimary else c.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                metaLine(f),
-                                style = t.caption,
-                                color = c.textTertiary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        IconButton(
-                            onClick = { controller.deleteTxFile(f.name) },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Delete,
-                                contentDescription = "删除 ${f.name}",
-                                tint = c.danger,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { controller.setTxListOpen(false) }) {
-                Text("关闭", color = c.accentPrimary)
-            }
-        }
-    )
-}
-
+// 书签页在 BookmarkPanel.kt 里（分组/备注/文件夹管理一整套）。本文件只放各页共用的复用件。
 
 /**
  * 发射分区：常显层（按住说话 + 实时反馈）+ 折叠层（发射参数）。
@@ -2010,20 +2375,6 @@ private fun trimLabel(hz: Int): String = when {
 // 控件读数用的精确格式化在 core/FreqFormat.trimLabelValue()：纯函数、可在 JVM 单测里断言。
 // 摘要留 trimLabel（空间小，缩写合适），控件读数用 FreqFormat 那份（分辨率不得粗于控件）。
 
-/** 列表第二行：体积 · 录制时间 · 中心频率（改了名就没有频率那段了）。 */
-private fun metaLine(f: TxFile): String {
-    val sb = StringBuilder(String.format(java.util.Locale.US, "%.1f MB", f.mb))
-    if (f.timeMs > 0L) {
-        sb.append(" · ")
-        sb.append(java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.US).format(java.util.Date(f.timeMs)))
-    }
-    f.freqHz?.let {
-        sb.append(" · ")
-        sb.append(String.format(java.util.Locale.US, "%.3f MHz", it / 1e6))
-    }
-    return sb.toString()
-}
-
 // ---------------------------------------------------------------- 复用件
 
 @Composable
@@ -2038,6 +2389,238 @@ fun PanelSection(title: String, content: @Composable () -> Unit) {
             modifier = Modifier.padding(bottom = 6.dp)
         )
         content()
+    }
+}
+
+/**
+ * 分组头：录制文件列表与书签页共用同一套。
+ *
+ * 只有一处差异用 [trailing] 表达（书签的文件夹有 ⋮，其余组没有），
+ * 其余（高度、chevron、图标、底色、可访问性）必须完全一致——两处各画一份的结果是
+ * 同一个 App 里出现两种组头，用户会以为是两种不同的东西。
+ *
+ * bgBase 比行底（bgSurface）暗一档，靠明度差分层，**不加边框也不做成卡片**：
+ * 组头是分隔标记，不是可点的容器。
+ *
+ * 箭头用 `Outlined.ChevronRight` + 展开时 +90°：**默认态就是 identity**，
+ * 折叠分支不做任何 transform，少一个"两处写法不一致"的入口。
+ * 收起/展开的组名不能用 Crossfade 换箭头，也不能靠改 size 来"缩一下"——
+ * 12×12dp 容器固定，旋转中心才不会让组名左右抖 1px。
+ *
+ * @param count 右侧读数（已格式化好，如 `6` 或 `3 个 · 1.4 GB`）
+ * @param iconTint 组名图标颜色（默认 textSecondary；「未分类」降一档用 textTertiary）
+ * @param trailingMenu 是否有 ⋮ 菜单。false 时 ⋮ 整块不渲染，**但仍保留 40dp 横向空间**：
+ *   同一列表里有的组有 ⋮、有的没有，读数右边缘必须落在同一条竖线上（对齐优先于填满）。
+ * @param trailing ⋮ 的内容，由调用方给（不同组的可做动作不同）
+ */
+@Composable
+fun GroupHeader(
+    title: String,
+    count: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Default.Folder,
+    iconTint: Color? = null,
+    trailingMenu: Boolean = true,
+    trailing: @Composable () -> Unit = {}
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    // 展开时 +90°（指向"下面有内容"），收起时 identity。
+    // FastOutSlowInEasing 与内容展开动画同一个曲线；不用 spring——连续展开多个组时会叠加出晃动
+    val angle by animateFloatAsState(
+        targetValue = if (expanded) 90f else 0f,
+        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+        label = "chevron"
+    )
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .background(c.bgBase)
+            .semantics(mergeDescendants = true) {
+                heading()
+                stateDescription = if (expanded) "已展开" else "已收起"
+            }
+            .clickable(onClick = onToggle)
+            .padding(start = 12.dp, end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Outlined.ChevronRight,
+            contentDescription = null,
+            tint = c.textTertiary,
+            // 固定 12×12：尺寸跟着内容变会让旋转时的组名左右抖
+            modifier = Modifier
+                .size(12.dp)
+                .rotate(angle)
+        )
+        Spacer(Modifier.width(8.dp))
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = iconTint ?: c.textSecondary,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            title,
+            style = t.caption,
+            fontWeight = FontWeight.Medium,
+            color = c.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            count,
+            style = t.caption,
+            fontFamily = NumericFontFamily,
+            color = c.textTertiary,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(4.dp))
+        Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+            if (trailingMenu) trailing()
+        }
+    }
+}
+
+/**
+ * 组内容的展开/收起。
+ *
+ * 与组头箭头共用 180ms / FastOutSlowInEasing：箭头转完了内容还在动，
+ * 或者反过来，都会被读成"点了两下"。
+ * **不用 animateContentSize**：长列表里它会触发二次测量，滚动中掉帧。
+ */
+@Composable
+fun GroupContent(expanded: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(animationSpec = tween(180, easing = FastOutSlowInEasing)),
+        exit = shrinkVertically(animationSpec = tween(180, easing = FastOutSlowInEasing))
+    ) {
+        content()
+    }
+}
+
+/** 菜单项：宽 200dp 的 DropdownMenu 里统一 44dp 高、18dp 图标。录音列表与书签页共用。 */
+@Composable
+fun PanelMenuItem(
+    label: String,
+    icon: ImageVector,
+    tint: Color? = null,
+    onClick: () -> Unit
+) {
+    val c = SdrTheme.colors
+    DropdownMenuItem(
+        text = { Text(label, style = SdrTheme.type.body, color = tint ?: c.textPrimary) },
+        leadingIcon = {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = tint ?: c.textSecondary,
+                modifier = Modifier.size(18.dp)
+            )
+        },
+        onClick = onClick,
+        modifier = Modifier.height(44.dp)
+    )
+}
+
+/** 一条底部提示（可带一个动作，如「撤销」）。 */
+data class SnackMessage(
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+    /** 自增序号：同一条文案连续弹两次时，计时器也要重新开始 */
+    val seq: Int = 0
+)
+
+/**
+ * 底部提示的状态。
+ *
+ * 做成独立状态而不是 `var message`：动作（撤销）要携带闭包，
+ * 而"5 秒后自动消失"必须由 host 统一计时——散在各处的 `delay` 会互相打架。
+ */
+class SnackbarState {
+    var current by mutableStateOf<SnackMessage?>(null)
+        private set
+
+    private var seq = 0
+
+    fun show(message: String, actionLabel: String? = null, onAction: (() -> Unit)? = null) {
+        seq++
+        current = SnackMessage(message, actionLabel, onAction, seq)
+    }
+
+    fun dismiss() {
+        current = null
+    }
+
+    /** 只关掉"这一条"：老的计时器不能把后弹的那条提前关掉。 */
+    internal fun dismissIf(s: Int) {
+        if (current?.seq == s) current = null
+    }
+}
+
+@Composable
+fun rememberSnackbarState(): SnackbarState = remember { SnackbarState() }
+
+/**
+ * 提示条本体（5 秒自动消失）。
+ *
+ * 摆放位置由调用方决定：文件列表放进自己的 Dialog 里（否则会被弹窗盖住），
+ * 书签页放在面板底部（它本来就在主界面里）。
+ */
+@Composable
+fun ActionSnackbarHost(state: SnackbarState, modifier: Modifier = Modifier) {
+    val msg = state.current ?: return
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    LaunchedEffect(msg.seq) {
+        delay(5_000)
+        state.dismissIf(msg.seq)
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(c.bgSurfaceRaised)
+            .padding(start = 16.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            msg.message,
+            style = t.caption,
+            color = c.textSecondary,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 12.dp)
+        )
+        val action = msg.onAction
+        if (msg.actionLabel != null && action != null) {
+            TextButton(onClick = {
+                action()
+                state.dismiss()
+            }) { Text(msg.actionLabel, style = t.label, color = c.accentPrimary) }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clickable { state.dismiss() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "关闭提示",
+                    tint = c.textTertiary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
     }
 }
 

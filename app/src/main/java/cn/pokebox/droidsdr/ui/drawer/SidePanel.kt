@@ -450,7 +450,7 @@ private fun <T> ChipRow(
  * 数字用等宽字体：采样率/FFT 点数的位数会变，比例字体下每档宽度不一致，看着像没对齐。
  */
 @Composable
-private fun Chip(
+internal fun Chip(
     label: String,
     active: Boolean,
     enabled: Boolean = true,
