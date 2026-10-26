@@ -33,6 +33,14 @@ data class SdrColors(
     val textPrimary: Color,
     val textSecondary: Color,
     val textTertiary: Color,
+    /**
+     * 辅助说明专用（滑块下的那一行解释文字）。
+     *
+     * 亮度取 [textTertiary] 与 [textSecondary] 之间：说明文字必须能读，但不能抢标题。
+     * 关键约束是在 bgSurfaceRaised(#1A2029) 上仍 ≥4.5:1 —— textTertiary 在该底色上
+     * 只有 4.24:1，达不到 WCAG AA 的正文标准，所以不能拿它写说明。
+     */
+    val textHint: Color,
     val textDisabled: Color,
     val textOnAccent: Color,
 
@@ -72,6 +80,7 @@ val DarkColors = SdrColors(
     textPrimary = Color(0xFFE8EDF2),
     textSecondary = Color(0xFF98A3B0),
     textTertiary = Color(0xFF78838F),
+    textHint = Color(0xFF8A94A0),
     textDisabled = Color(0xFF454E5A),
     textOnAccent = Color(0xFF06121A),
 
@@ -109,6 +118,7 @@ val LightColors = SdrColors(
     textPrimary = Color(0xFF0D1218),
     textSecondary = Color(0xFF4C5766),
     textTertiary = Color(0xFF6B7684),
+    textHint = Color(0xFF63707E),
     textDisabled = Color(0xFFA8B2BE),
     textOnAccent = Color(0xFFFFFFFF),
 

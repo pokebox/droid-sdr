@@ -73,6 +73,31 @@ data class SdrTypography(
         lineHeight = 14.sp,
         letterSpacing = 0.01.sp
     ),
+    /** 滑块标题：13sp Medium，比说明大一档、比正文克制，保证"标题-控件-说明"三档可分。 */
+    val controlLabel: TextStyle = TextStyle(
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.01.sp
+    ),
+    /** 滑块读数：等宽数字 + 固定宽度，拖动时数值不会把布局推来推去。 */
+    val controlValue: TextStyle = TextStyle(
+        fontFamily = NumericFontFamily,
+        fontSize = 13.sp,
+        lineHeight = 18.sp,
+        fontWeight = FontWeight.Medium,
+        letterSpacing = 0.sp
+    ),
+    /**
+     * 说明文字：11sp 从此只给说明与 caption 用，不再用于标题或读数。
+     * 与 [controlLabel] 的 13sp + Medium 形成明确层级，避免"说明和标题一样重"。
+     */
+    val hint: TextStyle = TextStyle(
+        fontSize = 11.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.Normal,
+        letterSpacing = 0.02.sp
+    ),
     val status: TextStyle = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Medium,

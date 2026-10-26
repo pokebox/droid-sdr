@@ -43,18 +43,55 @@ object FreqFormat {
         return String.format(Locale.US, "%.${decimals}f MHz", mhz)
     }
 
-    /** 只保留有效小数位，去掉尾随 0。例：12.5 kHz / 200 kHz / 2.4 MHz */
+    /**
+     * 带宽显示，最多一位小数。
+     *
+     * 带宽是要"调到整数"的参数（12.5k / 150k / 2.8k / 200 Hz 都是标准值），
+     * 所以读数必须收敛到这些常用值上，不能出现 12.49 / 149.97 这类浮点尾巴——
+     * 否则用户看到"12.5 kHz"和"12.49 kHz"，会以为滑块坏了。
+     *
+     * 分级：<1 kHz 用 Hz；<100 kHz 用一位小数 kHz（尾随 .0 去掉）；≥100 kHz 用整数 kHz。
+     * 例：200 Hz / 2.8 kHz / 12.5 kHz / 48 kHz / 150 kHz / 250 kHz
+     */
     fun bandwidth(hz: Int): String {
         val abs = abs(hz)
         return when {
             abs >= 1_000_000 -> trimZeros(abs / 1_000_000.0) + " MHz"
-            abs >= 1_000 -> trimZeros(abs / 1_000.0) + " kHz"
+            abs >= 100_000 -> String.format(Locale.US, "%.0f kHz", abs / 1_000.0)
+            abs >= 1_000 -> {
+                // 一位小数，整数值时不带 ".0"
+                val tenths = Math.round(abs / 100.0).toLong()
+                val whole = tenths / 10
+                val frac = (tenths % 10).toInt()
+                if (frac == 0) "$whole kHz" else "$whole.$frac kHz"
+            }
             else -> "$abs Hz"
         }
     }
 
     /** 采样率显示，例：2.4 MS/s */
     fun sampleRate(hz: Int): String = trimZeros(hz / 1_000_000.0) + " MS/s"
+
+    /**
+     * 频率微调读数（**不含单位**，单位由调用处拼 " Hz"）。
+     *
+     * 必须用 Hz 整数，不能复用 kHz 缩写形式：微调步进是 50 Hz，若按"一位小数 kHz"
+     * 显示，8600 → "+8.6 kHz"、8650 → "+8.7 kHz"（相邻两档才变），再细的档位就直接
+     * 抹平了——滑一档读数不变，用户会以为控件没响应。
+     * 规则：**读数分辨率不得粗于控件分辨率**。
+     *
+     * 千分位用半角空格（等宽字体下相位稳定，也不会像逗号那样被误读成小数点）；
+     * 负号用 U+2212（真减号），字宽与 "+" 一致，连续变化时数值区不会左右跳。
+     * 返回纯数值串而不是整串，是为了让"数值槽 + 固定单位槽"的控件能直接复用。
+     *
+     * 例：0 → "0"、8650 → "+8 650"、−1250 → "−1 250"
+     */
+    fun trimLabelValue(hz: Int): String {
+        if (hz == 0) return "0"
+        val sign = if (hz < 0) "\u2212" else "+"
+        val grouped = abs(hz).toString().reversed().chunked(3).joinToString(" ").reversed()
+        return "$sign$grouped"
+    }
 
     /** 频率轴刻度标签：根据跨度决定精度，窄跨度下显示 kHz 才有意义。 */
     /** 频率刻度上的一条：频率、它在窗口里的相对位置（0..1）、显示文本。 */

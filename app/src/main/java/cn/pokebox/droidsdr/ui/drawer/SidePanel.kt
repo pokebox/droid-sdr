@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.BandChart
@@ -51,6 +52,7 @@ import cn.pokebox.droidsdr.core.SdrNative
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
+import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 
 /** 纯界面偏好。与后端状态无关，所以不进 ViewModel。 */
@@ -109,28 +111,48 @@ fun ControlSidePanel(
             ) { controller.setSampleRate(it) }
             Text(
                 "改采样率会重建数据流，频谱跨度随之复位到整段带宽。",
-                style = t.caption,
-                color = c.textTertiary
+                style = t.hint,
+                color = c.textHint
             )
         }
 
         PanelSection("增益") {
             // HackRF 的三个独立增益项。没有"总增益"这种合成参数。
-            GainSlider(
-                label = "LNA（0–40 dB，步进 8）",
+            // 用 ValueSlider 而不是旧的三行结构：标题 13sp/Medium、读数 13sp 等宽右对齐、
+            // 范围塞进 hint。旧写法把范围和标题挤成一行、读数和标题同字号，正是
+            // "分不出哪个是标题"的那类问题，只是位置在侧栏不在发射面板。
+            // step 是物理步进（LNA 8 / VGA 2），不再用 Material3 的"分段数"——
+            // 分段数算错一档就整条滑轨错位，物理步进不会。
+            ValueSlider(
+                title = "LNA",
                 value = state.source.lnaGainDb.toFloat(),
                 range = 0f..40f,
-                steps = 4,
-                enabled = state.connection == ConnectionState.Connected
-            ) { controller.setLnaGain(it.toInt()) }
-            GainSlider(
-                label = "VGA（0–62 dB，步进 2）",
+                step = 8f,
+                label = "${state.source.lnaGainDb} dB",
+                hint = "0–40 dB，步进 8 dB",
+                enabled = state.connection == ConnectionState.Connected,
+                disabledHint = "连接设备后可调",
+                onChange = { controller.setLnaGain(it.toInt()) }
+            )
+            // 两个滑块之间 18dp，不是 8dp：ValueSlider 自带说明行（11sp），
+            // 8dp 只比"滑轨→说明"的 4dp 大一倍，用户会把 LNA 的说明读成 VGA 的说明。
+            // 归属规则：说明属于它上面那个控件，所以下一个控件标题必须拉开 18dp。
+            Spacer(Modifier.height(18.dp))
+            ValueSlider(
+                title = "VGA",
                 value = state.source.vgaGainDb.toFloat(),
                 range = 0f..62f,
-                steps = 30,
-                enabled = state.connection == ConnectionState.Connected
-            ) { controller.setVgaGain(it.toInt()) }
+                step = 2f,
+                label = "${state.source.vgaGainDb} dB",
+                hint = "0–62 dB，步进 2 dB",
+                enabled = state.connection == ConnectionState.Connected,
+                disabledHint = "连接设备后可调",
+                onChange = { controller.setVgaGain(it.toInt()) }
+            )
 
+            // VGA 的说明底边到 AMP 行也必须 18dp：4dp 会让
+            // "0–62 dB，步进 2 dB" 读成 AMP 的说明（不同功能族，不是组内间距）。
+            Spacer(Modifier.height(18.dp))
             ToggleLine(
                 title = "RF 放大器（AMP，+14 dB）",
                 subtitle = "会明显抬高噪声底，弱信号时才开",
@@ -147,7 +169,10 @@ fun ControlSidePanel(
         }
 
         PanelSection("显示") {
-            Text("FFT 点数", style = t.caption, color = c.textTertiary)
+            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
+            // 原来是 11sp + textTertiary，和说明同级、且 4.24:1 不达 AA，
+            // 正是"标题与说明分不出来"那类问题的第 4 次复现。
+            Text("FFT 点数", style = t.controlLabel, color = c.textPrimary)
             ChipRow(
                 options = FFT_SIZES,
                 current = state.display.fftSize,
@@ -155,11 +180,14 @@ fun ControlSidePanel(
             ) { controller.setFftSize(it) }
 
             Spacer(Modifier.height(8.dp))
-            Text("FFT 刷新率（决定瀑布时间跨度）", style = t.caption, color = c.textTertiary)
+            // 标题与说明拆开：原来写成"FFT 刷新率（决定瀑布时间跨度）"，
+            // 说明被塞进标题的括号里，又变回"标题和说明长在一起"。
+            Text("FFT 刷新率", style = t.controlLabel, color = c.textPrimary)
             ChipRow(
                 options = listOf(10, 20, 30, 60),
                 current = state.display.fftRateHz,
-                labelOf = { "$it fps" }
+                labelOf = { "$it fps" },
+                hint = "决定瀑布的时间跨度"
             ) { controller.setFftRate(it) }
 
             Spacer(Modifier.height(8.dp))
@@ -171,15 +199,17 @@ fun ControlSidePanel(
 
             if (!state.display.autoRange) {
                 ValueSlider(
+                    title = "量程",
                     value = state.display.rangeDb,
                     range = 20f..120f,
+                    step = 1f,
                     label = "${state.display.rangeDb.toInt()} dB",
                     onChange = { controller.setRangeDb(it) }
                 )
             }
 
             Spacer(Modifier.height(8.dp))
-            Text("瀑布色图", style = t.caption, color = c.textTertiary)
+            Text("瀑布色图", style = t.controlLabel, color = c.textPrimary)
             ChipRow(
                 options = ColormapStyle.entries.toList(),
                 current = prefs.colormap,
@@ -194,8 +224,8 @@ fun ControlSidePanel(
             Text(
                 "解调与信号处理来自 SDR++ 上游 dsp（FM/AM/SSB/CW/BroadcastFM、FIR、多相重采样、AGC、去加重），" +
                     "界面用 Android 原生控件重写。",
-                style = t.caption,
-                color = c.textTertiary
+                style = t.hint,
+                color = c.textHint
             )
             if (!SdrNative.available) {
                 Text(
@@ -239,8 +269,8 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         Spacer(Modifier.height(4.dp))
         Text(
             "刻度条下方那条色带就是频段标注，拖动刻度条可以平移整段频谱。",
-            style = t.caption,
-            color = c.textTertiary
+            style = t.hint,
+            color = c.textHint
         )
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -261,8 +291,8 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         Text(
             "格式：起始,结束,名称[,模式]，例如\n87.5,108,FM 广播,wfm\n" +
                 "单位默认 MHz，也可写 108000000（Hz）或 108M / 530k；# 开头是注释。",
-            style = t.caption,
-            color = c.textTertiary
+            style = t.hint,
+            color = c.textHint
         )
     }
 }
@@ -313,8 +343,8 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             Spacer(Modifier.height(6.dp))
             Text(
                 "检查 OTG 供电与 USB 权限。设备被占用时先关掉其它 SDR 应用。",
-                style = t.caption,
-                color = c.textTertiary
+                style = t.hint,
+                color = c.textHint
             )
         }
     }
@@ -345,100 +375,141 @@ private fun OutlineAction(text: String, color: androidx.compose.ui.graphics.Colo
 
 @Composable
 private fun RateChooser(rates: List<Int>, current: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
+    // 单行等宽：采样率是"选一个"的互斥选项，分两行会让 16M/20M 看起来像另一类参数，
+    // 而且用户报的正是"16M/20M 跑到第二行"。6 档挤一行靠 weight 均分，不再换行。
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        rates.take(4).forEach { r ->
+        rates.forEach { r ->
             Chip(
                 label = FreqFormat.sampleRate(r).replace(" MS/s", "M"),
                 active = r == current,
-                enabled = enabled
-            ) { onSelect(r) }
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        rates.drop(4).forEach { r ->
-            Chip(
-                label = FreqFormat.sampleRate(r).replace(" MS/s", "M"),
-                active = r == current,
-                enabled = enabled
+                enabled = enabled,
+                modifier = Modifier.weight(1f),
+                fillWidth = true
             ) { onSelect(r) }
         }
     }
 }
 
+/**
+ * 一组互斥选项的横向排列。
+ *
+ * 等宽的用途是让**同量纲选项**读成一条刻度尺（2M/4M/8M…、1024/2048/4096…）：
+ * 六个宽窄不一的实心块会被读成"六个各自独立的按钮、可以多选"，等宽才读成"当前档 + 刻度"。
+ * **词形标签不是刻度尺** —— Turbo / Viridis / GrayScale 是三个名词，不是三个刻度，
+ * 强行等宽只会得到 `GrayScal…`，而截断比宽窄不一更糟。
+ *
+ * `≤5 字` 只是上面这条的**可执行代理**（够用的近似），不是判据本身：
+ * 将来若出现 `16384k` 这种 6 字数字标签，按"同量纲"该等宽、按字数会被 wrap ——
+ * 那时回头按这条原意改，别被 5 卡住。
+ *
+ * 判断放在组件内部而不是让每个调用点传 flag：少一个出错点，调用点也不会各写一套。
+ */
 @Composable
 private fun <T> ChipRow(
     options: List<T>,
     current: T,
     labelOf: (T) -> String,
+    hint: String? = null,
     onSelect: (T) -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        options.forEach { o ->
-            Chip(label = labelOf(o), active = o == current) { onSelect(o) }
+    val fill = options.size >= 4 && options.maxOf { labelOf(it).length } <= 5
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+            options.forEach { o ->
+                Chip(
+                    label = labelOf(o),
+                    active = o == current,
+                    modifier = if (fill) Modifier.weight(1f) else Modifier,
+                    fillWidth = fill
+                ) { onSelect(o) }
+            }
+        }
+        // hint 槽位与 ValueSlider 对齐（chips 下方 4dp）：标题、控件、说明三档分开，
+        // 说明不再塞进标题的括号里——那会让标题和说明又一次长在一起。
+        if (hint != null) {
+            Text(
+                hint,
+                style = SdrTheme.type.hint,
+                color = SdrTheme.colors.textHint,
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+            )
         }
     }
 }
 
+/**
+ * 选择项 chip。
+ *
+ * 视觉 32dp 高，命中区 48dp（Material 最小触摸目标）。两层 Box：
+ * 外层只负责点击，视觉层保持原配色尺寸不变，列表密度不受影响。
+ *
+ * [fillWidth]：让视觉块撑满所在槽位（等宽）。用途不是"对齐好看"，而是让**同量纲选项**
+ * 读成一条刻度尺 —— 6 个宽窄不一的实心块会被读成"6 个各自独立的按钮（可以多选）"。
+ * 词形标签（色图名）不适用；≤3 项也不适用（会变成两三个巨型块），由 [ChipRow] 判定。
+ *
+ * 数字用等宽字体：采样率/FFT 点数的位数会变，比例字体下每档宽度不一致，看着像没对齐。
+ */
 @Composable
-private fun Chip(label: String, active: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+private fun Chip(
+    label: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    fillWidth: Boolean = false,
+    onClick: () -> Unit
+) {
     val c = SdrTheme.colors
     Box(
-        modifier = Modifier
-            .height(32.dp)
-            .background(
-                if (active) c.accentSubtle else c.bgSurfaceRaised,
-                RoundedCornerShape(6.dp)
-            )
-            .border(
-                1.dp,
-                if (active) c.accentPrimary else c.borderSubtle,
-                RoundedCornerShape(6.dp)
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
+        modifier = modifier
+            .height(48.dp)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            label,
-            color = when {
-                !enabled -> c.textDisabled
-                active -> c.accentPrimary
-                else -> c.textSecondary
-            },
-            fontSize = 11.sp,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-        )
+        Box(
+            modifier = Modifier
+                .then(if (fillWidth) Modifier.fillMaxWidth() else Modifier)
+                .height(32.dp)
+                .background(
+                    if (active) c.accentSubtle else c.bgSurfaceRaised,
+                    RoundedCornerShape(6.dp)
+                )
+                .border(
+                    1.dp,
+                    if (active) c.accentPrimary else c.borderSubtle,
+                    RoundedCornerShape(6.dp)
+                )
+                // 等宽填充时内边距 10dp → 4dp。注意 padding 在这里是**最小值**：
+                // 内容居中分配余量，短标签的视觉间距一点没变（`16M` 在 49.83dp 槽里
+                // 仍是每侧 13.2dp）；4dp 只在文字长到快贴边时才生效。
+                // 所以这不是"为塞下而牺牲留白"，是取消一个会误杀长标签的下限。
+                //
+                // chip 槽宽必须按**实际内容宽**重算，不能直接套 411dp 的数
+                // （抽屉 = 屏宽×0.86，内容 = 抽屉−24，12sp 等宽每字 7.2dp）：
+                //   采样率 6 档：411→槽 49.9 文字位 39.9 vs `16M` 21.6 ✓；360→42.6 / 32.6 ✓
+                //   FFT  5 档：411→61.1 / 51.1 vs `16384` 36.0 ✓；360→52.3 / 42.3 ✓
+                //   色图  4 档：411→77.9 / 67.9 vs `GrayScale` 64.8 ✓；360→66.9 / 56.9 ✗
+                // 最后一行就是色图必须 wrap 的原因（10dp 内边距时 360dp 上采样率
+                // 只剩 20.6dp < 21.6、FFT 只剩 30.3 < 36.0，同样会截断）。
+                .padding(horizontal = if (fillWidth) 4.dp else 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                label,
+                color = when {
+                    !enabled -> c.textDisabled
+                    active -> c.accentPrimary
+                    else -> c.textSecondary
+                },
+                fontSize = 12.sp,
+                fontFamily = NumericFontFamily,
+                // 字重恒定：选中若加粗，文字会瞬时宽 1–2dp，等宽槽里看得出跳动。
+                // 选中态只靠底色 accentSubtle + 1dp accentPrimary 边 + 文字变色区分。
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
-}
-
-@Composable
-private fun GainSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    steps: Int,
-    enabled: Boolean,
-    onChange: (Float) -> Unit
-) {
-    Text(label, style = SdrTheme.type.caption, color = SdrTheme.colors.textTertiary)
-    androidx.compose.material3.Slider(
-        value = value,
-        onValueChange = { onChange(it) },
-        valueRange = range,
-        steps = steps,
-        enabled = enabled,
-        colors = androidx.compose.material3.SliderDefaults.colors(
-            thumbColor = SdrTheme.colors.accentPrimary,
-            activeTrackColor = SdrTheme.colors.accentPrimary,
-            inactiveTrackColor = SdrTheme.colors.borderDefault
-        )
-    )
-    Text(
-        "${value.toInt()} dB",
-        style = SdrTheme.type.caption,
-        color = SdrTheme.colors.textSecondary
-    )
 }
 
 @Composable
@@ -458,7 +529,9 @@ private fun ToggleLine(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(title, color = if (enabled) c.textPrimary else c.textDisabled, style = SdrTheme.type.body)
-            Text(subtitle, style = SdrTheme.type.caption, color = c.textTertiary)
+            // 副标题与滑块说明共用 hint 样式：两者字号相同、只是行高 14 vs 16、
+            // 颜色差一点点——并排出现时"差一点点"就是显脏的根源，统一成一套。
+            Text(subtitle, style = SdrTheme.type.hint, color = c.textHint)
         }
         Switch(
             checked = checked,
