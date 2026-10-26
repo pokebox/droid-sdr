@@ -837,6 +837,39 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetDeemp(JNIEnv*, jobject, jint id, j
     sdr::Engine::get().setVfoDeemp(id, on);
 }
 
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetDeempMode(JNIEnv*, jobject, jint id, jint mode) {
+    sdr::Engine::get().setVfoDeempMode(id, mode);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetStereo(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoStereo(id, on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetLowPass(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoLowPass(id, on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetHighPass(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoHighPass(id, on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRds(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoRds(id, on == JNI_TRUE);
+}
+
+JNIEXPORT jstring JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoRdsInfo(JNIEnv* env, jobject, jint id) {
+    std::string info = sdr::Engine::get().vfoRdsInfo(id);
+    // 没有内容时返回 null，Kotlin 侧用 ?: 处理，省一次空串分配
+    if (info.empty()) { return nullptr; }
+    return env->NewStringUTF(info.c_str());
+}
+
 JNIEXPORT jfloat JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoLevel(JNIEnv*, jobject, jint id) {
     return sdr::Engine::get().vfoLevel(id);

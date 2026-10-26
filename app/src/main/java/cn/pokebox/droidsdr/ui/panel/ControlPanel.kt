@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -75,6 +76,7 @@ import cn.pokebox.droidsdr.core.BandPlan
 import cn.pokebox.droidsdr.core.Bookmark
 import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.DemodMode
+import cn.pokebox.droidsdr.core.DeempMode
 import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.RecordStorage
 import cn.pokebox.droidsdr.core.SdrController
@@ -611,24 +613,114 @@ fun VfoPanel(
                 )
             }
         }
-        if (vfo.mode.deempAllowed) {
-            PanelSection("去加重") {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = vfo.deemp,
-                        onCheckedChange = { controller.setVfoDeemp(vfo.id, it) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        if (vfo.deemp) "50 µs（欧洲/中国 FM 标准）" else "关闭",
-                        color = SdrTheme.colors.textSecondary,
-                        style = SdrTheme.type.body
-                    )
+        // ---- WFM 专属：立体声 / 低通 / 高通 / RDS，逐项对应 SDR++ WFM 菜单里的勾选框 ----
+        if (vfo.mode == DemodMode.WFM) {
+            PanelSection("WFM 解码") {
+                ToggleRow(
+                    "立体声",
+                    if (vfo.stereo) "19 kHz 导频 + 38 kHz 差信号" else "强制单声道（弱信号时更干净）",
+                    vfo.stereo
+                ) { controller.setVfoStereo(vfo.id, it) }
+                ToggleRow(
+                    "音频低通",
+                    if (vfo.lowPass) "解调器内部 15 kHz，滤掉导频与 RDS 残留" else "关",
+                    vfo.lowPass
+                ) { controller.setVfoLowPass(vfo.id, it) }
+                // 这一项以前是常开的，等于给所有广播强行加了 300 Hz 砖墙高通，
+                // 200 Hz 以下被削掉上百 dB —— "声音单薄、没低音"就是这么来的。
+                ToggleRow(
+                    "300 Hz 高通",
+                    if (vfo.highPass) "已开：低音被削（SDR++ 默认关闭）" else "关（听音乐保持关闭）",
+                    vfo.highPass
+                ) { controller.setVfoHighPass(vfo.id, it) }
+                ToggleRow(
+                    "RDS 解码",
+                    if (vfo.rds) "解析 57 kHz 副载波上的电台名与文本" else "关",
+                    vfo.rds
+                ) { controller.setVfoRds(vfo.id, it) }
+
+                if (vfo.rds) {
+                    val r = vfo.rdsInfo
+                    Spacer(Modifier.height(8.dp))
+                    when {
+                        !r.any -> Text(
+                            "等待 RDS 组…（这个电台可能不发 RDS，或者信号还不够强）",
+                            style = SdrTheme.type.caption,
+                            color = SdrTheme.colors.textTertiary
+                        )
+                        else -> Column {
+                            if (r.psValid) {
+                                Text(
+                                    r.ps.trim(),
+                                    style = SdrTheme.type.body,
+                                    color = SdrTheme.colors.textPrimary
+                                )
+                            }
+                            if (r.rtValid && r.radioText.isNotBlank()) {
+                                Text(
+                                    r.radioText.trim(),
+                                    style = SdrTheme.type.caption,
+                                    color = SdrTheme.colors.textSecondary
+                                )
+                            }
+                            val meta = listOfNotNull(
+                                if (r.piValid) "PI ${r.pi}" else null,
+                                if (r.ptyValid) r.pty else null
+                            )
+                            if (meta.isNotEmpty()) {
+                                Text(
+                                    meta.joinToString(" · "),
+                                    style = SdrTheme.type.caption,
+                                    color = SdrTheme.colors.textTertiary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+        if (vfo.mode.deempAllowed) {
+            PanelSection("去加重") {
+                // 四档在 411dp 的手机上正好排满，再窄就要横向滚，用 LazyRow 兜住
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(DeempMode.entries) { m ->
+                        SmallChip(
+                            label = m.label,
+                            active = vfo.deempMode == m.id,
+                            onClick = { controller.setVfoDeempMode(vfo.id, m.id) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    DeempMode.fromId(vfo.deempMode).hint,
+                    style = SdrTheme.type.caption,
+                    color = SdrTheme.colors.textTertiary
+                )
+            }
+        }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(title, color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+            Text(subtitle, style = SdrTheme.type.caption, color = SdrTheme.colors.textTertiary)
+        }
     }
 }
 

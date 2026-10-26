@@ -43,6 +43,43 @@ enum class DemodMode(
 /** VFO 标记的参考点：SSB 用边带边沿，其余用中心。与 SDR++ WaterfallVFO 一致。 */
 enum class VfoRef { CENTER, LOWER, UPPER }
 
+/**
+ * 去加重档位。数值必须与 `radio_engine.h` 的 DeempModeId 一致，也和
+ * SDR++ radio 模块的 DeemphasisMode 一一对应。
+ *
+ * 中国/欧洲的调频广播用 50 µs；美洲用 75 µs；22 µs 是部分亚洲电台的旧标准。
+ * 选错只会让高音偏亮或偏闷，不会听不出声——但和发射端的预加重配错就是"声音发尖/发闷"。
+ */
+enum class DeempMode(val id: Int, val label: String, val hint: String) {
+    NONE(0, "关闭", "不做去加重（高音会明显发尖）"),
+    US22(1, "22 µs", "22 µs 预加重"),
+    US50(2, "50 µs", "50 µs（欧洲/中国 FM 标准）"),
+    US75(3, "75 µs", "75 µs（美洲 FM 标准）");
+
+    companion object {
+        fun fromId(id: Int): DeempMode = entries.firstOrNull { it.id == id } ?: US50
+    }
+}
+
+/**
+ * RDS 解出来的内容（只读，由控制器轮询 native 侧刷新）。
+ *
+ * 每个字段都有自己的有效位：PS 与 RadioText 是分组的，收到完整一轮之前不该显示半截。
+ */
+data class RdsInfo(
+    val ps: String = "",
+    val radioText: String = "",
+    val pi: String = "",
+    val pty: String = "",
+    val psValid: Boolean = false,
+    val rtValid: Boolean = false,
+    val piValid: Boolean = false,
+    val ptyValid: Boolean = false
+) {
+    /** 有没有任何一项可显示。 */
+    val any: Boolean get() = psValid || rtValid || piValid || ptyValid
+}
+
 /** 信号源种类。直连实现只有 HackRF。 */
 enum class SourceKind(val id: String, val displayName: String) {
     HACKRF("hackrf_source", "HackRF");
@@ -99,7 +136,21 @@ data class VfoState(
     val rawLevelDb: Float = -140f,
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     val muted: Boolean = false,
-    val deemp: Boolean = true,
+    /** 去加重档位（[DeempMode.id]）。非 FM 系模式会忽略它。 */
+    val deempMode: Int = DeempMode.US50.id,
+
+    // ---- WFM 专属解码选项，对应 SDR++ WFM 菜单里的四个勾选框 ----
+    /** 立体声解码。关掉＝强制单声道，弱信号时噪声更少。 */
+    val stereo: Boolean = true,
+    /** 解调器内部 15 kHz 音频低通（SDR++ 的 "Low Pass"）。 */
+    val lowPass: Boolean = true,
+    /** 300 Hz 高通。**默认关**——打开会削掉 200 Hz 以下，人声会更清楚但音乐发薄。 */
+    val highPass: Boolean = false,
+    /** RDS 解码（需要电台真的发 RDS）。WFM 默认开，节目名一出来就有内容。 */
+    val rds: Boolean = true,
+    /** RDS 解出来的电台名/文本，只读。 */
+    val rdsInfo: RdsInfo = RdsInfo(),
+
     val levelDb: Float = -140f,
     /**
      * 本条通道的调谐粒度（Hz）。拖动/点选频谱时按它吸附，
@@ -231,10 +282,21 @@ data class SavedVfo(
     val squelchDb: Float,
     val rfSquelchDb: Float,
     val muted: Boolean,
+    /** 旧快照第 8 列存的布尔去加重，只在没有第 12 列（deempMode）时用来兜底。 */
     val deemp: Boolean,
     val stepHz: Long,
     /** 扬声器输出延迟（毫秒）；0 = 关闭。旧快照没这一列，缺省关闭。 */
-    val delayMs: Int = 0
+    val delayMs: Int = 0,
+    /** 去加重档位；旧快照缺省按 50 µs。 */
+    val deempMode: Int = DeempMode.US50.id,
+    /** WFM 立体声；旧快照缺省开（与 SDR++ 默认一致）。 */
+    val stereo: Boolean = true,
+    /** WFM 内部低通；旧快照缺省开。 */
+    val lowPass: Boolean = true,
+    /** 300 Hz 高通；旧快照缺省关（上游默认）。 */
+    val highPass: Boolean = false,
+    /** RDS 解码；旧快照缺省开（老版本没有这个功能，按新默认走）。 */
+    val rds: Boolean = true
 )
 
 /**

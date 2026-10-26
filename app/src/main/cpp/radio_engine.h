@@ -13,8 +13,11 @@
  *
  *   RxVFO(xlator → rational resampler → lowpass)
  *     → demod (FM / BroadcastFM / AM / SSB / CW / RAW)
- *     → RationalResampler(IF → 48k) → highpass 300Hz → deemphasis
+ *     → RationalResampler(IF → 48k) → [highpass 300Hz] → deemphasis
  *     → Handler sink（电平表 / 静噪 / 音量 / 混音）
+ *
+ * BroadcastFM 额外有一条 57 kHz 的 RDS 支路：demod.rdsOut → RDSDemod → rds::Decoder。
+ * 高通只在 WFM 之外打开才合适（上游默认关），因为它会削掉 200 Hz 以下，声音会变薄。
  *
  * 所有 offset 都以「绝对频率」对外，内部再算 `freq - center`，
  * 这样改中心频率时 VFO 不会跟着漂。
@@ -41,6 +44,15 @@ enum DemodId {
     DEMOD_COUNT = 8
 };
 
+/** 去加重档位，与 SDR++ radio 模块的 DeemphasisMode 一一对应。 */
+enum DeempModeId {
+    DEEMP_NONE = 0,
+    DEEMP_22US = 1,
+    DEEMP_50US = 2,
+    DEEMP_75US = 3,
+    DEEMP_MODE_COUNT = 4
+};
+
 struct VfoParams {
     int mode = DEMOD_NFM;
     double freqHz = 100000000.0;
@@ -52,10 +64,20 @@ struct VfoParams {
     float squelchDb = -120.0f;
     /** 射频静噪门限（dBFS，通道功率，解调前）。<= -120 表示关闭。 */
     float rfSquelchDb = -120.0f;
-    /** 去加重（仅 FM 有）。 */
-    bool deemp = true;
+    /** 去加重档位（None / 22µs / 50µs / 75µs），仅 FM 系模式有意义。 */
+    int deempMode = DEEMP_50US;
     /** 扬声器输出延迟（毫秒）：10~20000。只影响播放，录音不受影响。 */
     int delayMs = 10;
+
+    // ---- 以下四项对应 SDR++ WFM 解调器菜单里的勾选框（默认值与上游一致）----
+    /** 立体声解码（关掉＝强制单声道，弱信号时更干净）。 */
+    bool stereo = true;
+    /** 解调器内部 15 kHz 音频低通（上游 "Low Pass" 勾选框）。 */
+    bool lowPass = true;
+    /** AF 链 300 Hz 高通。上游默认**关闭**，打开会削掉 200 Hz 以下，声音会明显变薄。 */
+    bool highPass = false;
+    /** RDS 解码（解调出 57 kHz 副载波上的差分数据）。WFM 默认开，节目名一出来就有内容。 */
+    bool rds = true;
 };
 
 class Engine {
@@ -106,6 +128,22 @@ public:
     /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
     float vfoRawLevel(int id);
     void setVfoDeemp(int id, bool on);
+    /** 去加重档位：0=None 1=22µs 2=50µs 3=75µs（与 SDR++ 的 DeemphasisMode 对齐）。 */
+    void setVfoDeempMode(int id, int mode);
+    /** WFM：立体声解码开关（重建该通道链）。 */
+    void setVfoStereo(int id, bool on);
+    /** WFM：解调器内部 15 kHz 音频低通（上游 "Low Pass"）。 */
+    void setVfoLowPass(int id, bool on);
+    /** 300 Hz 高通开关（上游默认关；打开会削低音）。 */
+    void setVfoHighPass(int id, bool on);
+    /** WFM：RDS 解码开关（重建该通道链，会建立 57 kHz 副载波支路）。 */
+    void setVfoRds(int id, bool on);
+    /**
+     * RDS 状态，供界面显示。字段用 \u0001 分隔：
+     * PS \u0001 RadioText \u0001 PI(hex) \u0001 PTY \u0001 有效位(ps|rt|pi|pty 各 1 位)
+     * 未启用 RDS 或还没解出任何组时返回空串。
+     */
+    std::string vfoRdsInfo(int id);
     int vfoCount();
     /** 音频 RMS 电平（dBFS），供 UI 电平条与静噪指示。 */
     float vfoLevel(int id);

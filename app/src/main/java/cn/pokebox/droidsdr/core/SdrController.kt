@@ -207,8 +207,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private fun startLevelPolling() {
         levelJob?.cancel()
         levelJob = viewModelScope.launch {
+            // RDS 的组是每秒几个来的，200ms 轮一次没必要：每 3 拍（≈600ms）读一次
+            var rdsTick = 0
             while (isActive) {
                 delay(200)
+                val pollRds = (rdsTick++ % 3 == 0)
                 // 发射是 native 线程跑的，运行状态靠轮询同步回来
                 val txNow = runCatching { SdrNative.txRunning() }.getOrDefault(false)
                 val txProg = if (txNow) runCatching { SdrNative.txProgress() }.getOrDefault(0f) else 0f
@@ -225,11 +228,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
                     val rf = runCatching { SdrNative.vfoRfLevel(v.id) }.getOrDefault(-140f)
                     val raw = runCatching { SdrNative.vfoRawLevel(v.id) }.getOrDefault(-140f)
+                    val rds = when {
+                        !v.rds || v.mode != DemodMode.WFM -> RdsInfo()
+                        !pollRds -> v.rdsInfo
+                        else -> runCatching { SdrNative.vfoRdsInfo(v.id) }
+                            .getOrNull()?.let(::parseRds) ?: v.rdsInfo
+                    }
                     v.copy(
                         levelDb = lvl,
                         rfLevelDb = rf,
                         rawLevelDb = raw,
-                        recording = recorders.containsKey(v.id)
+                        recording = recorders.containsKey(v.id),
+                        rdsInfo = rds
                     )
                 }
                 val sel = vfos.firstOrNull { it.id == st.selectedVfoId } ?: vfos.firstOrNull()
@@ -519,13 +529,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = mode.defaultBw.coerceIn(mode.minBw, mode.maxBw)
-        val updated = vfo.copy(mode = mode, bandwidthHz = bw, deemp = mode.deempAllowed)
+        // 去加重跟 SDR++ 一样按解调器的默认值重置：WFM 是 50µs，其余（含 NFM）是关闭。
+        // 换模式时不碰立体声/低通/RDS —— 那是用户的选择，只对 WFM 有意义。
+        val dfltDeemp = if (mode == DemodMode.WFM) DeempMode.US50.id else DeempMode.NONE.id
+        val updated = vfo.copy(mode = mode, bandwidthHz = bw, deempMode = dfltDeemp)
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) updated else it })
         if (SdrNative.available) {
             // 顺序：先设带宽再换模式。换模式会重建链，重建时用的是当前带宽
             SdrNative.vfoSetBandwidth(id, bw.toDouble())
             SdrNative.vfoSetMode(id, mode.nativeId)
-            SdrNative.vfoSetDeemp(id, updated.deemp)
+            // 换模式会重建链，重建时读的是 native 里存的上一个档位——这里立刻纠正
+            SdrNative.vfoSetDeempMode(id, updated.deempMode)
         }
         persist()
     }
@@ -1039,10 +1053,62 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setVfoDeemp(id: Int, on: Boolean) {
+    fun setVfoDeempMode(id: Int, mode: Int) {
         val st = _uiState.value
-        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deemp = on) else it })
-        if (SdrNative.available) SdrNative.vfoSetDeemp(id, on)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deempMode = mode) else it })
+        if (SdrNative.available) SdrNative.vfoSetDeempMode(id, mode)
+        persist()
+    }
+
+    // ---- WFM 解码选项。四项都要重建 native 链（解调器把它们做进了构造函数）----
+
+    fun setVfoStereo(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(stereo = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetStereo(id, on)
+        persist()
+    }
+
+    fun setVfoLowPass(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(lowPass = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetLowPass(id, on)
+        persist()
+    }
+
+    fun setVfoHighPass(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(highPass = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetHighPass(id, on)
+        persist()
+    }
+
+    fun setVfoRds(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            vfos = st.vfos.map {
+                if (it.id == id) it.copy(rds = on, rdsInfo = if (on) it.rdsInfo else RdsInfo()) else it
+            }
+        )
+        if (SdrNative.available) SdrNative.vfoSetRds(id, on)
+        persist()
+    }
+
+    /** 解析 native 的 RDS 状态串（字段用 \u0001 分隔，最后一位是各字段的有效位）。 */
+    private fun parseRds(s: String): RdsInfo {
+        val p = s.split('\u0001')
+        if (p.size < 5) return RdsInfo()
+        val flags = p[4]
+        return RdsInfo(
+            ps = p[0],
+            radioText = p[1],
+            pi = p[2],
+            pty = p[3],
+            psValid = flags.getOrNull(0) == '1',
+            rtValid = flags.getOrNull(1) == '1',
+            piValid = flags.getOrNull(2) == '1',
+            ptyValid = flags.getOrNull(3) == '1'
+        )
     }
 
     private fun applyVfoSettings(v: VfoState) {
@@ -1055,7 +1121,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetRfSquelch(v.id, v.rfSquelchDb)
         SdrNative.vfoSetMuted(v.id, v.muted)
         SdrNative.vfoSetDelay(v.id, v.delayMs)
-        SdrNative.vfoSetDeemp(v.id, v.deemp)
+        SdrNative.vfoSetDeempMode(v.id, v.deempMode)
+        if (v.mode == DemodMode.WFM) {
+            SdrNative.vfoSetStereo(v.id, v.stereo)
+            SdrNative.vfoSetLowPass(v.id, v.lowPass)
+            SdrNative.vfoSetHighPass(v.id, v.highPass)
+            SdrNative.vfoSetRds(v.id, v.rds)
+        }
     }
 
     // ---------------------------------------------------------------- 信号源
@@ -1270,8 +1342,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         squelchDb = sv.squelchDb,
                         rfSquelchDb = sv.rfSquelchDb,
                         muted = sv.muted,
-                        deemp = sv.deemp,
-                        stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz
+                        deempMode = sv.deempMode,
+                        stereo = sv.stereo,
+                        lowPass = sv.lowPass,
+                        highPass = sv.highPass,
+                        rds = sv.rds,
+                        stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz,
+                        delayMs = sv.delayMs
                     )
                 }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
@@ -1294,7 +1371,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                             bandwidthHz = mode.defaultBw,
                             // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
                             stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
-                            deemp = mode.deempAllowed
+                            // 去加重按解调器默认值：WFM 50µs，其余关闭（与 SDR++ 一致）
+                            deempMode = if (mode == DemodMode.WFM) DeempMode.US50.id else DeempMode.NONE.id
                         )
                     )
                 } else {

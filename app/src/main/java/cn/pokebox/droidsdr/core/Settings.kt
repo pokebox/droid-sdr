@@ -158,7 +158,14 @@ class Settings(context: Context) {
                     deemp = p[7] == "1",
                     stepHz = p[8].toLongOrNull() ?: 1_000L,
                     // 第 10 列是后加的，旧快照没有这一列，缺省 10ms
-                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 0
+                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 0,
+                    // 第 11 列起是 WFM 解码选项。旧快照只有布尔 deemp（第 8 列），
+                    // 用它兜底成 50 µs / 关闭，不至于"升级一次去加重被悄悄打开"。
+                    deempMode = p.getOrNull(10)?.toIntOrNull() ?: if (p[7] == "1") 2 else 0,
+                    stereo = p.getOrNull(11)?.let { it == "1" } ?: true,
+                    lowPass = p.getOrNull(12)?.let { it == "1" } ?: true,
+                    highPass = p.getOrNull(13)?.let { it == "1" } ?: false,
+                    rds = p.getOrNull(14)?.let { it == "1" } ?: true
                 )
             }
             .toList()
@@ -168,7 +175,9 @@ class Settings(context: Context) {
                 "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
                     "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
                     "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
-                    "\u0001${it.delayMs}"
+                    "\u0001${it.delayMs}\u0001${it.deempMode}" +
+                    "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
+                    "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}"
             }
         ).apply()
 
@@ -210,8 +219,10 @@ class Settings(context: Context) {
                 state.vfos.joinToString("\n") {
                     "${it.freqHz}\u0001${it.mode.id}\u0001${it.bandwidthHz}\u0001${it.volume}" +
                         "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
-                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
-                        "\u0001${it.delayMs}"
+                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deempMode != 0) 1 else 0}" +
+                        "\u0001${it.stepHz}\u0001${it.delayMs}\u0001${it.deempMode}" +
+                        "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
+                        "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}"
                 }
             )
             sp.putInt("vfoSel", state.vfos.indexOfFirst { it.id == state.selectedVfoId }.coerceAtLeast(0))

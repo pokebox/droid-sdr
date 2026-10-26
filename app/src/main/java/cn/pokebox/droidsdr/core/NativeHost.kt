@@ -165,6 +165,25 @@ object SdrNative {
     /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
     external fun vfoRawLevel(id: Int): Float
     external fun vfoSetDeemp(id: Int, on: Boolean)
+    /** 去加重档位：0=关 1=22µs 2=50µs 3=75µs（[DeempMode.id]）。 */
+    external fun vfoSetDeempMode(id: Int, mode: Int)
+
+    // ---- WFM 解码选项（对应 SDR++ WFM 菜单的勾选框）----
+    /** 立体声解码；关掉＝强制单声道。 */
+    external fun vfoSetStereo(id: Int, on: Boolean)
+    /** 解调器内部 15 kHz 音频低通。 */
+    external fun vfoSetLowPass(id: Int, on: Boolean)
+    /** 300 Hz 高通（默认关，打开会削低音）。 */
+    external fun vfoSetHighPass(id: Int, on: Boolean)
+    /** RDS 解码。 */
+    external fun vfoSetRds(id: Int, on: Boolean)
+    /**
+     * RDS 解出的内容，字段用 \u0001 分隔：
+     * PS \u0001 RadioText \u0001 PI(hex) \u0001 PTY \u0001 有效位(ps|rt|pi|pty)。
+     * 没开 RDS 或还没解出任何组时返回 null。
+     */
+    external fun vfoRdsInfo(id: Int): String?
+
     external fun vfoLevel(id: Int): Float
 
     // ---- 音频 ----

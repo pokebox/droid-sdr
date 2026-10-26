@@ -23,6 +23,9 @@
 #include <dsp/taps/high_pass.h>
 #include <dsp/taps/low_pass.h>
 
+#include "rds/rds.h"
+#include "rds/rds_demod.h"
+
 #define TAG "sdr-engine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
@@ -417,6 +420,17 @@ size_t wavHeader(uint8_t* h, uint32_t sampleRate, uint32_t frames, uint16_t chan
     return 44;
 }
 
+/**
+ * 去加重时间常数。与 SDR++ radio 模块的 deempTaus 表一致：
+ * None / 22µs / 50µs / 75µs。None 用一个极小 tau（≈直通）。
+ */
+constexpr double DEEMP_TAUS[DEEMP_MODE_COUNT] = { 1e-9, 22e-6, 50e-6, 75e-6 };
+
+double deempTau(int mode) {
+    if (mode < 0 || mode >= DEEMP_MODE_COUNT) { return 50e-6; }
+    return DEEMP_TAUS[mode];
+}
+
 }  // namespace
 
 /** 单条 VFO 链。成员顺序即创建顺序，析构自动逆序释放。 */
@@ -429,6 +443,14 @@ struct Engine::Vfo {
     dsp::channel::RxVFO* rx = nullptr;
     PowerSquelch* squelch = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
+    // ---- RDS 支路（仅 WFM 且开启 RDS 时存在）----
+    // BroadcastFM::run() 会阻塞在 rdsOut.swap() 上，所以开了 RDS 就必须有消费者，
+    // 否则整条解调线程卡死（表现出来就是"声音突然没了"）。
+    RDSDemod* rdsDemod = nullptr;
+    dsp::sink::Handler<uint8_t>* rdsSink = nullptr;
+    /** 每次重建都换一个新的解码器：换台之后不该还挂着上一个台的节目名。 */
+    rds::Decoder* rdsDec = nullptr;
+    // ---- AF 链 ----
     dsp::multirate::RationalResampler<dsp::stereo_t>* afResamp = nullptr;
     dsp::filter::FIR<dsp::stereo_t, float>* hpf = nullptr;
     dsp::filter::Deemphasis<dsp::stereo_t>* deemp = nullptr;
@@ -453,16 +475,37 @@ struct Engine::Vfo {
     float gate = 1.0f;
 
     void destroy() {
-        if (sink) { sink->stop(); delete sink; sink = nullptr; }
+        // 停止顺序有讲究：BroadcastFM 会往 rdsOut 里写，而 rdsOut **没有**注册成
+        // block 的 output —— doStop() 只会 stopWriter(out)，不会碰 rdsOut。
+        // 所以必须先把 rdsOut 的写端掐掉，再停解调线程；否则它永远卡在 rdsOut.swap() 上，
+        // join 不返回，界面表现为"切一次模式就卡住"。
+        if (demod && rdsDemod) {
+            static_cast<dsp::demod::BroadcastFM*>(demod)->rdsOut.stopWriter();
+        }
+        if (demod) { demod->stop(); }
+        if (rdsSink) { rdsSink->stop(); }
+        if (rdsDemod) { rdsDemod->stop(); }
+        if (sink) { sink->stop(); }
+        if (deemp) { deemp->stop(); }
+        if (hpf) { hpf->stop(); }
+        if (afResamp) { afResamp->stop(); }
+
+        // 释放顺序反过来：下游先删，免得它的 _in 指向已经释放的流
+        if (sink) { delete sink; sink = nullptr; }
+        if (rdsSink) { delete rdsSink; rdsSink = nullptr; }
+        if (rdsDemod) { delete rdsDemod; rdsDemod = nullptr; }
+        // 解码器必须在 rdsSink 停掉（线程已 join）之后才能删
+        delete rdsDec;
+        rdsDec = nullptr;
         {
             std::lock_guard<std::mutex> lk(recMtx);
             recEnabled.store(false);
             if (recResamp) { delete recResamp; recResamp = nullptr; }
         }
-        if (deemp) { deemp->stop(); delete deemp; deemp = nullptr; }
-        if (hpf) { hpf->stop(); delete hpf; hpf = nullptr; }
-        if (afResamp) { afResamp->stop(); delete afResamp; afResamp = nullptr; }
-        if (demod) { demod->stop(); delete demod; demod = nullptr; }
+        if (deemp) { delete deemp; deemp = nullptr; }
+        if (hpf) { delete hpf; hpf = nullptr; }
+        if (afResamp) { delete afResamp; afResamp = nullptr; }
+        if (demod) { delete demod; demod = nullptr; }
         if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
         if (rx) { rx->stop(); delete rx; rx = nullptr; }
         dsp::taps::free(hpfTaps);
@@ -783,6 +826,8 @@ int Engine::readFft(float* out, int maxLen) {
 // ---------------------------------------------------------------- VFO
 
 static void sinkHandler(dsp::stereo_t* data, int count, void* ctx);
+/** RDS 符号流出口：一个 uint8 = 1 bit（差分解码之后的硬判结果）。 */
+static void rdsHandler(uint8_t* data, int count, void* ctx);
 
 int Engine::addVfo(const VfoParams& p) {
     if (!_impl) { return -1; }
@@ -855,7 +900,10 @@ void Engine::rebuildVfo(Vfo* v) {
 
     switch (v->p.mode) {
         case DEMOD_WFM:
-            v->demod = new dsp::demod::BroadcastFM(nullptr, bw / 2.0, ifRate, true, true);
+            // 参数顺序照抄上游 WFM 解调器：deviation=bw/2、立体声、低通、RDS。
+            // 立体声/低通默认都为 true，与 SDR++ 的默认勾选状态一致。
+            v->demod = new dsp::demod::BroadcastFM(nullptr, bw / 2.0, ifRate,
+                                                   v->p.stereo, v->p.lowPass, v->p.rds);
             break;
         case DEMOD_AM:
             // SDR++ 的 AM 模块默认 carrierAgc = false，即 AUDIO AGC，这里保持一致
@@ -894,19 +942,35 @@ void Engine::rebuildVfo(Vfo* v) {
     }
     v->demod->setInput(&v->squelch->out);
 
+    // ---- RDS 支路 ----
+    // 必须在 demod->start() 之前建好，并且一定要有消费者：
+    // BroadcastFM::run() 结尾会 rdsOut.swap()，没人读就永远阻塞在换缓冲上。
+    if (v->p.mode == DEMOD_WFM && v->p.rds) {
+        auto* bfm = static_cast<dsp::demod::BroadcastFM*>(v->demod);
+        v->rdsDec = new rds::Decoder();
+        v->rdsDemod = new RDSDemod();
+        v->rdsDemod->init(&bfm->rdsOut, false);
+        v->rdsSink = new dsp::sink::Handler<uint8_t>();
+        v->rdsSink->init(&v->rdsDemod->out, rdsHandler, v);
+        v->rdsSink->setInput(&v->rdsDemod->out);
+    }
+
     v->afResamp = new dsp::multirate::RationalResampler<dsp::stereo_t>();
     v->afResamp->init(nullptr, ifRate, AUDIO_SAMPLE_RATE);
     v->afResamp->setInput(&v->demod->out);
 
-    v->hpfTaps = dsp::taps::highPass(300.0, 100.0, (double)AUDIO_SAMPLE_RATE);
-    v->hpf = new dsp::filter::FIR<dsp::stereo_t, float>();
-    v->hpf->init(nullptr, v->hpfTaps);
-    v->hpf->setInput(&v->afResamp->out);
+    // 300 Hz 高通：上游默认**关**。它的过渡带只有 100 Hz、约 1800 抽头，
+    // 对 200 Hz 以下几乎是砖墙（实测 -100 dB），开着听广播只剩中高频，声音发薄。
+    if (v->p.highPass) {
+        v->hpfTaps = dsp::taps::highPass(300.0, 100.0, (double)AUDIO_SAMPLE_RATE);
+        v->hpf = new dsp::filter::FIR<dsp::stereo_t, float>();
+        v->hpf->init(nullptr, v->hpfTaps);
+        v->hpf->setInput(&v->afResamp->out);
+    }
 
     v->deemp = new dsp::filter::Deemphasis<dsp::stereo_t>();
-    // FM 用 50us 标准去加重；非 FM 模式把它旁路（tau 极小 ≈ 直通）
-    v->deemp->init(nullptr, v->p.deemp ? 50e-6 : 1e-9, (double)AUDIO_SAMPLE_RATE);
-    v->deemp->setInput(&v->hpf->out);
+    v->deemp->init(nullptr, deempTau(v->p.deempMode), (double)AUDIO_SAMPLE_RATE);
+    v->deemp->setInput(v->hpf ? &v->hpf->out : &v->afResamp->out);
 
     v->sink = new dsp::sink::Handler<dsp::stereo_t>();
     v->sink->init(&v->deemp->out, sinkHandler, v);
@@ -915,8 +979,10 @@ void Engine::rebuildVfo(Vfo* v) {
     v->rx->start();
     v->squelch->start();
     v->demod->start();
+    if (v->rdsDemod) { v->rdsDemod->start(); }
+    if (v->rdsSink) { v->rdsSink->start(); }
     v->afResamp->start();
-    v->hpf->start();
+    if (v->hpf) { v->hpf->start(); }
     v->deemp->start();
     v->sink->start();
 }
@@ -1090,13 +1156,125 @@ float Engine::vfoRfLevel(int id) {
 }
 
 void Engine::setVfoDeemp(int id, bool on) {
+    setVfoDeempMode(id, on ? DEEMP_50US : DEEMP_NONE);
+}
+
+void Engine::setVfoDeempMode(int id, int mode) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
-        v->p.deemp = on;
-        if (v->deemp) { v->deemp->setTau(on ? 50e-6 : 1e-9); }
+        v->p.deempMode = mode;
+        if (v->deemp) { v->deemp->setTau(deempTau(mode)); }
         return;
     }
+}
+
+/**
+ * WFM 的三个开关（立体声/低通/高通/RDS）都要重建整条链：
+ * 上游的解调器把这几项做进了构造函数（滤波器抽头、立体声支路、RDS 重采样器），
+ * 运行时改只能靠 setXxx，而 setRDSOut 还要求消费者已经在跑。
+ * 重建一次几百毫秒以内，比维护两套路径可靠。
+ */
+void Engine::setVfoStereo(int id, bool on) {
+    std::lock_guard<std::mutex> feedLock(_feedMtx);
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.stereo == on) { return; }
+        v->p.stereo = on;
+        rebuildVfo(v.get());
+        LOGI("vfo %d 立体声 %s", v->id, on ? "开" : "关（强制单声道）");
+        return;
+    }
+}
+
+void Engine::setVfoLowPass(int id, bool on) {
+    std::lock_guard<std::mutex> feedLock(_feedMtx);
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.lowPass == on) { return; }
+        v->p.lowPass = on;
+        rebuildVfo(v.get());
+        LOGI("vfo %d 音频低通 %s", v->id, on ? "开（15 kHz）" : "关");
+        return;
+    }
+}
+
+void Engine::setVfoHighPass(int id, bool on) {
+    std::lock_guard<std::mutex> feedLock(_feedMtx);
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.highPass == on) { return; }
+        v->p.highPass = on;
+        rebuildVfo(v.get());
+        LOGI("vfo %d 300Hz 高通 %s", v->id, on ? "开" : "关");
+        return;
+    }
+}
+
+void Engine::setVfoRds(int id, bool on) {
+    std::lock_guard<std::mutex> feedLock(_feedMtx);
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.rds == on) { return; }
+        v->p.rds = on;
+        rebuildVfo(v.get());
+        LOGI("vfo %d RDS 解码 %s", v->id, on ? "开" : "关");
+        return;
+    }
+}
+
+std::string Engine::vfoRdsInfo(int id) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.mode != DEMOD_WFM || !v->p.rds || !v->rdsDec) { return std::string(); }
+        rds::Decoder& d = *v->rdsDec;
+        bool ps = d.PSNameValid();
+        bool rt = d.radioTextValid();
+        bool pi = d.piCodeValid();
+        bool pty = d.programTypeValid();
+        if (!ps && !rt && !pi && !pty) { return std::string(); }
+
+        // 电台发的 PS/RT 里可能有 0x0D 之类的控制字符或 8 位扩展字符。
+        // 直接丢给 NewStringUTF 会因为不是合法的 modified-UTF-8 而抛异常/乱码，
+        // 所以这里统一压成可打印 ASCII（RDS 的字符集本来就只有这一档）。
+        auto clean = [](const std::string& s) {
+            std::string out;
+            out.reserve(s.size());
+            for (unsigned char c : s) {
+                out.push_back((c >= 0x20 && c <= 0x7E) ? (char)c : ' ');
+            }
+            while (!out.empty() && out.back() == ' ') { out.pop_back(); }
+            return out;
+        };
+
+        std::string psName = ps ? clean(d.getPSName(true)) : std::string();
+        std::string radioText = rt ? clean(d.getRadioText(true)) : std::string();
+        std::string ptyName = pty ? clean(rds::PROGRAM_TYPE_EU_TO_STR[d.getProgramType()]) : std::string();
+        char piBuf[8] = "----";
+        if (pi) { snprintf(piBuf, sizeof(piBuf), "%04X", d.getPICode()); }
+
+        std::string out;
+        out.reserve(psName.size() + radioText.size() + 24);
+        out += psName;
+        out += '\x01';
+        out += radioText;
+        out += '\x01';
+        out += piBuf;
+        out += '\x01';
+        out += ptyName;
+        out += '\x01';
+        out += ps ? '1' : '0';
+        out += rt ? '1' : '0';
+        out += pi ? '1' : '0';
+        out += pty ? '1' : '0';
+        return out;
+    }
+    return std::string();
 }
 
 int Engine::vfoCount() {
@@ -1113,6 +1291,13 @@ float Engine::vfoLevel(int id) {
 }
 
 // ---------------------------------------------------------------- 音频
+
+/** RDS 符号流：每字节 1 bit，直接喂给上游的 rds::Decoder（内部逐块做 CRC 与组解析）。 */
+static void rdsHandler(uint8_t* data, int count, void* ctx) {
+    auto* v = static_cast<Engine::Vfo*>(ctx);
+    if (count <= 0 || !v->rdsDec) { return; }
+    v->rdsDec->process(data, count);
+}
 
 static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     auto* v = static_cast<Engine::Vfo*>(ctx);

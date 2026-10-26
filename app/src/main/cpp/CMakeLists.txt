@@ -32,12 +32,15 @@ set_target_properties(usb-1.0 PROPERTIES IMPORTED_LOCATION "${USB_LIB}")
 
 add_library(sdrhost SHARED
         sdr_host.cpp
-        radio_engine.cpp)
+        radio_engine.cpp
+        rds/rds.cpp)
 
 # sdrpp/ 是 include 根（<dsp/...> 与 <volk/volk.h> 都从这里解析）
+# rds/ 是 SDR++ decoder_modules/radio/src 里 RDS 解码器的原样拷贝（含 utils/flog.h 桩）
 target_include_directories(sdrhost PRIVATE
         "${SDRPP_NATIVE_PREFIX}/include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp")
+        "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rds")
 
 # 必须显式给 -O3：Gradle 的 debug 变体不传 CMAKE_BUILD_TYPE，clang 于是按 -O0 编译，
 # 解调链处理速度跟不上 2 MS/s（队列越堆越满、音频持续 underrun、界面发黏）。
