@@ -1721,13 +1721,9 @@ private fun ReplayBlock(
                 color = if (tx.selected == null) c.textTertiary else c.textSecondary,
                 maxLines = 1
             )
-            Spacer(Modifier.width(4.dp))
-            Icon(
-                Icons.Default.ChevronRight,
-                contentDescription = null,
-                tint = c.textTertiary,
-                modifier = Modifier.size(16.dp)
-            )
+            // 这里**不放 chevron**：行首的 ExpandMore 已经交代了"这一行能展开"，
+            // 行尾再来一个 `>` 是"进入下一级"的语义，会让人以为「未选择」自己
+            // 还能点进去选文件，实际整行只做展开/收起。
         }
 
         AnimatedVisibility(
@@ -1756,7 +1752,14 @@ private fun ReplayBlock(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        tx.selected ?: "还没有 IQ 录音",
+                        // 「还没有 IQ 录音」是**没有文件**时说的话；
+                        // 有 6 个文件、只是没选的时候再这么说，就与上面那行
+                        // 「文件 6 个 · 455.8 MB」自相矛盾，也会让人以为录音丢了。
+                        when {
+                            tx.selected != null -> tx.selected
+                            tx.files.isEmpty() -> "还没有 IQ 录音"
+                            else -> "选择要重放的录音"
+                        },
                         style = t.body,
                         color = if (tx.selected == null) c.textTertiary else c.textPrimary,
                         maxLines = 1,
@@ -1771,37 +1774,6 @@ private fun ReplayBlock(
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
-                ValueSlider(
-                    title = "TX 增益",
-                    value = tx.vgaGainDb.toFloat(),
-                    range = 0f..47f,
-                    step = 1f,
-                    label = "${tx.vgaGainDb} dB",
-                    hint = null,
-                    onChange = { controller.setTxGain(it.roundToInt()) }
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { controller.setTxAmp(!tx.amp) }
-                ) {
-                    Switch(
-                        checked = tx.amp,
-                        onCheckedChange = null,
-                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
-                }
-
-                Text(
-                    "发射期间接收暂停，结束后自动恢复原参数",
-                    style = t.hint,
-                    color = c.textHint
-                )
                 Spacer(Modifier.height(8.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1870,6 +1842,40 @@ private fun ReplayBlock(
                     Spacer(Modifier.height(4.dp))
                     Text(it, style = t.caption, color = c.warning)
                 }
+
+                // 增益与 AMP 放在发射按钮**之后**：发射是这一块的主操作，
+                // 选完文件就该能直接按；增益属于"发射前微调"，按需往下找。
+                Spacer(Modifier.height(8.dp))
+                ValueSlider(
+                    title = "TX 增益",
+                    value = tx.vgaGainDb.toFloat(),
+                    range = 0f..47f,
+                    step = 1f,
+                    label = "${tx.vgaGainDb} dB",
+                    hint = null,
+                    onChange = { controller.setTxGain(it.roundToInt()) }
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { controller.setTxAmp(!tx.amp) }
+                ) {
+                    Switch(
+                        checked = tx.amp,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
+                }
+
+                Text(
+                    "发射期间接收暂停，结束后自动恢复原参数",
+                    style = t.hint,
+                    color = c.textHint
+                )
             }
         }
     }

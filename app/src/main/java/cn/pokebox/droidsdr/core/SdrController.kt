@@ -106,6 +106,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
+        // 发射录音列表扫的是本地目录，与设备连没连无关。
+        // 不在这里扫一次的话，未连接时打开录制页会看到「还没有 IQ 录音」，
+        // 而上面「文件 6 个」明明写着有——纯粹是数据没加载，不是文件没了。
+        refreshTxFiles()
         startStreaming()
         startLevelPolling()
         // 把显示窗口同步给引擎：落在窗口外的通道只出静音。
