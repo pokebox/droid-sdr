@@ -634,9 +634,12 @@ fun VfoPanel(
                         if (rfOn) {
                             controller.setVfoRfSquelch(vfo.id, -120f)
                         } else {
-                            // 上限跟着滑块到 0 dB：天线很好或开着前置放大时，
-                            // 通道电平会接近 0，门限得能设到信号之上才关得住
-                            val t = (vfo.rfLevelDb - 6f).coerceIn(-120f, 0f)
+                            // 下限必须**高于** -119：-120 是"关闭"的哨兵值，
+                            // 而 rfOn 的判据是 rfSquelchDb > -119f。
+                            // 通道电平很低时（未连接是 -140，弱信号也会）
+                            // 原来算出来的 (电平-6) 会被钳到 -120，与哨兵撞车，
+                            // 于是点了开关值没变化、开关永远打不开。
+                            val t = (vfo.rfLevelDb - 6f).coerceIn(-110f, 0f)
                             controller.setVfoRfSquelch(vfo.id, t)
                         }
                     }

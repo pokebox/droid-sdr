@@ -198,6 +198,14 @@ private:
     void feedVfos(const float (*iq)[2], int count);
     void writeRecord(const float (*iq)[2], int count);
     void publishFft(const float* iqInterleaved, int available);
+
+    /**
+     * 把频谱上每个 VFO 所在频点的 bin 幅度下发给它的静噪器。
+     *
+     * 必须在 publishFft 返回之后调用：publishFft 内部持有 _fftMtx，
+     * 而这里要先拿 _vfoMtx 再拿 _fftMtx，嵌套顺序会死锁。
+     */
+    void applyFftSquelchLevels();
     void rebuildVfo(Vfo* v);
     /** 通道带宽 ÷ FFT bin 宽度（10log10），用于把静噪电平换算到频谱刻度。 */
     float squelchNormDb(double bandwidthHz) const;

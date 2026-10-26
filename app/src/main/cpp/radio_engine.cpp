@@ -322,17 +322,25 @@ public:
 
     void setThreshold(float db) { _threshold.store(db); }
 
-    /**
-     * 把"通道总功率"换算成"单个 FFT bin 的幅度"，和频谱刻度同一口径。
-     *
-     * 频谱画的是 `20log10(|X[k]|)`（单 bin 幅度谱），这里算的是整个通道带宽内的
-     * 时域均方功率，两者差 10*log10(通道带宽 / bin 宽度) —— 12.5 kHz 通道配
-     * 488 Hz 的 bin 时差 14 dB。不校正的话，用户在频谱上看到 -40，
-     * 界面上门限却按 -22 算，怎么调都对不上。
-     */
+    /** 时域功率口径的归一化（带宽/bin 宽），外部电平不可用时才用它。 */
     void setNormDb(float db) { _normDb.store(db); }
 
-    float level() const { return _levelDb.load(); }
+    /**
+     * 用频谱上该频点的 bin 幅度作为静噪电平。
+     *
+     * 时域统计（通道均方功率）会被三件事污染：本振泄漏、带内噪声、滤波器增益，
+     * 实测能算出比频谱高七十多 dB 的值。频谱本身已经把窗、归一化、dBFS 口径
+     * 都算好了，直接取那个 bin 的读数，界面上写多少门限就按多少判，不会对不上。
+     * 每帧 FFT 下发一次（默认 20 Hz），静噪响应延迟约 50 ms，听感无差别。
+     */
+    void setExternalLevel(float db) {
+        _extDb.store(db);
+        _hasExt.store(true);
+    }
+
+    float level() const {
+        return _hasExt.load() ? _extDb.load() : _levelDb.load();
+    }
 
     int run() override {
         int count = base_type::_in->read();
@@ -341,9 +349,24 @@ public:
         const dsp::complex_t* in = base_type::_in->readBuf;
         dsp::complex_t* dst = base_type::out.writeBuf;
 
+        // 先减掉 I/Q 均值再算功率：HackRF 的 LO 泄漏在通道中心是一根很强的
+        // 零频尖峰，均方功率会被它主导——实测把电平顶到 -4 dB，而频谱上
+        // 真实信号才 -46 dB，于是「电平-6」算出来恒等于 -10，看起来像"门限顶死"。
+        // 减去均值等价于在频域抠掉 0 Hz bin，物理上就是"不把本振泄漏当成信号"。
+        float meanRe = 0.0f;
+        float meanIm = 0.0f;
+        for (int i = 0; i < count; i++) {
+            meanRe += in[i].re;
+            meanIm += in[i].im;
+        }
+        meanRe /= (float)count;
+        meanIm /= (float)count;
+
         float acc = 0.0f;
         for (int i = 0; i < count; i++) {
-            acc += in[i].re * in[i].re + in[i].im * in[i].im;
+            const float re = in[i].re - meanRe;
+            const float im = in[i].im - meanIm;
+            acc += re * re + im * im;
         }
         const float power = acc / (float)count;
         // 换成与频谱同口径的"单 bin 幅度"
@@ -360,10 +383,12 @@ public:
         }
 
         const float thr = _threshold.load();
-        // 判门限用**平滑值**，与界面显示的那个数一致：
-        // 用瞬时值的话，单帧尖峰就能把静噪顶开一帧，听感是"咔哒"漏音；
-        // 更要紧的是界面写着 -46 却按 +342 在判，用户怎么调门限都无效。
-        const float level = _levelDb.load();
+        // 判门限用**界面显示的那个数**：
+        // - 有外部电平时（每帧 FFT 下发的该频点 bin 幅度），它就是频谱上的读数；
+        // - 没有时退回时域功率的平滑值。
+        // 绝不能拿当帧瞬时值判：单帧尖峰会顶开一帧（听感"咔哒"漏音），
+        // 更糟的是界面写着 -46 却按 +342 在判，门限怎么调都无效。
+        const float level = _hasExt.load() ? _extDb.load() : _levelDb.load();
         const bool open = (thr <= -119.0f) || (level > thr);
         _open.store(open);
 
@@ -393,6 +418,9 @@ private:
     std::atomic<float> _threshold{-120.0f};
     std::atomic<float> _normDb{0.0f};
     std::atomic<float> _levelDb{-140.0f};
+    // 外部电平（频谱该频点 bin 幅度）。有它就以它为准，时域统计只做兜底。
+    std::atomic<float> _extDb{-140.0f};
+    std::atomic<bool> _hasExt{false};
     std::atomic<float> _gate{1.0f};
     std::atomic<bool> _open{true};
 };
@@ -776,6 +804,8 @@ void Engine::workerLoop() {
         feedVfos(iq, n);
         writeRecord(iq, n);
         publishFft(block.data(), n);
+        // 在 publishFft 之后（它内部持 _fftMtx）：把频谱读数下发给静噪器
+        applyFftSquelchLevels();
     }
 }
 
@@ -902,6 +932,48 @@ void Engine::publishFft(const float* iq, int count) {
                      v->rdsBlocks.load(std::memory_order_relaxed));
             }
         }
+    }
+}
+
+void Engine::applyFftSquelchLevels() {
+    struct Target {
+        PowerSquelch* sq;
+        double hz;
+    };
+    std::vector<Target> targets;
+    {
+        std::lock_guard<std::mutex> lk(_vfoMtx);
+        targets.reserve(_vfos.size());
+        for (auto& v : _vfos) {
+            if (v->squelch) { targets.push_back({v->squelch, v->p.freqHz}); }
+        }
+    }
+    if (targets.empty()) { return; }
+
+    std::vector<float> spec;
+    {
+        std::lock_guard<std::mutex> lk(_fftMtx);
+        // 每帧 16 KB（4096 float）拷贝，20 fps 下 320 KB/s，可忽略；
+        // 拷贝出来是为了不在持锁期间做下面的循环
+        spec = _fftOut;
+    }
+    const int n = (int)spec.size();
+    const double sr = _sampleRate.load();
+    if (n <= 0 || sr <= 0.0) { return; }
+    const double center = _center.load();
+
+    for (auto& t : targets) {
+        // fftshift 之后索引 n/2 对应 0 Hz（硬件中心频率）
+        const double rel = (t.hz - center) / sr;
+        const int bin = (int)std::llround(rel * (double)n) + n / 2;
+        // 取 ±1 个 bin 的最大值：信号不一定正落在 bin 中心，
+        // 只取单 bin 会在边界上读到 -30 dB 的谷
+        float best = -140.0f;
+        for (int d = -1; d <= 1; d++) {
+            const int b = bin + d;
+            if (b >= 0 && b < n) { best = std::max(best, spec[b]); }
+        }
+        t.sq->setExternalLevel(best);
     }
 }
 
