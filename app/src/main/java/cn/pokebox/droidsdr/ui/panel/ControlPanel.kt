@@ -634,7 +634,9 @@ fun VfoPanel(
                         if (rfOn) {
                             controller.setVfoRfSquelch(vfo.id, -120f)
                         } else {
-                            val t = (vfo.rfLevelDb - 6f).coerceIn(-110f, -20f)
+                            // 上限跟着滑块到 0 dB：天线很好或开着前置放大时，
+                            // 通道电平会接近 0，门限得能设到信号之上才关得住
+                            val t = (vfo.rfLevelDb - 6f).coerceIn(-120f, 0f)
                             controller.setVfoRfSquelch(vfo.id, t)
                         }
                     }
@@ -659,7 +661,7 @@ fun VfoPanel(
                 ValueSlider(
                     title = "门限",
                     value = vfo.rfSquelchDb,
-                    range = -120f..-20f,
+                    range = -120f..0f,
                     label = FreqFormat.db(vfo.rfSquelchDb),
                     step = 1f,
                     hint = "解调前按通道功率判定：低于门限直接把信号切断，不出声也没噪声。",

@@ -581,7 +581,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun setVfoRfSquelch(id: Int, db: Float) {
         val st = _uiState.value
-        val v = db.coerceIn(-120f, -10f)
+        // 上限到 0 dB：强信号下门限要能设到信号之上，否则永远关不住
+        val v = db.coerceIn(-120f, 0f)
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(rfSquelchDb = v) else it })
         if (SdrNative.available) SdrNative.vfoSetRfSquelch(id, v)
         settings.lastRfSquelchDb = v

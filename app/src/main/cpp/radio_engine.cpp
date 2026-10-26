@@ -349,12 +349,22 @@ public:
         // 换成与频谱同口径的"单 bin 幅度"
         const float db = 10.0f * log10f(power + 1e-12f) - _normDb.load();
 
-        // 电平做一阶平滑，界面上的数字才不跳
-        float prev = _levelDb.load();
-        _levelDb.store(prev + (db - prev) * 0.35f);
+        // 电平做一阶平滑，界面上的数字才不跳。
+        // 必须先钳制：输入偶发异常（NaN / inf / 越界样本）时 db 会飙到几百 dB，
+        // 平滑值一旦被拉上去就再也降不回来 —— 界面表现为"越跑越高"，
+        // 而且**瞬时值大于门限**会让静噪永久放行（门限看上去完全无效）。
+        if (std::isfinite(db)) {
+            const float clamped = std::max(-140.0f, std::min(10.0f, db));
+            const float prev = _levelDb.load();
+            _levelDb.store(prev + (clamped - prev) * 0.35f);
+        }
 
         const float thr = _threshold.load();
-        const bool open = (thr <= -119.0f) || (db > thr);
+        // 判门限用**平滑值**，与界面显示的那个数一致：
+        // 用瞬时值的话，单帧尖峰就能把静噪顶开一帧，听感是"咔哒"漏音；
+        // 更要紧的是界面写着 -46 却按 +342 在判，用户怎么调门限都无效。
+        const float level = _levelDb.load();
+        const bool open = (thr <= -119.0f) || (level > thr);
         _open.store(open);
 
         float g = _gate.load();
