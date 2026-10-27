@@ -136,7 +136,8 @@ fun SpectrumWaterfall(
         var rowSeq by remember(waterfallBmp) { mutableIntStateOf(0) }
         // 实测瀑布行速率（行/秒）。时间刻度必须用它，不能用配置的帧率：
         // 掉帧时两者会差出一大截，刻度就会报错"多久之前"。
-        var rowsPerSec by remember { mutableFloatStateOf(0f) }
+        // 时间标签用绝对时间（HH:mm:ss），跟行一起滚
+        val clockFmt = remember { java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US) }
 
         val lut = remember(colormap) { Colormaps.lut(colormap) }
         val pixels = remember(bmpW) { IntArray(bmpW) }
@@ -152,8 +153,6 @@ fun SpectrumWaterfall(
             }
             headState[0] = 0
             var lastPushed = waterfall.totalPushed
-            var markPushed = lastPushed
-            var markNanos = System.nanoTime()
             while (true) {
                 withFrameNanos {
                     val pushed = waterfall.totalPushed
@@ -172,14 +171,6 @@ fun SpectrumWaterfall(
                         lastPushed = pushed
                         rowSeq++
 
-                        // 每 2 秒结算一次实测速率
-                        val now = System.nanoTime()
-                        val dt = (now - markNanos) / 1e9
-                        if (dt >= 2.0) {
-                            rowsPerSec = ((pushed - markPushed) / dt).toFloat()
-                            markPushed = pushed
-                            markNanos = now
-                        }
                     }
                 }
             }
@@ -452,38 +443,57 @@ fun SpectrumWaterfall(
                 }
             }
 
-            // 时间刻度：左侧「多久之前」。上游没有这个，是 droidSDR 自己加的。
-            if (st.display.waterfallTimeAxis && rowsPerSec > 0.2f) {
+            // 时间刻度：绝对时间，钉在行上随瀑布一起滚。
+            //
+            // 每行在 push 时记了墙钟时间，所以标签是"这一行是什么时候产生的"，
+            // 不是用"行号 ÷ 当前速率"倒推——速率抖一下标签就会相对图像漂移。
+            if (st.display.waterfallTimeAxis) {
                 val h = size.height
                 val wfH = h - wfTop
-                val maxAge = rows / rowsPerSec                 // 整条瀑布覆盖多少秒
-                val step = niceTimeStep(maxAge)
-                val pxPerSec = wfH / maxAge
-                val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
-                var t = step
-                while (t <= maxAge) {
-                    val y = h - t * pxPerSec
-                    if (y > wfTop + 6f) {
+                val n = waterfall.rowCount()
+                if (wfH > 24f && n >= 2) {
+                    val oldest = waterfall.timeAt(0)
+                    val newest = waterfall.timeAt(n - 1)
+                    val spanMs = (newest - oldest).coerceAtLeast(200L)
+                    val stepMs = clockStepMs(spanMs)
+                    val pxPerRow = wfH / rows            // 图像把 rows 槽拉到整个高度
+                    val firstValidY = wfTop + (rows - n) * pxPerRow   // 未填满时有效行贴在底部
+                    val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
+                    var lastBucket = Long.MIN_VALUE
+                    var prevT = 0L
+                    for (p in 0 until n) {
+                        val t = waterfall.timeAt(p)
+                        if (t <= 0L) { prevT = t; continue }
+                        val bucket = t / stepMs
+                        val pt = prevT
+                        prevT = t
+                        if (bucket == lastBucket) continue
+                        lastBucket = bucket
+                        // 刻度要落在整 5 秒/整 10 秒的边界上，不是"桶内第一行"那一刻。
+                        // 在相邻两行之间插值：边界时间夹在 (pt, t] 之间时按比例定位。
+                        // 只画"真正的边界"：缓冲区最旧那一行虽然也开了一个新桶，
+                        // 但它的时间不在整秒边界上（比如 18:30:42），画出来会破坏等间距。
+                        val boundary = bucket * stepMs
+                        if (pt <= 0L || boundary !in (pt + 1)..t) continue
+                        val frac = (boundary - pt).toFloat() / (t - pt).toFloat()
+                        val y = firstValidY + (p - 1 + 0.5f + frac) * pxPerRow
+                        if (y < wfTop + 4f || y > h - 2f) continue
+                        val txt = clockFmt.format(java.util.Date(boundary))
+                        val lay = textMeasurer.measure(txt, labelStyle)
                         drawLine(
                             color = chart.timeAxisTick,
                             start = Offset(0f, y),
                             end = Offset(6.dp.toPx(), y),
                             strokeWidth = 1.dp.toPx()
                         )
-                        val txt = if (t >= 60f) "-${(t / 60f).toInt()}m" else "-${t.toInt()}s"
-                        val lay = textMeasurer.measure(txt, labelStyle)
-                        // 先垫一层半透明底：瀑布本身很亮，纯文字会读不出来
+                        // 垫一层半透明底：瀑布本身很亮，纯文字读不出来
                         drawRect(
                             color = chart.canvasBg.copy(alpha = 0.55f),
                             topLeft = Offset(6.dp.toPx(), y - lay.size.height / 2f - 1f),
                             size = Size(lay.size.width + 4f, lay.size.height + 2f)
                         )
-                        drawText(
-                            lay,
-                            topLeft = Offset(8.dp.toPx(), y - lay.size.height / 2f)
-                        )
+                        drawText(lay, topLeft = Offset(8.dp.toPx(), y - lay.size.height / 2f))
                     }
-                    t += step
                 }
             }
 
@@ -775,15 +785,18 @@ private fun DrawScope.drawBandPlan(
 }
 
 /**
- * 时间刻度的步进：从固定的梯子里挑，保证标签数不超过 4 且都用整数秒/分表示。
+ * 绝对时间刻度的间隔：从「整秒/整分」的梯子里挑，让可见范围里最多 4 个标签。
  *
- * 不用"1/2/5 × 10ⁿ"自动推：那样会出现 6.25、12.5 这种刻度，
- * 一秒一秒看瀑布的人不需要这种精度，反而是负担。
+ * 用 2.5/6.25 这类间隔会出现"18:26:03"这种既不整也不齐的标签，看着更乱；
+ * 而标签密度上限 4 条是手机瀑布高度决定的——再多就糊在一起。
  */
-private val TIME_STEPS = floatArrayOf(1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f, 300f, 600f)
+private val CLOCK_STEPS_MS = longArrayOf(
+    1_000L, 2_000L, 5_000L, 10_000L, 15_000L, 30_000L,
+    60_000L, 120_000L, 300_000L, 600_000L
+)
 
-private fun niceTimeStep(maxAgeSec: Float): Float {
-    val target = maxAgeSec / 4f
-    for (s in TIME_STEPS) if (s >= target) return s
-    return TIME_STEPS.last()
+private fun clockStepMs(spanMs: Long): Long {
+    val target = spanMs / 4
+    for (step in CLOCK_STEPS_MS) if (step >= target) return step
+    return CLOCK_STEPS_MS.last()
 }

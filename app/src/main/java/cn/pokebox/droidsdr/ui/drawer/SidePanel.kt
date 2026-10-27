@@ -396,7 +396,7 @@ fun ControlSidePanel(
             Spacer(Modifier.height(6.dp))
             ToggleLine(
                 title = "瀑布时间刻度",
-                subtitle = "左侧标出「多久之前」，按实测行速率算",
+                subtitle = "左侧标出绝对时间（时:分:秒），随瀑布一起滚",
                 checked = state.display.waterfallTimeAxis
             ) { controller.setWaterfallTimeAxis(it) }
         }

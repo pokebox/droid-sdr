@@ -15,6 +15,13 @@ import kotlin.math.roundToInt
 class WaterfallBuffer(val bins: Int, val maxRows: Int) {
 
     private val rows = Array(maxRows) { ByteArray(bins) }
+    /**
+     * 每行的墙钟时间（epoch ms）。
+     *
+     * 时间刻度必须按"这一行是什么时候产生的"来标，而不是用"行号 ÷ 当前速率"倒推：
+     * 速率抖一下，标签就会相对图像漂移，看着像瀑布上的信号和标签对不齐。
+     */
+    private val times = LongArray(maxRows)
     private var head = 0
     private var filled = 0
 
@@ -29,6 +36,7 @@ class WaterfallBuffer(val bins: Int, val maxRows: Int) {
         val n = min(line.size, bins)
         System.arraycopy(line, 0, dst, 0, n)
         if (n < bins) java.util.Arrays.fill(dst, n, bins, 0.toByte())
+        times[head] = System.currentTimeMillis()
         head = (head + 1) % maxRows
         if (filled < maxRows) filled++
         totalPushed++
@@ -46,6 +54,14 @@ class WaterfallBuffer(val bins: Int, val maxRows: Int) {
         require(index in 0 until filled) { "row $index out of range $filled" }
         val start = if (filled < maxRows) 0 else head
         return rows[(start + index) % maxRows]
+    }
+
+    /** 第 index 行的推送时间（与 [row] 同一套下标：0 = 最旧）。 */
+    @Synchronized
+    fun timeAt(index: Int): Long {
+        if (filled <= 0) return 0L
+        val start = if (filled < maxRows) 0 else head
+        return times[(start + index) % maxRows]
     }
 
     @Synchronized
