@@ -406,6 +406,47 @@ enum class FftWindow(val id: Int, val label: String) {
 }
 
 /**
+ * 扫描器参数。逐项对应 SDR++ 的 `misc_modules/scanner`：
+ *
+ * | 字段 | 上游 | 说明 |
+ * |---|---|---|
+ * | `startHz`/`endHz` | Start / Stop | 扫描区间，**必须在可见跨度内**（上游也只在可见带内取 FFT 数据） |
+ * | `stepHz` | Interval | 相邻测点的间隔 |
+ * | `passbandPercent` | Passband Ratio (%) | 测电平时取多宽：`通道带宽 × 该百分比` |
+ * | `tuningMs` | Tuning Time | 改频后等多久再测（等 PLL 稳定、等新数据） |
+ * | `lingerMs` | Linger Time | 信号掉到门限以下后还停留多久 |
+ * | `levelDb` | Level | **绝对电平**门限（dBFS），不是信噪比——上游就是个 -150..0 的滑杆 |
+ *
+ * 上游那套状态机（Seeking / Receiving / Tuning）照搬：命中后一直停在该频率，
+ * 电平跌破门限超过 Linger 才继续扫。
+ */
+data class ScannerConfig(
+    /** 0 表示还没设置过，启动时按当前视图左边界初始化。 */
+    val startHz: Long = 0L,
+    val endHz: Long = 0L,
+    val stepHz: Long = 25_000L,
+    val passbandPercent: Int = 50,
+    val tuningMs: Int = 200,
+    val lingerMs: Int = 2_000,
+    val levelDb: Float = -30f
+)
+
+/** 扫描器运行状态。只读，由控制器每 100 ms 更新一次。 */
+data class ScannerStatus(
+    val running: Boolean = false,
+    /** true = 已命中并在停留；false = 仍在扫。对应上游的 Receiving / Seeking。 */
+    val receiving: Boolean = false,
+    val currentHz: Long = 0L,
+    /** 本次扫描累计命中次数，用来判断"到底扫到过东西没有"。 */
+    val hits: Int = 0,
+    /** 正在等调谐稳定（对应上游的 Tuning 状态）。 */
+    val tuning: Boolean = false
+)
+
+/** 扫描步进档位。 */
+val SCAN_STEPS: List<Long> = listOf(5_000L, 6_250L, 12_500L, 25_000L, 50_000L, 100_000L)
+
+/**
  * 一帧频谱数据。
  *
  * 曲线、峰值、量程**必须打包成一个对象**：它们在绘制时要用同一组量程，
@@ -610,7 +651,11 @@ data class SdrUiState(
      */
     val recordTreeUri: String? = null,
     /** 上面那个目录的显示名，只为了在界面上写清楚存到哪儿。 */
-    val recordTreeLabel: String = ""
+    val recordTreeLabel: String = "",
+    /** 扫描器参数（持久化）。 */
+    val scanner: ScannerConfig = ScannerConfig(),
+    /** 扫描器运行状态（不持久化，每次启动都是空闲）。 */
+    val scan: ScannerStatus = ScannerStatus()
 ) {
     val selectedVfo: VfoState? get() = vfos.firstOrNull { it.id == selectedVfoId } ?: vfos.firstOrNull()
     val sampleRateHz: Int get() = source.sampleRateHz

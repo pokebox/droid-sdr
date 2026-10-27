@@ -2,6 +2,7 @@ package cn.pokebox.droidsdr.core
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
@@ -1844,6 +1845,193 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         )
         persist()
     }
+
+    // ---------------------------------------------------------------- 扫描器
+
+    private var scanJob: Job? = null
+
+    /**
+     * 参数改动。范围一律夹进当前可见跨度——上游也只在可见带内取数据。
+     * 具体的内缩规则在 [ScanMath.range]（纯函数，有单测）。
+     */
+    private fun scanRange(st: SdrUiState): Pair<Long, Long> = ScanMath.range(
+        viewStart = st.view.startHz,
+        viewEnd = st.view.endHz,
+        stepHz = st.scanner.stepHz,
+        vfoWidthHz = (st.selectedVfo?.bandwidthHz ?: 12_500).toLong(),
+        cfgStart = st.scanner.startHz,
+        cfgEnd = st.scanner.endHz
+    )
+
+    fun setScanStart(hz: Long) {
+        val st = _uiState.value
+        val (s0, e0) = scanRange(st)
+        val v = hz.coerceIn(st.view.startHz + st.scanner.stepHz, e0 - st.scanner.stepHz)
+        _uiState.value = st.copy(scanner = st.scanner.copy(startHz = v))
+        persist()
+    }
+
+    fun setScanEnd(hz: Long) {
+        val st = _uiState.value
+        val (s0, _) = scanRange(st)
+        val v = hz.coerceIn(s0 + st.scanner.stepHz, st.view.endHz - st.scanner.stepHz)
+        _uiState.value = st.copy(scanner = st.scanner.copy(endHz = v))
+        persist()
+    }
+
+    fun setScanStep(hz: Long) {
+        val st = _uiState.value
+        _uiState.value = st.copy(scanner = st.scanner.copy(stepHz = hz.coerceAtLeast(1_000L)))
+        persist()
+    }
+
+    fun setScanPassband(pct: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(scanner = st.scanner.copy(passbandPercent = pct.coerceIn(1, 100)))
+        persist()
+    }
+
+    fun setScanTuning(ms: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(scanner = st.scanner.copy(tuningMs = ms.coerceIn(100, 10_000)))
+        persist()
+    }
+
+    fun setScanLinger(ms: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(scanner = st.scanner.copy(lingerMs = ms.coerceIn(100, 10_000)))
+        persist()
+    }
+
+    fun setScanLevel(db: Float) {
+        val st = _uiState.value
+        _uiState.value = st.copy(scanner = st.scanner.copy(levelDb = db.coerceIn(-150f, 0f)))
+        persist()
+    }
+
+    /**
+     * 开始扫描。状态机逐条照搬上游 `misc_modules/scanner`：
+     *
+     * - 每 100 ms 一个循环（上游写死 10 Hz）；
+     * - 每轮先把 VFO 摆到 `current`（上游是 `normalTuning`）；
+     * - **Receiving**：停在命中频率上，电平一直够就继续停；跌破门限超过 Linger 才回到 Seeking；
+     * - **Seeking**：从 current 沿扫描方向按步进逐个测，命中就转 Receiving；
+     *   扫到区间尽头都没命中就整段回绕（上游也是 `current > stopFreq → startFreq`）；
+     * - **Tuning**：改频后等 Tuning Time 再测。我们改频是瞬时的，但仍要等新 FFT 数据，
+     *   否则会拿旧帧去判新频点（表现为"扫到的东西对不上"）。
+     */
+    fun startScan() {
+        val st0 = _uiState.value
+        val vfo0 = st0.selectedVfo ?: return
+        if (scanJob?.isActive == true) return
+        val (s0, e0) = scanRange(st0)
+        val cfg = st0.scanner.copy(startHz = s0, endHz = e0)
+        _uiState.value = st0.copy(
+            scanner = cfg,
+            scan = ScannerStatus(running = true, currentHz = s0)
+        )
+        scanJob = viewModelScope.launch(Dispatchers.Default) {
+            var current = s0
+            var receiving = false
+            var hits = 0
+            var lastSignal = 0L
+            var tuningUntil = 0L
+            var scanUp = true
+            var reverseLock = false
+            try {
+                while (isActive) {
+                    val s = _uiState.value
+                    val v = s.selectedVfo ?: break
+                    if (s.connection != ConnectionState.Connected) break
+                    val c = s.scanner
+                    // 每轮都强制一次调谐，保证界面上看到的频率就是正在测的那个
+                    setVfoFreq(v.id, current, snap = false, autoMode = false)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now < tuningUntil) {
+                        _uiState.value = _uiState.value.copy(
+                            scan = ScannerStatus(true, false, current, hits, true)
+                        )
+                        delay(50)
+                        continue
+                    }
+                    val f = _frame.value
+                    val viewStart = s.view.startHz
+                    val span = s.view.spanHz.toDouble()
+                    val viewEnd = viewStart + span
+                    val vfoW = v.bandwidthHz.toDouble().coerceAtLeast(1_000.0)
+                    if (f.bins.size > 8 && span > 0.0) {
+                        if (receiving) {
+                            val lvl = levelAt(f, viewStart, span, current, vfoW)
+                            if (lvl >= c.levelDb) {
+                                lastSignal = now
+                            } else if (now - lastSignal > c.lingerMs) {
+                                receiving = false
+                            }
+                        } else {
+                            val dir = if (scanUp) 1 else -1
+                            val measW = (vfoW * c.passbandPercent / 100.0).coerceAtLeast(1_000.0)
+                            var found = false
+                            // 正向找：命中就停在那个频点
+                            ScanMath.seek(
+                                f.bins, viewStart, span, current, dir, c.stepHz,
+                                c.startHz, c.endHz, measW, c.levelDb
+                            )?.let { hit ->
+                                found = true
+                                current = hit
+                                receiving = true
+                                lastSignal = now
+                                hits++
+                            }
+                            if (!found && !reverseLock) {
+                                // 反向再找一遍（上游的 reverseLock：反向命中后锁定该方向）
+                                ScanMath.seek(
+                                    f.bins, viewStart, span, current, -dir, c.stepHz,
+                                    c.startHz, c.endHz, measW, c.levelDb
+                                )?.let { hit ->
+                                    found = true
+                                    scanUp = !scanUp
+                                    reverseLock = true
+                                    current = hit
+                                    receiving = true
+                                    lastSignal = now
+                                    hits++
+                                }
+                            }
+                            if (!found) {
+                                reverseLock = false
+                                current += dir * c.stepHz
+                                if (current > c.endHz) current = c.startHz
+                                if (current < c.startHz) current = c.endHz
+                                // 新频点不在可见带内 → 等视口跟过去、等新数据
+                                if (current - vfoW / 2 < viewStart || current + vfoW / 2 > viewEnd) {
+                                    tuningUntil = now + c.tuningMs
+                                }
+                            }
+                        }
+                    }
+                    _uiState.value = _uiState.value.copy(
+                        scan = ScannerStatus(true, receiving, current, hits, false)
+                    )
+                    delay(100)
+                }
+            } finally {
+                _uiState.value = _uiState.value.copy(
+                    scan = ScannerStatus(false, false, current, hits, false)
+                )
+            }
+        }
+    }
+
+    fun stopScan() {
+        scanJob?.cancel()
+        scanJob = null
+        val st = _uiState.value
+        _uiState.value = st.copy(scan = st.scan.copy(running = false, receiving = false, tuning = false))
+    }
+
+    /** 取 [hz] 附近 ±width/2 内最强的那个 bin，单位 dBFS（与频谱曲线同一套刻度）。 */
+    private fun levelAt(f: SpectrumFrame, viewStart: Long, span: Double, hz: Long, width: Double): Float =
+        ScanMath.maxLevel(f.bins, viewStart, span, hz, width)
 
     // ---------------------------------------------------------------- 连接
 

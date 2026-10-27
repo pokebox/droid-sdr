@@ -92,6 +92,35 @@ class Settings(context: Context) {
         get() = sp.getFloat("displayMinDb", -120f)
         set(v) = sp.edit().putFloat("displayMinDb", v).apply()
 
+    // ---- 扫描器 ----
+    var scanStartHz: Long
+        get() = sp.getLong("scanStart", 0L)
+        set(v) = sp.edit().putLong("scanStart", v).apply()
+
+    var scanEndHz: Long
+        get() = sp.getLong("scanEnd", 0L)
+        set(v) = sp.edit().putLong("scanEnd", v).apply()
+
+    var scanStepHz: Long
+        get() = sp.getLong("scanStep", 25_000L)
+        set(v) = sp.edit().putLong("scanStep", v).apply()
+
+    var scanPassband: Int
+        get() = sp.getInt("scanPassband", 50)
+        set(v) = sp.edit().putInt("scanPassband", v).apply()
+
+    var scanTuningMs: Int
+        get() = sp.getInt("scanTuning", 200)
+        set(v) = sp.edit().putInt("scanTuning", v).apply()
+
+    var scanLingerMs: Int
+        get() = sp.getInt("scanLinger", 2_000)
+        set(v) = sp.edit().putInt("scanLinger", v).apply()
+
+    var scanLevelDb: Float
+        get() = sp.getFloat("scanLevel", -30f)
+        set(v) = sp.edit().putFloat("scanLevel", v).apply()
+
     /** 书签叠加位置：0=关 1=顶部 2=底部。 */
     var bookmarkMode: Int
         get() = sp.getInt("bookmarkMode", 1)
@@ -259,6 +288,13 @@ class Settings(context: Context) {
         sp.putFloat("displayMaxDb", state.display.maxDb)
         sp.putFloat("displayMinDb", state.display.minDb)
         sp.putInt("bookmarkMode", state.display.bookmarkMode)
+        sp.putLong("scanStart", state.scanner.startHz)
+        sp.putLong("scanEnd", state.scanner.endHz)
+        sp.putLong("scanStep", state.scanner.stepHz)
+        sp.putInt("scanPassband", state.scanner.passbandPercent)
+        sp.putInt("scanTuning", state.scanner.tuningMs)
+        sp.putInt("scanLinger", state.scanner.lingerMs)
+        sp.putFloat("scanLevel", state.scanner.levelDb)
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
@@ -314,6 +350,15 @@ class Settings(context: Context) {
                 maxDb = displayMaxDb,
                 minDb = displayMinDb,
                 bookmarkMode = bookmarkMode
+            ),
+            scanner = ScannerConfig(
+                startHz = scanStartHz,
+                endHz = scanEndHz,
+                stepHz = scanStepHz,
+                passbandPercent = scanPassband,
+                tuningMs = scanTuningMs,
+                lingerMs = scanLingerMs,
+                levelDb = scanLevelDb
             ),
             autoBandPlan = autoBandPlan,
             tuningMode = tuningMode,
