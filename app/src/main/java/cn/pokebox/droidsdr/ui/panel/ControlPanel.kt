@@ -1577,6 +1577,21 @@ private fun AudioDomain(
             }
         }
 
+        Spacer(Modifier.height(6.dp))
+        // 单声道只对 WAV 有效：OGG 走 Opus，通道数是编码器固定的
+        RecOptionRow(
+            title = "单声道",
+            subtitle = if (isOgg) "OGG 固定立体声，此项不适用" else "只写左声道，体积减半；语音/对讲够用",
+            checked = rec.mono && !isOgg,
+            enabled = !rec.active && !isOgg
+        ) { controller.setChannelRecMono(it) }
+        RecOptionRow(
+            title = "忽略静音",
+            subtitle = "静默块不写入。注意：录音时长会短于实际录制时长",
+            checked = rec.skipSilence,
+            enabled = !rec.active
+        ) { controller.setChannelRecSkipSilence(it) }
+
         Spacer(Modifier.height(8.dp))
         DomainRecordButton(
             active = rec.active,
@@ -1596,9 +1611,11 @@ private fun AudioDomain(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(Modifier.width(8.dp))
-                // 体积量纲：WAV 是 PCM16 单声道（采样率 × 2 字节），OGG 是 64 kbps 的 Opus
+                // 体积量纲：WAV 是 PCM16 × 声道数，OGG 是 64 kbps 的 Opus。
+                // 原来这里写死单声道（×2 字节），而 WavSink 实际写的是立体声，低估了一倍。
                 Text(
-                    if (isOgg) "0.5 MB/分" else "${rec.sampleRate * 2 * 60 / 1048576} MB/分",
+                    if (isOgg) "0.5 MB/分"
+                    else "${rec.sampleRate * 2 * (if (rec.mono) 1 else 2) * 60 / 1048576} MB/分",
                     style = t.caption,
                     fontFamily = NumericFontFamily,
                     color = c.textTertiary,
@@ -3011,5 +3028,44 @@ fun shareFile(ctx: android.content.Context, path: String) {
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         ctx.startActivity(android.content.Intent.createChooser(intent, "分享录音"))
+    }
+}
+
+/** 录制选项行：左侧标题+说明，右侧开关。整行可点（与其它 Toggle 行一致）。 */
+@Composable
+private fun RecOptionRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    enabled: Boolean,
+    onChange: (Boolean) -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled) { onChange(!checked) }
+    ) {
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+        )
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(
+                title,
+                style = t.controlLabel,
+                color = if (enabled) c.textPrimary else c.textDisabled
+            )
+            Text(
+                subtitle,
+                style = t.hint,
+                color = if (enabled) c.textHint else c.textDisabled
+            )
+        }
     }
 }

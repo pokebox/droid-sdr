@@ -1361,6 +1361,20 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** 单声道录制（只对 WAV 生效）。 */
+    fun setChannelRecMono(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(channelRec = st.channelRec.copy(mono = on))
+        persist()
+    }
+
+    /** 忽略静音：整块全零时不写入。 */
+    fun setChannelRecSkipSilence(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(channelRec = st.channelRec.copy(skipSilence = on))
+        persist()
+    }
+
     /** 选择通道音频录制的格式/采样率（未录制时也能改，作为下次的默认值）。 */
     fun setChannelRecFormat(format: AudioEncoders.Format, rate: Int) {
         val st = _uiState.value
@@ -1430,7 +1444,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         val rec = ChannelRecorder(app)
         val tree = st.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
-        if (!rec.start(vfo.id, format, rate, treeUri = tree)) return
+        if (!rec.start(
+                vfo.id, format, rate, treeUri = tree,
+                mono = st.channelRec.mono,
+                skipSilence = st.channelRec.skipSilence
+            )
+        ) return
         recorders[vfo.id] = rec
         _uiState.value = _uiState.value.copy(
             channelRec = ChannelRecording(
@@ -1439,7 +1458,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 fileName = rec.file?.name ?: "",
                 path = rec.file?.absolutePath ?: "",
                 format = format.label,
-                sampleRate = rate
+                sampleRate = rate,
+                mono = st.channelRec.mono,
+                skipSilence = st.channelRec.skipSilence
             )
         )
     }

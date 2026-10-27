@@ -121,6 +121,15 @@ class Settings(context: Context) {
         get() = sp.getFloat("scanLevel", -30f)
         set(v) = sp.edit().putFloat("scanLevel", v).apply()
 
+    /** 通道音频录制：单声道 / 忽略静音。 */
+    var channelRecMono: Boolean
+        get() = sp.getBoolean("chRecMono", false)
+        set(v) = sp.edit().putBoolean("chRecMono", v).apply()
+
+    var channelRecSkipSilence: Boolean
+        get() = sp.getBoolean("chRecSkipSilence", false)
+        set(v) = sp.edit().putBoolean("chRecSkipSilence", v).apply()
+
     /** 调谐偏移（Hz）：硬件实际频率 = 显示频率 + offset。 */
     var tuningOffsetHz: Long
         get() = sp.getLong("tuningOffset", 0L)
@@ -304,6 +313,8 @@ class Settings(context: Context) {
         sp.putInt("bookmarkMode", state.display.bookmarkMode)
         sp.putInt("freqUnit", state.display.freqUnit)
         sp.putLong("tuningOffset", state.source.tuningOffsetHz)
+        sp.putBoolean("chRecMono", state.channelRec.mono)
+        sp.putBoolean("chRecSkipSilence", state.channelRec.skipSilence)
         sp.putLong("scanStart", state.scanner.startHz)
         sp.putLong("scanEnd", state.scanner.endHz)
         sp.putLong("scanStep", state.scanner.stepHz)
@@ -384,6 +395,10 @@ class Settings(context: Context) {
             bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },
             recordTreeLabel = recordTreeLabel,
+            channelRec = ChannelRecording(
+                mono = channelRecMono,
+                skipSilence = channelRecSkipSilence
+            ),
             tx = TxState(
                 vgaGainDb = txVgaGainDb,
                 amp = txAmp,

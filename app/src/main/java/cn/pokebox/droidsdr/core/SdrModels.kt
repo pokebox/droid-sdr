@@ -313,7 +313,20 @@ data class ChannelRecording(
     val sampleRate: Int = 48000,
     val elapsedMs: Long = 0L,
     /** 停止时没能复制到所选文件夹（目录被删/无权限/空间不足），文件仍在私有目录。 */
-    val copyFailed: Boolean = false
+    val copyFailed: Boolean = false,
+    /**
+     * 单声道录制（只写左声道，WAV 头标 1 声道）。语音/对讲录音体积直接减半。
+     * OGG(Opus) 固定立体声，选它时该项不可用。
+     */
+    val mono: Boolean = false,
+    /**
+     * 忽略静音：整块采样全为零时不写入（对应上游 recorder 的 Ignore silence）。
+     *
+     * 上游阈值是 10e-6（float 满幅），换算到 int16 只可能是"数字静音"——
+     * 也就是静噪关断、静音、或解调输出全零的那些块。这也是它真正的用途：
+     * 守候一个中继台 8 小时，静默时不要写几个 GB 的空白进去。
+     */
+    val skipSilence: Boolean = false
 )
 
 data class RecordingState(

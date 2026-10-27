@@ -73,6 +73,16 @@ class ChannelRecorder(private val ctx: Context) {
     var startedAt: Long = 0L
         private set
 
+    /** 正在因为静音而跳过写入（界面用它显示"静默中"）。 */
+    @Volatile
+    var paused: Boolean = false
+        private set
+
+    /** 因静音跳过的帧数，用来在停止后如实说明"这段录音比实际时长短"。 */
+    @Volatile
+    var skippedFrames: Long = 0L
+        private set
+
     val isRecording: Boolean get() = running
 
     /** 已写入的帧数（按录制采样率算），UI 用它算时长，比帧计时更稳。 */
@@ -86,7 +96,11 @@ class ChannelRecorder(private val ctx: Context) {
         sampleRate: Int,
         bitrate: Int = 64_000,
         /** 用户选的保存目录（SAF 树 URI）；null 表示就存 app 私有目录。 */
-        treeUri: Uri? = null
+        treeUri: Uri? = null,
+        /** 单声道（只写左声道）。OGG 走 Opus 立体声，忽略此项。 */
+        mono: Boolean = false,
+        /** 整块全零时不写入（对应上游忽略静音）。 */
+        skipSilence: Boolean = false
     ): Boolean {
         if (running) return false
         if (!AudioEncoders.isAvailable(format)) return false
@@ -105,9 +119,10 @@ class ChannelRecorder(private val ctx: Context) {
             n++
         }
 
+        val monoWav = mono && format == AudioEncoders.Format.WAV
         val s = try {
             when (format) {
-                AudioEncoders.Format.WAV -> WavSink(out, sampleRate)
+                AudioEncoders.Format.WAV -> WavSink(out, sampleRate, monoWav)
                 AudioEncoders.Format.OGG -> OggOpusSink(out, 48000, bitrate)
             }
         } catch (t: Throwable) {
@@ -140,6 +155,16 @@ class ChannelRecorder(private val ctx: Context) {
                     Thread.sleep(5)
                     continue
                 }
+                if (skipSilence) {
+                    if (ChannelAudio.isDigitalSilence(buf, frames)) {
+                        // 整块数字静音：不写。时间轴会因此"压缩"（上游同样行为），
+                        // 这是这个功能的定义，不是 bug——界面要说明。
+                        paused = true
+                        skippedFrames += frames
+                        continue
+                    }
+                }
+                paused = false
                 try {
                     s.write(buf, frames)
                     framesWritten += frames
@@ -192,7 +217,11 @@ class ChannelRecorder(private val ctx: Context) {
     }
 
     /** WAV：44 字节头，停止时回填长度。采样率就是 native 侧转换后的速率。 */
-    private class WavSink(private val out: File, private val rate: Int) : Sink {
+    private class WavSink(
+        private val out: File,
+        private val rate: Int,
+        private val mono: Boolean = false
+    ) : Sink {
         private val raf = RandomAccessFile(out, "rw")
 
         init {
@@ -201,6 +230,20 @@ class ChannelRecorder(private val ctx: Context) {
         }
 
         override fun write(pcm: ShortArray, frames: Int) {
+            if (mono) {
+                // 单声道：每帧只取左声道，块对齐与字节率都按 1 声道算
+                val bytes = ByteArray(frames * 2)
+                var i = 0
+                var b = 0
+                while (i < frames) {
+                    val l = pcm[2 * i].toInt()
+                    bytes[b++] = (l and 0xFF).toByte()
+                    bytes[b++] = ((l shr 8) and 0xFF).toByte()
+                    i++
+                }
+                raf.write(bytes)
+                return
+            }
             val bytes = ByteArray(frames * 4)
             var i = 0
             var b = 0
@@ -223,23 +266,9 @@ class ChannelRecorder(private val ctx: Context) {
             raf.close()
         }
 
-        private fun header(dataBytes: Long): ByteArray {
-            val bb = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
-            bb.put("RIFF".toByteArray())
-            bb.putInt((36 + dataBytes).toInt())
-            bb.put("WAVE".toByteArray())
-            bb.put("fmt ".toByteArray())
-            bb.putInt(16)
-            bb.putShort(1)          // PCM
-            bb.putShort(2)          // 立体声
-            bb.putInt(rate)
-            bb.putInt(rate * 4)     // byte rate
-            bb.putShort(4)          // block align
-            bb.putShort(16)         // bits
-            bb.put("data".toByteArray())
-            bb.putInt(dataBytes.toInt())
-            return bb.array()
-        }
+        // 头字段的真实来源是 ChannelAudio.wavHeader（有单测：声道数/字节率/块对齐）
+        private fun header(dataBytes: Long): ByteArray =
+            ChannelAudio.wavHeader(rate, if (mono) 1 else 2, dataBytes)
     }
 
     /**
