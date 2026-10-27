@@ -110,7 +110,11 @@ fun SpectrumWaterfall(
         val fftTop = headerH
         val wfTop = headerH + fftH
         val wfH = max(1f, totalH - wfTop)
-        val rows = wfH.roundToInt().coerceAtLeast(8)
+        // 位图高度**不能超过缓冲容量**：位图比缓冲高时，底部那段显示的是缓冲里早已不存在的行，
+        // 时间轴也就标不到那里（标签会在离底还有一截的地方消失）。
+        val rows = minOf(wfH.roundToInt().coerceAtLeast(8), waterfall.maxRows)
+        // 每行占多少像素。rows 被夹到 maxRows 后，图像要按比例拉伸才能填满瀑布区
+        val pxPerRow = wfH / rows
 
         // 位图列数：点数超过 2048 时按组取最大值降采样
         val binCount = waterfall.bins.coerceAtLeast(2)
@@ -421,13 +425,14 @@ fun SpectrumWaterfall(
                 // 环形缓冲分两段：head..rows-1 是最新的（画在上方），0..head-1 接在下面
                 val head = headState[0]
                 val newestH = rows - head
+                val newestDstH = (newestH * pxPerRow).roundToInt()
                 if (newestH > 0) {
                     drawImage(
                         image = waterfallImage,
                         srcOffset = IntOffset(sx, head),
                         srcSize = IntSize(sw, newestH),
                         dstOffset = IntOffset(0, top),
-                        dstSize = IntSize(dstW, newestH),
+                        dstSize = IntSize(dstW, newestDstH),
                         filterQuality = FilterQuality.Low
                     )
                 }
@@ -436,8 +441,8 @@ fun SpectrumWaterfall(
                         image = waterfallImage,
                         srcOffset = IntOffset(sx, 0),
                         srcSize = IntSize(sw, head),
-                        dstOffset = IntOffset(0, top + newestH),
-                        dstSize = IntSize(dstW, head),
+                        dstOffset = IntOffset(0, top + newestDstH),
+                        dstSize = IntSize(dstW, (head * pxPerRow).roundToInt()),
                         filterQuality = FilterQuality.Low
                     )
                 }
@@ -456,7 +461,6 @@ fun SpectrumWaterfall(
                     val newest = waterfall.timeAt(n - 1)
                     val spanMs = (newest - oldest).coerceAtLeast(200L)
                     val stepMs = clockStepMs(spanMs)
-                    val pxPerRow = wfH / rows            // 图像把 rows 槽拉到整个高度
                     // 图像里**最新一行在最上方**（bitmap 行号随年龄递增，headState 每推一行自减），
                     // 所以年龄越小的行 y 越小：顶部就是"此刻"，整幅图往下滚。
                     // 第一版把"最旧在上"当成图像顺序，标签方向正好和瀑布相反——看的时候完全对不上。
