@@ -114,6 +114,25 @@ public:
 
     void setSampleRate(double sr);
     void setCenter(double hz);
+    /**
+     * 抽取比（1/2/4/8/16/32/64）。
+     *
+     * 与 SDR++ 的 Source→Decimation 同义：在 IQ 前端把采样率降下来，
+     * FFT 与所有 VFO 都改跑在 `sr / ratio` 上，CPU 与每 bin 的动态范围都跟着变。
+     * 影响面比看上去大——频谱跨度、VFO 偏移、静噪归一化全都要按新的有效采样率算。
+     */
+    void setDecimation(int ratio);
+    int decimation() const { return _decimRatio.load(); }
+    /**
+     * IQ 校正（直流抑制）。对应上游 `iqCorrection` 勾选框 → `DCBlocker`。
+     *
+     * HackRF 的 LO 泄漏在 0 Hz 是一根尖峰；打开后它会从频谱和音频里一起消失。
+     * 代价是 0 Hz 附近的真实信号也会被削掉（一阶高通，拐点约 50 Hz）。
+     */
+    void setIqCorrection(bool on);
+    bool iqCorrection() const { return _iqCorrection.load(); }
+    /** 抽取后的有效采样率。界面上的跨度/缩放/频点映射都要按它算。 */
+    double effectiveSampleRate() const { return _effSr.load(); }
     /** hackrf 回调线程调用，只做转换入队，不做重活。 */
     void onIq(const int8_t* buf, int pairs);
 
@@ -127,6 +146,13 @@ public:
     /** 频谱刷新率（帧/秒）。它决定瀑布的时间跨度，不是性能选项。 */
     void setFftRate(int hz);
     int fftRate() const { return _fftRate.load(); }
+    /**
+     * FFT 窗：0=Rectangular 1=Blackman 2=Nuttall（默认 2，与 SDR++ 的 `fftWindow` 一致）。
+     *
+     * 窗决定旁瓣高度：矩形窗频率分辨率最高但旁瓣只 -13 dB，强台旁边的弱信号会被盖住；
+     * Nuttall 旁瓣 -93 dB，代价是主瓣宽一倍。上游把这三种摆出来让用户按场景选。
+     */
+    void setFftWindow(int w);
     /** 有新帧返回 bin 数，否则 0（UI 据此判断"这一帧是新的"）。 */
     int readFft(float* out, int maxLen);
 
@@ -228,6 +254,14 @@ private:
     struct Impl;
 
     void workerLoop();
+    /**
+     * FFT 线程。
+     *
+     * 65536 点一帧要十几毫秒。以前它在 workerLoop 里同步算，这十几毫秒里没人抽 IQ 队列，
+     * 16 MS/s 下队列（0.125 s）很快溢出——实测 65536 点时每秒丢 1.8 MS/s 的样本，
+     * 音频跟着断续。上游也是把 FFT 放在单独的 fftSink 线程里跑，这里照同样的分工。
+     */
+    void fftLoop();
     void feedVfos(const float (*iq)[2], int count);
     void writeRecord(const float (*iq)[2], int count);
     void publishFft(const float* iqInterleaved, int available);
@@ -248,10 +282,15 @@ private:
     std::atomic<bool> _running{false};
     std::atomic<double> _center{100000000.0};
     std::atomic<double> _sampleRate{2000000.0};
+    /** 抽取后的有效采样率；信号处理侧一律读它，只有录制 WAV 头写硬件率。 */
+    std::atomic<double> _effSr{2000000.0};
+    std::atomic<int> _decimRatio{1};
+    std::atomic<bool> _iqCorrection{false};
     std::atomic<int64_t> _viewStart{0};
     std::atomic<int64_t> _viewEnd{0};
     std::atomic<int> _fftSize{4096};
     std::atomic<int> _fftRate{20};
+    std::atomic<int> _fftWindow{2};
 
     /**
      * 喂数据与"重建/删除链"必须互斥：feedVfos 会在 stream::swap 上阻塞等待消费者，
@@ -260,6 +299,12 @@ private:
      */
     std::mutex _feedMtx;
     std::mutex _vfoMtx;
+    /**
+     * 保护"抽取 + 直流抑制"这一级：worker 线程在里面跑 process()，
+     * UI 线程改抽取比/开关时拿同一把锁。两个块都是我们自己驱动（没 start 线程），
+     * 所以配置变更只要不同时跑 process 就安全。
+     */
+    std::mutex _preMtx;
     std::vector<std::unique_ptr<Vfo>> _vfos;
     /**
      * 音频时间轴（已播出的帧序号）。各 VFO 链是独立线程，产出节奏不同，

@@ -64,6 +64,12 @@ object SdrNative {
     external fun setVgaGain(db: Int)
     external fun setAmpEnable(on: Boolean)
     external fun setBiasTee(on: Boolean)
+    /** 抽取比（1/2/4/8/16/32/64）。返回实际生效值。 */
+    external fun setDecimation(ratio: Int): Int
+    /** IQ 校正（直流抑制）。 */
+    external fun setIqCorrection(on: Boolean): Boolean
+    /** 抽取后的有效采样率（Hz）。 */
+    external fun effectiveSampleRate(): Double
     /**
      * 模拟基带滤波器带宽。传 0 = Auto（按当前采样率由 libhackrf 计算）。
      * 与 SDR++ `hackrf_source` 的 Bandwidth 下拉是同一个硬件设置。
@@ -73,6 +79,8 @@ object SdrNative {
     // ---- FFT ----
     external fun setFftSize(n: Int): Int
     external fun setFftRate(hz: Int): Int
+    /** FFT 窗：0=矩形 1=Blackman 2=Nuttall。返回实际生效值。 */
+    external fun setFftWindow(w: Int): Int
 
     /** 当前显示窗口：通道落在这之外时只出静音，用户看不见的通道不该还在响。 */
     external fun setViewWindow(startHz: Long, endHz: Long)

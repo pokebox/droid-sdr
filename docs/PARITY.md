@@ -403,3 +403,61 @@ droidSDR：**无**。判定：**C-18 不做**（安卓上用不到，且需要�
 **副作用需知**：`normalTuning` 不再做"避 DC"（原来会把 VFO 偏到带宽 25% 处）。这是为了与 SDR++ 一致——
 拨到硬件中心时 VFO 就落在 0 Hz，HackRF 的 LO 泄漏会表现为一根尖峰。上游用户靠 IQ Correction 或错开几 kHz 规避，
 droidSDR 的 IQ Correction 还没做（A-2），下一批补。
+
+---
+
+## 14. 第二批已落地（显示层）
+
+| 条目 | 改了什么 | 文件 |
+|---|---|---|
+| A-13 | FFT 窗三档（矩形 / Blackman / Nuttall），系数与上游 `dsp/window/*.h` 逐个一致（分母用 N 不是 N-1）；默认 Nuttall，与上游 `fftWindow=2` 一致 | `radio_engine.cpp`、`SdrModels.kt`、`SidePanel.kt` |
+| B-20 | 取样规则改为上游 `genReshapeParams` 口径：`interval=round(sr/rate)`、`nz=min(interval,size)`、其余**补零**。以前是"等满 fftSize 个样本"，时间窗被拉长、帧率被拖到 sr/fftSize | `radio_engine.cpp` |
+| B-18 | 点数上限 16384 → 65536，档位表补 32768 / 65536 | `radio_engine.cpp`、`SdrModels.kt` |
+| A-11 | FFT Hold：逐 bin 保持 + 缓慢回落（`speed/(rate*10)` dB/帧），作为**独立一条曲线**画在主曲线上（上游也是分开画的） | `SdrController.kt`、`SpectrumWaterfall.kt`、`Color.kt` |
+| A-12 | FFT 平滑：开关 + 速度，默认关（上游默认关）。α = speed/(rate*10) | 同上 |
+| B-7 | 手动量程改成 SDR++ 的两个滑块 Max / Min（默认 0 / -120，互相至少差 10 dB），自动量程作为可选项保留；关闭自动时用当前画面初始化，不会跳变 | `SdrModels.kt`、`SdrController.kt`、`SidePanel.kt` |
+
+**顺带修掉的两个隐患**（都是"点数放大到 65536"后才暴露的）：
+
+1. 瀑布缓冲原来按 bin 数分配：`65536 × 512 = 33 MB`。改成按列宽 2048 分配、入行时按组取**最大值**降采样（取最大而不是平均，否则窄带载波会被摊薄成淡影）。
+2. 渲染循环原来跑在主线程，65536 点每帧要拷 256 KB、平滑/Hold 各遍历 65k、每 400 ms 排序 65k 找噪声底。改为 `Dispatchers.Default`。
+3. `setFftSize/setFftWindow` 由 JNI 在 UI 线程调用，原先会直接 `configure()` 重配 FFT 的 `_win/_re/_im`，与 worker 线程里的 `compute()` 争同一组缓冲。改为只写目标值，重配在 `publishFft`（worker）里发现变化后执行。
+
+**与上游的两处有意偏差**（都不复刻 bug）：
+
+- 上游平滑是 `buf = beta*buf + new`（new 没有乘 α），稳态会多出 `1/α` 增益；这里用标准一阶 `buf += α(new-buf)`。否则整条曲线会随平滑档位整体抬高，量程读数就骗人了。
+- 上游 `latestFFTHold[i]` 的循环从 `i=1` 起，第 0 个 bin 永远不更新；这里从 0 起。
+
+**新增测试**：`tools/fft_parity_test.cpp`（主机侧，不需要手机）——校验 4096/16384(零填充)/65536 三档的峰位偏差 ≤2 bin、三种窗都能出谱且峰位一致。实测全部 0 bin 偏差。
+
+---
+
+## 15. 第三批已落地（IQ 校正 / 抽选 / FFT 线程化）
+
+| 条目 | 改了什么 | 文件 |
+|---|---|---|
+| A-2 | IQ 校正（去直流）。用上游 `DCBlocker`，拐点 `50/有效采样率`（= `genDCBlockRate`）；关掉时 rate=0 即数学直通，不摘链路 | `radio_engine.*`、`sdr_host.cpp`、`SdrModels.kt`、`SidePanel.kt` |
+| A-3 | 抽选 1/2/4/8/16/32/64。用上游 `PowerDecimator`（含预置 FIR 表），由 worker 直接调 `process()` 驱动，不起额外线程；`_effSr = 采样率/抽取比` 贯穿 FFT、VFO 偏移、静噪归一化 | 同上 |
+| — | **录制仍吃原始全带宽 IQ**（不抽选、不去直流），WAV 头写硬件采样率——录下来的文件能原样发回去，也不会因为改了抽选比而让新旧文件采样率对不上 | `radio_engine.cpp` |
+| 性能 | **FFT 计算移出 IQ 消费线程**（新增 `fftLoop`，与上游的 fftSink 线程同分工）。worker 只把这一帧样本摆好并唤醒，算不完就跳帧 | `radio_engine.*` |
+| 性能 | 去掉两处大块分配：`estimateFloor` 改为按步长抽样 4096 点再排序（原来 65k 点每次 copy 256 KB 再整体排序）；峰值数组改为两块交替复用（原来每 500 ms 新建 256 KB） | `SpectrumData.kt`、`SdrController.kt` |
+
+**为什么必须线程化**：65536 点一帧的 FFT 要十几毫秒，原来它在 worker 里同步跑，这段时间没人抽 IQ 队列；
+16 MS/s 下队列只有 0.125 s，实测每秒丢 1.8 MS/s 的样本，音频跟着断续（`aframes` 掉到 41k/s）。
+移出后同一场景 `drop=0`、`aframes=48.2k/s`。
+
+### 真机验证记录（2026-10-27，OnePlus 12 + HackRF Pro）
+
+| 项 | 结果 |
+|---|---|
+| 65536 点 @16 MS/s、30 fps | `fft=65536`、帧连续、`drop=0`（线程化后连续 18 s 无增长） |
+| FFT 窗切换 | 矩形 ⇄ Nuttall 热切换，日志 `fft reconfigured: size=65536 window=0`，无崩溃 |
+| FFT Hold | 开关生效，插入「回落速度」滑块，拖动可从 904 调到 122 |
+| FFT 平滑 | 开关生效，插入「平滑速度」滑块 |
+| 手动 Max/Min | 关掉自动量程后出现两个滑块，初始值取自当前画面（10 / -69 dB）；把 Max 拖到 -59 时曲线正确顶到上限；Max 被钳在 `Min+10`，与上游一致 |
+| 抽选 2× | 日志 `sr=8000000`（有效值），UI 显示「抽取 2× → 有效采样率 8 MS/s」，跨度上限同步收窄 |
+| IQ 校正 | 开关生效，日志 `iq correction on/off`；主机测试实测直流尖峰 -9.0 dB → -67.5 dB |
+
+**已知限制（未完全消除）**：65536 点 + 16 MS/s + **Hold 与平滑同时开** 时仍有约 4% 丢样本
+（约 0.66 MS/s，`aframes` 45.3k/s）。降到 32768、或把抽选开到 2×、或关掉 Hold/平滑，均可归零。
+两个大块分配已按上面「性能」一行优化，但优化后的实测因设备掉线未能复测。

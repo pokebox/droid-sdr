@@ -755,6 +755,31 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean 
     LOGI("amp=%d", on ? 1 : 0);
 }
 
+/**
+ * 抽取比。`<=1` 表示不抽取。返回实际生效值（只接受 2 的幂）。
+ *
+ * 与 SDR++ Source→Decimation 同一语义：降的是 IQ 前端之后的处理速率，
+ * 硬件采样率不变，所以录制文件名里的采样率仍然是硬件那个。
+ */
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setDecimation(JNIEnv*, jobject, jint ratio) {
+    sdr::Engine::get().setDecimation((int)ratio);
+    return sdr::Engine::get().decimation();
+}
+
+/** IQ 校正（直流抑制）。 */
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setIqCorrection(JNIEnv*, jobject, jboolean on) {
+    sdr::Engine::get().setIqCorrection(on == JNI_TRUE);
+    return sdr::Engine::get().iqCorrection() ? JNI_TRUE : JNI_FALSE;
+}
+
+/** 抽取后的有效采样率，界面用它算跨度和缩放。 */
+JNIEXPORT jdouble JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_effectiveSampleRate(JNIEnv*, jobject) {
+    return (jdouble)sdr::Engine::get().effectiveSampleRate();
+}
+
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on) {
     if (!g_dev) { return; }
@@ -791,6 +816,12 @@ JNIEXPORT jint JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setFftRate(JNIEnv*, jobject, jint hz) {
     sdr::Engine::get().setFftRate(hz);
     return sdr::Engine::get().fftRate();
+}
+
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setFftWindow(JNIEnv*, jobject, jint w) {
+    sdr::Engine::get().setFftWindow(w);
+    return std::max(0, std::min(2, (int)w));
 }
 
 JNIEXPORT void JNICALL

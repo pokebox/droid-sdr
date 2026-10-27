@@ -44,8 +44,10 @@ import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.BASEBAND_BW_HZ
 import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
+import cn.pokebox.droidsdr.core.DECIMATIONS
 import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.FFT_SIZES
+import cn.pokebox.droidsdr.core.FftWindow
 import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.SAMPLE_RATES
 import cn.pokebox.droidsdr.core.SdrController
@@ -118,6 +120,32 @@ fun ControlSidePanel(
                 style = t.hint,
                 color = c.textHint
             )
+
+            Spacer(Modifier.height(12.dp))
+            // 抽取：与 SDR++ Source→Decimation 同义。放着不动时是 1（不抽）。
+            Text("抽取", style = t.controlLabel, color = c.textPrimary)
+            ChipScrollRow(
+                options = DECIMATIONS,
+                current = state.source.decimation,
+                labelOf = { if (it == 1) "关" else "${it}×" },
+                enabled = state.connection == ConnectionState.Connected
+            ) { controller.setDecimation(it) }
+            Text(
+                "抽取 ${state.source.decimation}× → 有效采样率 ${
+                    FreqFormat.sampleRate(state.effectiveSampleRateHz)
+                }；频谱跨度随之上限收窄",
+                style = t.hint,
+                color = c.textHint
+            )
+
+            Spacer(Modifier.height(12.dp))
+            // HackRF 的 LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显
+            ToggleLine(
+                title = "IQ 校正（去直流）",
+                subtitle = "压掉 0 Hz 的本振泄漏；拐点约 50 Hz，中心附近的真实信号也会被削",
+                checked = state.source.iqCorrection,
+                enabled = state.connection == ConnectionState.Connected
+            ) { controller.setIqCorrection(it) }
 
             Spacer(Modifier.height(12.dp))
             // 模拟基带带宽：SDR++ hackrf_source 的这个下拉有 17 档，横向滚动比换行更清楚
@@ -202,15 +230,22 @@ fun ControlSidePanel(
             ) { controller.setTuningMode(it) }
         }
 
-        PanelSection("显示") {            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
+        PanelSection("显示") {
+            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
             // 原来是 11sp + textTertiary，和说明同级、且 4.24:1 不达 AA，
             // 正是"标题与说明分不出来"那类问题的第 4 次复现。
             Text("FFT 点数", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
+            // 7 档（1024…65536）在 411dp 上排不下，用横向滚动：等宽会把 65536 压成 "655…"
+            ChipScrollRow(
                 options = FFT_SIZES,
                 current = state.display.fftSize,
                 labelOf = { it.toString() }
             ) { controller.setFftSize(it) }
+            Text(
+                "点数越高频率分辨率越细，代价是单帧更慢；SDR++ 默认 65536。",
+                style = t.hint,
+                color = c.textHint
+            )
 
             Spacer(Modifier.height(8.dp))
             // 标题与说明拆开：原来写成"FFT 刷新率（决定瀑布时间跨度）"，
@@ -224,6 +259,51 @@ fun ControlSidePanel(
             ) { controller.setFftRate(it) }
 
             Spacer(Modifier.height(8.dp))
+            Text("FFT 窗", style = t.controlLabel, color = c.textPrimary)
+            ChipRow(
+                options = FftWindow.entries.toList(),
+                current = FftWindow.fromId(state.display.fftWindow),
+                labelOf = { it.label },
+                hint = "矩形最锐但旁瓣高；Nuttall 旁瓣最低（SDR++ 默认）"
+            ) { controller.setFftWindow(it.id) }
+
+            Spacer(Modifier.height(8.dp))
+            ToggleLine(
+                title = "FFT Hold",
+                subtitle = "逐 bin 记住历史最大值并缓慢回落，看间歇信号用",
+                checked = state.display.fftHold
+            ) { controller.setFftHold(it) }
+            if (state.display.fftHold) {
+                ValueSlider(
+                    title = "回落速度",
+                    value = state.display.fftHoldSpeed.toFloat(),
+                    range = 1f..1000f,
+                    step = 1f,
+                    label = "${state.display.fftHoldSpeed}",
+                    hint = "数值越大掉得越快",
+                    onChange = { controller.setFftHoldSpeed(it.toInt()) }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            ToggleLine(
+                title = "FFT 平滑",
+                subtitle = "压噪声抖动；弱信号会有一点滞后",
+                checked = state.display.fftSmoothing
+            ) { controller.setFftSmoothing(it) }
+            if (state.display.fftSmoothing) {
+                ValueSlider(
+                    title = "平滑速度",
+                    value = state.display.fftSmoothingSpeed.toFloat(),
+                    range = 1f..1000f,
+                    step = 1f,
+                    label = "${state.display.fftSmoothingSpeed}",
+                    hint = "数值越大越跟手，越小越平滑",
+                    onChange = { controller.setFftSmoothingSpeed(it.toInt()) }
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
             ToggleLine(
                 title = "自动量程",
                 subtitle = "按噪声底自适应，换增益后瀑布不会变成一片纯色",
@@ -231,13 +311,26 @@ fun ControlSidePanel(
             ) { controller.setAutoRange(it) }
 
             if (!state.display.autoRange) {
+                // SDR++ 右侧是两个独立滑块（Max / Min），不是"一个跨度"。
+                // 跨度模式下用户没法把噪声底单独抬起来看弱信号。
                 ValueSlider(
-                    title = "量程",
-                    value = state.display.rangeDb,
-                    range = 20f..120f,
+                    title = "上限 Max",
+                    value = state.display.maxDb,
+                    range = -160f..0f,
                     step = 1f,
-                    label = "${state.display.rangeDb.toInt()} dB",
-                    onChange = { controller.setRangeDb(it) }
+                    label = "${state.display.maxDb.toInt()} dB",
+                    hint = "至少比下限高 10 dB",
+                    onChange = { controller.setDisplayMax(it) }
+                )
+                Spacer(Modifier.height(12.dp))
+                ValueSlider(
+                    title = "下限 Min",
+                    value = state.display.minDb,
+                    range = -160f..0f,
+                    step = 1f,
+                    label = "${state.display.minDb.toInt()} dB",
+                    hint = "至少比上限低 10 dB",
+                    onChange = { controller.setDisplayMin(it) }
                 )
             }
 

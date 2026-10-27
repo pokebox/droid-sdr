@@ -44,6 +44,16 @@ class Settings(context: Context) {
         get() = sp.getInt("basebandBw", 0)
         set(v) = sp.edit().putInt("basebandBw", v).apply()
 
+    /** 抽取比（1/2/4/8/16/32/64）。 */
+    var decimation: Int
+        get() = sp.getInt("decimation", 1)
+        set(v) = sp.edit().putInt("decimation", v.coerceIn(1, 64)).apply()
+
+    /** IQ 校正（直流抑制）。 */
+    var iqCorrection: Boolean
+        get() = sp.getBoolean("iqCorrection", false)
+        set(v) = sp.edit().putBoolean("iqCorrection", v).apply()
+
     var fftSize: Int
         get() = sp.getInt("fftSize", 4096)
         set(v) = sp.edit().putInt("fftSize", v).apply()
@@ -51,6 +61,36 @@ class Settings(context: Context) {
     var fftRate: Int
         get() = sp.getInt("fftRate", 20)
         set(v) = sp.edit().putInt("fftRate", v).apply()
+
+    /** FFT 窗（0=矩形 1=Blackman 2=Nuttall，默认 Nuttall）。 */
+    var fftWindow: Int
+        get() = sp.getInt("fftWindow", FftWindow.NUTTALL.id)
+        set(v) = sp.edit().putInt("fftWindow", v).apply()
+
+    var fftHold: Boolean
+        get() = sp.getBoolean("fftHold", false)
+        set(v) = sp.edit().putBoolean("fftHold", v).apply()
+
+    var fftHoldSpeed: Int
+        get() = sp.getInt("fftHoldSpeed", 60)
+        set(v) = sp.edit().putInt("fftHoldSpeed", v.coerceIn(1, 1000)).apply()
+
+    var fftSmoothing: Boolean
+        get() = sp.getBoolean("fftSmoothing", false)
+        set(v) = sp.edit().putBoolean("fftSmoothing", v).apply()
+
+    var fftSmoothingSpeed: Int
+        get() = sp.getInt("fftSmoothingSpeed", 100)
+        set(v) = sp.edit().putInt("fftSmoothingSpeed", v.coerceIn(1, 1000)).apply()
+
+    /** 手动量程上下限（SDR++ 右侧 Max / Min 滑块）。 */
+    var displayMaxDb: Float
+        get() = sp.getFloat("displayMaxDb", 0f)
+        set(v) = sp.edit().putFloat("displayMaxDb", v).apply()
+
+    var displayMinDb: Float
+        get() = sp.getFloat("displayMinDb", -120f)
+        set(v) = sp.edit().putFloat("displayMinDb", v).apply()
 
     var autoRange: Boolean
         get() = sp.getBoolean("autoRange", true)
@@ -202,8 +242,17 @@ class Settings(context: Context) {
         sp.putBoolean("ampEnabled", state.source.ampEnabled)
         sp.putBoolean("biasTee", state.source.biasTee)
         sp.putInt("basebandBw", state.source.basebandBwHz)
+        sp.putInt("decimation", state.source.decimation)
+        sp.putBoolean("iqCorrection", state.source.iqCorrection)
         sp.putInt("fftSize", state.display.fftSize)
         sp.putInt("fftRate", state.display.fftRateHz)
+        sp.putInt("fftWindow", state.display.fftWindow)
+        sp.putBoolean("fftHold", state.display.fftHold)
+        sp.putInt("fftHoldSpeed", state.display.fftHoldSpeed)
+        sp.putBoolean("fftSmoothing", state.display.fftSmoothing)
+        sp.putInt("fftSmoothingSpeed", state.display.fftSmoothingSpeed)
+        sp.putFloat("displayMaxDb", state.display.maxDb)
+        sp.putFloat("displayMinDb", state.display.minDb)
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
@@ -238,17 +287,26 @@ class Settings(context: Context) {
                 vgaGainDb = vgaGain,
                 ampEnabled = ampEnabled,
                 biasTee = biasTee,
-                basebandBwHz = basebandBwHz
+                basebandBwHz = basebandBwHz,
+                decimation = decimation,
+                iqCorrection = iqCorrection
             ),
             hwCenterHz = freq,
             view = ViewState(centerHz = freq, spanHz = sampleRate.toLong()),
             display = DisplayConfig(
                 fftSize = fftSize,
                 fftRateHz = fftRate,
+                fftWindow = fftWindow,
+                fftHold = fftHold,
+                fftHoldSpeed = fftHoldSpeed,
+                fftSmoothing = fftSmoothing,
+                fftSmoothingSpeed = fftSmoothingSpeed,
                 autoRange = autoRange,
                 rangeDb = rangeDb,
                 floorDb = -100f,
-                ceilDb = -100f + rangeDb
+                ceilDb = -100f + rangeDb,
+                maxDb = displayMaxDb,
+                minDb = displayMinDb
             ),
             autoBandPlan = autoBandPlan,
             tuningMode = tuningMode,

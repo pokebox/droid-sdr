@@ -137,6 +137,19 @@ data class SourceConfig(
     val ampEnabled: Boolean = false,
     val biasTee: Boolean = false,
     /**
+     * 抽取比（1/2/4/8/16/32/64）。沿用 SDR++ 的 Source→Decimation。
+     *
+     * 采样率先在 IQ 前端降下来，FFT 与 VFO 都跑在 `采样率/抽取比` 上：
+     * CPU 降一个量级，每 bin 的动态范围也跟着改善。看到的就是带宽变窄——
+     * 16 MS/s 抽 8 倍只剩 ±1 MHz，想听带外的东西得把抽取关掉。
+     */
+    val decimation: Int = 1,
+    /**
+     * IQ 校正（直流抑制）。HackRF 的 LO 泄漏在 0 Hz 是一根尖峰，
+     * 打开后它会从频谱和音频里一起消失（拐点约 50 Hz，0 Hz 附近的真实信号也会被削）。
+     */
+    val iqCorrection: Boolean = false,
+    /**
      * 模拟基带滤波器带宽（Hz）。**0 = Auto**，与 SDR++ `hackrf_source` 的 `Bandwidth = Auto` 同义。
      *
      * 这一项决定进 ADC 之前那段模拟滤波：设宽了邻道强信号会糊进来（互调、底噪抬高），
@@ -325,7 +338,27 @@ data class DisplayConfig(
     val fftSize: Int = 4096,
     /** 瀑布刷新率（行/秒）。决定瀑布的时间跨度，不是性能选项。 */
     val fftRateHz: Int = 20,
-    /** 自动量程：按噪声底自适应（SDR++ Display→Waterfall→Auto range）。 */
+    /**
+     * FFT 窗（[FftWindow.id]）。默认 Nuttall，与 SDR++ 的 `fftWindow = 2` 一致。
+     *
+     * 窗决定旁瓣：矩形窗分辨率最高但旁瓣 -13 dB，强台旁边的弱信号会被糊掉；
+     * Nuttall 旁瓣 -93 dB，主瓣宽一倍。听不出差别时不用动它。
+     */
+    val fftWindow: Int = FftWindow.NUTTALL.id,
+    /**
+     * FFT Hold：每个 bin 记住历史最大值，缓慢回落。
+     *
+     * 与"峰保持"不是一回事：droidSDR 画的 peak 线是整条曲线的包络，
+     * 而上游的 Hold 是**逐 bin** 保持，用来观察间歇出现的信号（跳频、雷达、包）。
+     */
+    val fftHold: Boolean = false,
+    /** Hold 回落速度（上游 1–1000，默认 60）。每帧衰减 speed/(rate*10) dB。 */
+    val fftHoldSpeed: Int = 60,
+    /** FFT 平滑（一阶 dB 域）。上游默认关；打开后噪声底更实，但弱信号会滞后。 */
+    val fftSmoothing: Boolean = false,
+    /** 平滑速度（上游 1–1000，默认 100）。alpha = min(speed/(rate*10), 1)。 */
+    val fftSmoothingSpeed: Int = 100,
+    /** 自动量程：按噪声底自适应（SDR++ 没有这个，靠下面的手动 Max/Min）。 */
     val autoRange: Boolean = true,
     /**
      * 量程跨度（dB）。60 dB 时 8bit ADC 的噪声抖动会占掉小半个屏幕，
@@ -334,8 +367,28 @@ data class DisplayConfig(
     val rangeDb: Float = 80f,
     /** 自动量程算出来的噪声底，UI 只读。 */
     val floorDb: Float = -100f,
-    val ceilDb: Float = -20f
-)
+    val ceilDb: Float = -20f,
+    /** 手动量程上限（dBFS），对应 SDR++ 右侧的 "Max" 滑块（默认 0）。 */
+    val maxDb: Float = 0f,
+    /** 手动量程下限（dBFS），对应 SDR++ 右侧的 "Min" 滑块（默认 -120），须 ≤ max-10。 */
+    val minDb: Float = -120f
+) {
+    /** 实际用于绘制的下限：自动量程跟噪声底，否则用用户拖的 Min。 */
+    val effFloorDb: Float get() = if (autoRange) floorDb else minDb
+    /** 实际用于绘制的上限。 */
+    val effCeilDb: Float get() = if (autoRange) ceilDb else maxDb
+}
+
+/** FFT 窗档位。id 必须与 native `setFftWindow` 的取值一致。 */
+enum class FftWindow(val id: Int, val label: String) {
+    RECT(0, "矩形"),
+    BLACKMAN(1, "Blackman"),
+    NUTTALL(2, "Nuttall");
+
+    companion object {
+        fun fromId(id: Int): FftWindow = entries.firstOrNull { it.id == id } ?: NUTTALL
+    }
+}
 
 /**
  * 一帧频谱数据。
@@ -343,12 +396,16 @@ data class DisplayConfig(
  * 曲线、峰值、量程**必须打包成一个对象**：它们在绘制时要用同一组量程，
  * 分成三个 State 会出现"曲线已换、量程还是上一帧"的撕裂。
  * 这也是唯一在 20Hz 更新的状态，界面靠它在**绘制阶段**读取来避免整棵树重组。
+ *
+ * [hold] 是 FFT Hold 那条独立曲线（SDR++ 也是单独画一条，不是替换主曲线）；
+ * 关闭 Hold 时为 null。
  */
 class SpectrumFrame(
     val bins: FloatArray,
     val peak: FloatArray,
     val floorDb: Float,
-    val ceilDb: Float
+    val ceilDb: Float,
+    val hold: FloatArray? = null
 )
 
 /**
@@ -543,10 +600,19 @@ data class SdrUiState(
     val selectedVfo: VfoState? get() = vfos.firstOrNull { it.id == selectedVfoId } ?: vfos.firstOrNull()
     val sampleRateHz: Int get() = source.sampleRateHz
 
+    /**
+     * 抽取之后真正进 DSP 的采样率。
+     *
+     * 频谱跨度、缩放上下限、VFO 偏移、FFT 的 bin 宽度全按它算；
+     * [sampleRateHz] 只用于硬件下发与录制文件名（录制吃的是原始全带宽 IQ）。
+     */
+    val effectiveSampleRateHz: Int
+        get() = (sampleRateHz / source.decimation.coerceAtLeast(1)).coerceAtLeast(1)
+
     /** 显示窗口中心在硬件带宽内可平移的范围。 */
     val panLimitHz: Long
         get() {
-            val halfBand = sampleRateHz / 2L
+            val halfBand = effectiveSampleRateHz / 2L
             val halfSpan = view.spanHz / 2
             val room = halfBand - halfSpan
             return if (room <= 0) 0L else room
@@ -585,8 +651,14 @@ fun basebandBwLabel(hz: Int): String {
     return s + "M"
 }
 
-/** FFT 点数档位。8192/16384 只在需要极限缩放时才用，CPU 与内存代价明显更高。 */
-val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384)
+/** 抽取档位。与 SDR++ Source→Decimation 的 7 档一致。 */
+val DECIMATIONS: List<Int> = listOf(1, 2, 4, 8, 16, 32, 64)
+
+/** FFT 点数档位。与 SDR++ 的 `fftSizes` 表一致（1024…524288），
+ * droidSDR 的引擎上限到 65536：再往上单帧要 32 万点，手机上 20 fps 撑不住。
+ * 16k/32k/64k 只在需要极限缩放时才用，CPU 与内存代价明显更高。
+ */
+val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384, 32768, 65536)
 
 /** 步进档位。1 Hz 用于精确对齐，1 MHz 用于粗调。 */
 val STEP_STEPS_HZ: List<Long> = listOf(

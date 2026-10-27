@@ -153,7 +153,7 @@ fun SpectrumWaterfall(
                         // 一帧最多推进一行，跳帧时只保留最新行（时间轴宁可慢，不要跳）
                         val line = waterfall.row(waterfall.rowCount() - 1)
                         val disp = st.display
-                        downsampleToBytes(line, group, bmpW, disp.floorDb, disp.ceilDb, lineBytes)
+                        downsampleToBytes(line, group, bmpW, disp.effFloorDb, disp.effCeilDb, lineBytes)
                         mapLineToArgb(lineBytes, lut, pixels)
 
                         var head = headState[0] - 1
@@ -372,13 +372,19 @@ fun SpectrumWaterfall(
             if (connected && f.bins.size > 1) {
                 // 曲线、瀑布、VFO 标记必须用**同一套坐标**：都从"显示窗口"映射到屏幕。
                 // 之前曲线按整段采样带宽铺满，缩放/平移时就和瀑布、标记错开。
-                val bandStart = st.hwCenterHz - st.sampleRateHz / 2
-                val binsPerHz = f.bins.size.toDouble() / st.sampleRateHz.toDouble().coerceAtLeast(1.0)
+                val bandStart = st.hwCenterHz - st.effectiveSampleRateHz / 2
+                val binsPerHz = f.bins.size.toDouble() / st.effectiveSampleRateHz.toDouble().coerceAtLeast(1.0)
                 val binFrom = ((st.view.startHz - bandStart) * binsPerHz).toFloat()
                 val binTo = ((st.view.endHz - bandStart) * binsPerHz).toFloat()
                 if (f.peak.size == f.bins.size) {
                     drawSpectrumPath(f.peak, f.floorDb, f.ceilDb, binFrom, binTo,
                         chart.peakHold, fftTop, fftH, w, 1f)
+                }
+                // FFT Hold 是独立一条（上游也是叠在主曲线上画），关闭时不画
+                val hold = f.hold
+                if (hold != null && hold.size == f.bins.size) {
+                    drawSpectrumPath(hold, f.floorDb, f.ceilDb, binFrom, binTo,
+                        chart.fftHold, fftTop, fftH, w, 1f)
                 }
                 drawSpectrumPath(f.bins, f.floorDb, f.ceilDb, binFrom, binTo,
                     chart.fftLine, fftTop, fftH, w, 1.4f)
@@ -388,8 +394,8 @@ fun SpectrumWaterfall(
 
             // 瀑布：按显示窗口裁剪 + 横向缩放到视图宽度
             if (connected && bmpW > 0) {
-                val bandStart = st.hwCenterHz - st.sampleRateHz / 2
-                val sr = st.sampleRateHz.toDouble().coerceAtLeast(1.0)
+                val bandStart = st.hwCenterHz - st.effectiveSampleRateHz / 2
+                val sr = st.effectiveSampleRateHz.toDouble().coerceAtLeast(1.0)
                 val x0 = (((st.view.startHz - bandStart) / sr) * bmpW).toFloat().coerceIn(0f, bmpW - 1f)
                 val x1 = (((st.view.endHz - bandStart) / sr) * bmpW).toFloat().coerceIn(x0 + 1f, bmpW.toFloat())
                 val sw = (x1 - x0).roundToInt().coerceIn(1, bmpW - x0.roundToInt())

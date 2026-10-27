@@ -18,7 +18,9 @@
 #include <dsp/demod/ssb.h>
 #include <dsp/filter/deephasis.h>
 #include <dsp/filter/fir.h>
+#include <dsp/multirate/power_decimator.h>
 #include <dsp/multirate/rational_resampler.h>
+#include <dsp/correction/dc_blocker.h>
 #include <dsp/sink/handler_sink.h>
 #include <dsp/taps/high_pass.h>
 #include <dsp/taps/low_pass.h>
@@ -34,7 +36,9 @@
 namespace sdr {
 namespace {
 
-constexpr int MAX_FFT_SIZE = 16384;
+// 上限按 SDR++ 的档位表给到 65536：点数决定"能放大到多细"，
+// 4096 点在 2 MS/s 下是 488 Hz/bin，看不出窄带载波的形状。
+constexpr int MAX_FFT_SIZE = 65536;
 // 不用 M_PI：MinGW 下要 _USE_MATH_DEFINES 才有，Android 有，统一自带一个更省事
 constexpr double PI_D = 3.14159265358979323846;
 constexpr int IQ_QUEUE_SAMPLES = 1 << 21;   // 2M 采样 ≈ 1 秒 @2MS/s
@@ -225,17 +229,40 @@ inline int ringUsed(int head, int tail) {
     return used;
 }
 
-/** 迭代 radix-2 FFT。点数 1024–16384，20 fps 下开销可忽略，不引 fftw。 */
+/**
+ * FFT 窗。编号与 SDR++ Display 菜单的下拉顺序一致：
+ * 0 = Rectangular，1 = Blackman，2 = Nuttall（上游默认 Nuttall）。
+ *
+ * 系数与上游 `dsp/window/{blackman,nuttall}.h` 逐个一致，分母用 N 而不是 N-1
+ * （`cosine()` 里就是 `cos(i * 2π * n / N)`）——差这一个 1 会让窗两端不为零，
+ * 旁瓣抬起来，弱信号就被邻道泄漏盖住了。
+ */
+static float fftWindowValue(int kind, int i, int n) {
+    const double x = 2.0 * PI_D * (double)i / (double)n;
+    switch (kind) {
+        case 1:
+            return (float)(0.42 - 0.5 * cos(x) + 0.08 * cos(2.0 * x));
+        case 2:
+            return (float)(0.355768 - 0.487396 * cos(x) + 0.144232 * cos(2.0 * x)
+                           - 0.012604 * cos(3.0 * x));
+        default:
+            return 1.0f;
+    }
+}
+
+/** 迭代 radix-2 FFT。点数 256–65536，20 fps 下开销可忽略，不引 fftw。 */
 class Fft {
 public:
-    void configure(int n) {
-        if (n == _n) { return; }
+    void configure(int n, int window) {
+        if (n == _n && window == _window) { return; }
+        const bool sizeChanged = (n != _n);
         _n = n;
+        _window = window;
         _win.resize(n);
-        // Hann：与 SDR++ 默认窗一致
         for (int i = 0; i < n; i++) {
-            _win[i] = 0.5f * (1.0f - cosf(2.0f * (float)PI_D * i / (float)(n - 1)));
+            _win[i] = fftWindowValue(window, i, n);
         }
+        if (!sizeChanged) { return; }
         _rev.resize(n);
         int bits = 0;
         while ((1 << bits) < n) { bits++; }
@@ -258,6 +285,7 @@ public:
     }
 
     int size() const { return _n; }
+    int window() const { return _window; }
 
     /**
      * in: n 个复数样本（按时间顺序）
@@ -299,6 +327,7 @@ public:
 
 private:
     int _n = 0;
+    int _window = 2;
     std::vector<float> _win, _twRe, _twIm, _re, _im;
     std::vector<int> _rev;
 };
@@ -626,7 +655,27 @@ struct Engine::Vfo {
 
 struct Engine::Impl {
     Fft fft;
-    std::vector<float> fftSmooth;    // 平滑后的 dB（显示用）
+    /**
+     * IQ 预处理（与上游 `IQFrontEnd` 的 preproc 链同序）：抽取 → 直流抑制。
+     *
+     * 两个块都由 worker 线程直接调 `process()` 驱动，**不 start 线程**——
+     * 上游是靠 dsp::chain 跑的，这里只有一级，用线程反而多一次交接和一处死锁面。
+     */
+    dsp::multirate::PowerDecimator<dsp::complex_t> decim;
+    dsp::correction::DCBlocker<dsp::complex_t> dcBlock;
+    std::vector<dsp::complex_t> preBuf;   // 抽取/去直流后的块，供 feedVfos 与 FFT 共用
+    // ---- FFT 线程（worker 只负责把这一帧的样本填进 snapshot 并唤醒它）----
+    std::thread fftThread;
+    std::mutex fftJobMtx;
+    std::condition_variable fftJobCv;
+    bool fftJobPending = false;
+    bool fftQuit = false;
+    /** snapshot 正被 FFT 线程使用；worker 此时跳过本帧，而不是等它算完。 */
+    std::atomic<bool> fftBusy{false};
+    /** 因为上一帧还没算完而跳过的帧数（诊断用）。 */
+    std::atomic<uint32_t> fftSkipped{0};
+    int jobSize = 0;
+    int jobNz = 0;
     std::vector<float> fftRing;      // 最近 fftSize 个复数，环形
     int fftWrite = 0;
     int sinceFft = 0;
@@ -673,7 +722,12 @@ bool Engine::init(const std::string&) {
         kIqToFloat[i] = (i < 128 ? (float)i : (float)(i - 256)) / 128.0f;
     }
     _impl = std::make_unique<Impl>();
-    _impl->fft.configure(4096);
+    _impl->fft.configure(4096, 2);
+    // 抽取器用 ratio=1 建好（等价直通），后面 setDecimation 只改比值不重建
+    _impl->decim.init(nullptr, 1);
+    // rate=0 → offset 恒为 0 → 直通；打开 IQ 校正时再改成 50/effSr
+    _impl->dcBlock.init(nullptr, 0.0);
+    _impl->preBuf.assign((size_t)FEED_BLOCK * 2, dsp::complex_t{0.0f, 0.0f});
     _fftOut.assign(MAX_FFT_SIZE, -140.0f);
     LOGI("engine init");
     return true;
@@ -708,13 +762,68 @@ void Engine::shutdown() {
 
 void Engine::setSampleRate(double sr) {
     _sampleRate.store(sr);
+    const double eff = sr / (double)std::max(1, _decimRatio.load());
+    _effSr.store(eff);
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
-        if (v->rx) {
-            v->rx->setInSamplerate(sr);
-            v->rx->setOffset(v->p.freqHz - _center.load());
+        if (!v->rx) { continue; }
+        v->rx->setInSamplerate(eff);
+        // 偏移要按 SSB 语义重算（±bw/2），不能只写 freqHz - center
+        const double ifRate = ifRateForMode(v->p.mode);
+        const double bw = (v->p.mode == DEMOD_RAW)
+                ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+        v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
+    }
+    // 去直流的拐点也跟着采样率走（上游 genDCBlockRate = 50/sr）
+    {
+        std::lock_guard<std::mutex> pre(_preMtx);
+        if (_iqCorrection.load()) { _impl->dcBlock.setRate(50.0 / eff); }
+    }
+}
+
+void Engine::setDecimation(int ratio) {
+    // 只接受 2 的幂，且不超过上游 PowerDecimator 支持的范围
+    int r = 1;
+    while (r * 2 <= ratio && r < 64) { r *= 2; }
+    if (r == _decimRatio.load()) { return; }
+
+    const double eff = _sampleRate.load() / (double)r;
+    {
+        std::lock_guard<std::mutex> pre(_preMtx);
+        // 没 start 过这个块，setRatio 内部的 tempStop/tempStart 是空操作；
+        // 真正重要的是别和 worker 的 process() 并发。
+        _impl->decim.setRatio((unsigned)r);
+        if (_iqCorrection.load()) { _impl->dcBlock.setRate(50.0 / eff); }
+    }
+    _decimRatio.store(r);
+    _effSr.store(eff);
+
+    // 所有 VFO 的输入采样率跟着变（RxVFO 内部会重新设计它的重采样与滤波）
+    {
+        std::lock_guard<std::mutex> lk(_vfoMtx);
+        for (auto& v : _vfos) {
+            if (!v->rx) { continue; }
+            v->rx->setInSamplerate(eff);
+            const double ifRate = ifRateForMode(v->p.mode);
+            const double bw = (v->p.mode == DEMOD_RAW)
+                    ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+            v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
         }
     }
+    // 注意：refreshSquelchNorm() 自己会锁 _vfoMtx，必须**出了上面那个作用域**再调，
+    // 否则非递归锁自锁（第一版就是这么写的，主机测试直接挂死在这里）。
+    refreshSquelchNorm();
+    LOGI("decimation=%d (effective %.0f Hz)", r, eff);
+}
+
+void Engine::setIqCorrection(bool on) {
+    {
+        std::lock_guard<std::mutex> pre(_preMtx);
+        _iqCorrection.store(on);
+        // rate=0 时 DCBlocker 是数学上的直通（offset 恒为 0），不用摘出链路
+        _impl->dcBlock.setRate(on ? 50.0 / _effSr.load() : 0.0);
+    }
+    LOGI("iq correction %s", on ? "on" : "off");
 }
 
 void Engine::setCenter(double hz) {
@@ -735,17 +844,25 @@ void Engine::setFftSize(int n) {
     int p = 256;
     while (p * 2 <= n) { p *= 2; }
     if (p == _fftSize.load()) { return; }
+    /*
+     * 这里**只写目标值**，不碰 Fft 内部缓冲。
+     *
+     * 本函数由 JNI 在 UI 线程调用，而 Fft::compute 正在 worker 线程里用同一组
+     * _win/_re/_im。以前在这里直接 configure() 会把这些 vector 重新分配掉，
+     * 和 compute 抢指针——点几下点数档位就可能崩或者卡住。
+     * 真正的重配放在 publishFft（worker）里，由它发现目标值变了再切换。
+     */
     _fftSize.store(p);
-    if (_impl) { _impl->fft.configure(p); }
     refreshSquelchNorm();
-    std::lock_guard<std::mutex> lk(_fftMtx);
-    _fftOut.assign(p, -140.0f);
-    _fftSeq.fetch_add(1);
 }
 
 void Engine::setFftRate(int hz) {
-    int v = std::max(2, std::min(60, hz));
-    _fftRate.store(v);
+    _fftRate.store(std::max(2, std::min(60, hz)));
+}
+
+void Engine::setFftWindow(int w) {
+    // 同上：只记目标值，重配由 worker 完成
+    _fftWindow.store(std::max(0, std::min(2, w)));
 }
 
 void Engine::onIq(const int8_t* buf, int pairs) {
@@ -786,6 +903,11 @@ void Engine::start() {
     if (!_impl) { return; }
     if (_running.exchange(true)) { return; }
     _impl->quit = false;
+    {
+        std::lock_guard<std::mutex> lk(_impl->fftJobMtx);
+        _impl->fftQuit = false;
+    }
+    _impl->fftThread = std::thread([this] { fftLoop(); });
     _impl->worker = std::thread([this] { workerLoop(); });
     LOGI("engine started");
 }
@@ -798,7 +920,13 @@ void Engine::stop() {
         _impl->quit = true;
     }
     _impl->qCv.notify_all();
+    {
+        std::lock_guard<std::mutex> lk(_impl->fftJobMtx);
+        _impl->fftQuit = true;
+    }
+    _impl->fftJobCv.notify_all();
     if (_impl->worker.joinable()) { _impl->worker.join(); }
+    if (_impl->fftThread.joinable()) { _impl->fftThread.join(); }
     LOGI("engine stopped");
 }
 
@@ -822,12 +950,31 @@ void Engine::workerLoop() {
             }
             q.qTail = (q.qTail + n) % IQ_QUEUE_SAMPLES;
         }
-        const float(*iq)[2] = reinterpret_cast<const float(*)[2]>(block.data());
-        feedVfos(iq, n);
-        writeRecord(iq, n);
-        publishFft(block.data(), n);
-        // 在 publishFft 之后（它内部持 _fftMtx）：把频谱读数下发给静噪器
-        applyFftSquelchLevels();
+        const float(*iqRaw)[2] = reinterpret_cast<const float(*)[2]>(block.data());
+
+        // 录制吃**原始**全带宽 IQ（不抽取、不去直流）：录下来的文件才能原样发回去，
+        // 也不会因为改了抽取比就让老文件与新文件的采样率对不上。
+        writeRecord(iqRaw, n);
+
+        // 抽取 → 直流抑制（与上游 preproc 链同序），之后的 FFT 与 VFO 都用有效采样率
+        int dn = n;
+        {
+            std::lock_guard<std::mutex> lk(_preMtx);
+            auto* src = reinterpret_cast<const dsp::complex_t*>(block.data());
+            if (_decimRatio.load() > 1) {
+                dn = q.decim.process(n, src, q.preBuf.data());
+            } else {
+                memcpy(q.preBuf.data(), src, sizeof(dsp::complex_t) * (size_t)n);
+                dn = n;
+            }
+            if (_iqCorrection.load()) {
+                dn = q.dcBlock.process(dn, q.preBuf.data(), q.preBuf.data());
+            }
+        }
+        const float(*iq)[2] = reinterpret_cast<const float(*)[2]>(q.preBuf.data());
+        feedVfos(iq, dn);
+        // 只把这一帧的样本摆好并唤醒 FFT 线程；计算不在本线程做
+        publishFft(reinterpret_cast<const float*>(q.preBuf.data()), dn);
     }
 }
 
@@ -868,37 +1015,77 @@ void Engine::publishFft(const float* iq, int count) {
     }
     q.sinceFft += count;
 
-    const double sr = _sampleRate.load();
-    // 刷新率决定瀑布的时间刻度（SDR++ 的 Display→FFT rate）。
-    // 一帧至少要用满 fftSize 个新样本，否则相邻帧会重叠得太厉害。
-    const int hop = (int)std::max<double>(fftSize, sr / (double)_fftRate.load());
-    if (q.sinceFft < hop || q.sinceFft < fftSize) { return; }
+    // 有效采样率（抽取之后）：FFT 的 bin 宽度、每帧样本数都按它算
+    const double sr = _effSr.load();
+    /*
+     * 取样规则照抄 SDR++ `IQFrontEnd::genReshapeParams`：
+     *   interval = round(sr / rate)        每帧间隔的样本数
+     *   nz       = min(interval, fftSize)  这一帧真正取用的样本数
+     *   skip     = interval - nz           丢掉的样本数
+     * fftSize 大于 interval 时**补零**，而不是硬等满 fftSize 个样本。
+     * 后者会拉长时间窗（快速变化被抹平），而且瀑布帧率会掉到 sr/fftSize。
+     */
+    const int interval = std::max(1, (int)std::llround(sr / (double)_fftRate.load()));
+    const int nz = std::min(interval, fftSize);
+    if (q.sinceFft < interval) { return; }
     q.sinceFft = 0;
 
-    // 取最近 fftSize 个样本，按时间顺序展开
-    int start = (q.fftWrite - fftSize + MAX_FFT_SIZE) % MAX_FFT_SIZE;
-    for (int i = 0; i < fftSize; i++) {
+    // 上一帧还在算就跳过本帧：宁可少一帧频谱，也不能把 IQ 消费线程拖住
+    // （16 MS/s 下队列只有 0.125 s，拖十几毫秒就会开始丢样本）。
+    if (q.fftBusy.exchange(true)) {
+        q.fftSkipped.fetch_add(1);
+        return;
+    }
+
+    // 取最近 nz 个样本（按时间顺序），其余补零
+    const int start = (q.fftWrite - nz + MAX_FFT_SIZE) % MAX_FFT_SIZE;
+    for (int i = 0; i < nz; i++) {
         int idx = (start + i) % MAX_FFT_SIZE;
         q.snapshot[2 * i] = q.fftRing[2 * idx];
         q.snapshot[2 * i + 1] = q.fftRing[2 * idx + 1];
     }
-    if (q.fft.size() != fftSize) { q.fft.configure(fftSize); }
-
-    std::lock_guard<std::mutex> lk(_fftMtx);
-    if ((int)_fftOut.size() != fftSize) { _fftOut.assign(fftSize, -140.0f); }
-    q.fft.compute(q.snapshot.data(), _fftOut.data());
-
-    // 一阶平滑（dB 域）。8bit ADC 的单帧噪声起伏有十几 dB，直接画会变成一片"毛刺"；
-    // 平滑只压抖动，强信号是稳定值几乎不变。
-    if ((int)q.fftSmooth.size() != fftSize) {
-        q.fftSmooth.assign(_fftOut.begin(), _fftOut.end());
-    } else {
-        for (int i = 0; i < fftSize; i++) {
-            q.fftSmooth[i] = q.fftSmooth[i] * 0.45f + _fftOut[i] * 0.55f;
-        }
+    if (nz < fftSize) {
+        memset(q.snapshot.data() + 2 * nz, 0, sizeof(float) * 2 * (size_t)(fftSize - nz));
     }
-    memcpy(_fftOut.data(), q.fftSmooth.data(), sizeof(float) * fftSize);
-    _fftSeq.fetch_add(1, std::memory_order_release);
+    q.jobSize = fftSize;
+    {
+        std::lock_guard<std::mutex> lk(q.fftJobMtx);
+        q.fftJobPending = true;
+    }
+    q.fftJobCv.notify_one();
+}
+
+void Engine::fftLoop() {
+    auto& q = *_impl;
+    while (true) {
+        {
+            std::unique_lock<std::mutex> lk(q.fftJobMtx);
+            q.fftJobCv.wait(lk, [&] { return q.fftJobPending || q.fftQuit; });
+            if (q.fftQuit) { break; }
+            q.fftJobPending = false;
+        }
+        const int fftSize = q.jobSize;
+
+        // 点数/窗的目标值变了就在这里重配——只有本线程会碰 Fft 的内部缓冲
+        const int win = _fftWindow.load();
+        if (q.fft.size() != fftSize || q.fft.window() != win) {
+            q.fft.configure(fftSize, win);
+            LOGI("fft reconfigured: size=%d window=%d", fftSize, win);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(_fftMtx);
+            if ((int)_fftOut.size() != fftSize) { _fftOut.assign(fftSize, -140.0f); }
+            q.fft.compute(q.snapshot.data(), _fftOut.data());
+            // 这里不做平滑：上游 Display→FFT Smoothing 默认是关的，平滑属于显示选项，
+            // 由界面层按开关处理。而且静噪要读这一帧的原始电平，平滑会把门限拖慢。
+            _fftSeq.fetch_add(1, std::memory_order_release);
+        }
+        // snapshot 现在可以交还给 worker 了
+        q.fftBusy.store(false);
+
+        // 静噪取这一帧的 bin 电平（上游也是在 FFT 之后做的）
+        applyFftSquelchLevels();
 
     // 每 2 秒打一行诊断：出问题时（没声音/卡）先看这里
     static std::atomic<int> dbg{0};
@@ -937,7 +1124,7 @@ void Engine::publishFft(const float* iq, int count) {
         }
         LOGI("status: center=%.0f sr=%.0f fft=%d vfos=%d vfo0=%.0f(off %.0f) q=%d drop=%llu "
              "idle=%d afill=%d spread=%d aframes=%llu",
-             _center.load(), _sampleRate.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
+             _center.load(), _effSr.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
              (unsigned long long)dropped, _audioUnderruns.load(), afill, afillSpread,
              (unsigned long long)aproduced);
         // 每条通道的 (模式, 带宽) 一起打出来：出"两种声音叠在一起"这类问题时，
@@ -955,6 +1142,7 @@ void Engine::publishFft(const float* iq, int count) {
             }
         }
     }
+}
 }
 
 void Engine::applyFftSquelchLevels() {
@@ -980,7 +1168,7 @@ void Engine::applyFftSquelchLevels() {
         spec = _fftOut;
     }
     const int n = (int)spec.size();
-    const double sr = _sampleRate.load();
+    const double sr = _effSr.load();
     if (n <= 0 || sr <= 0.0) { return; }
     const double center = _center.load();
 
@@ -1058,7 +1246,7 @@ void Engine::rebuildVfo(Vfo* v) {
     // 关闭旧链
     v->destroy();
 
-    const double sr = _sampleRate.load();
+    const double sr = _effSr.load();
     const double center = _center.load();
 
     const double ifRate = ifRateForMode(v->p.mode);
@@ -1309,7 +1497,7 @@ int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
  * 换算成和频谱同口径的"单 bin 幅度"，否则门限和频谱永远对不上。
  */
 float Engine::squelchNormDb(double bandwidthHz) const {
-    const double sr = _sampleRate.load();
+    const double sr = _effSr.load();
     const double binHz = sr / (double)std::max(1, _fftSize.load());
     const double n = bandwidthHz / std::max(1.0, binHz);
     return (float)(10.0 * log10(std::max(1.0, n)));

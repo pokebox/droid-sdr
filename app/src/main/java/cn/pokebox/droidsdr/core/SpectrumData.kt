@@ -74,6 +74,30 @@ object WaterfallScale {
         for (i in frame.indices) out[i] = toByte(frame[i], floorDb, ceilingDb)
         return out
     }
+
+    /**
+     * 把 [frame]（bins 个点）压成 [out]（更少的列），每组取**最大值**。
+     *
+     * 取最大而不是平均：平均会把窄带信号摊薄，瀑布上一条 12.5 kHz 的载波
+     * 压成 2048 列后就只剩一层淡影。SDR++ 的 doZoom 同样取峰值。
+     */
+    fun lineDown(frame: FloatArray, floorDb: Float, ceilingDb: Float, out: ByteArray): ByteArray {
+        val n = out.size
+        if (n <= 0) return out
+        if (frame.size <= n) {
+            for (i in frame.indices) out[i] = toByte(frame[i], floorDb, ceilingDb)
+            return out
+        }
+        for (j in 0 until n) {
+            val from = (j.toLong() * frame.size / n).toInt()
+            val to = (((j + 1).toLong() * frame.size / n).toInt()).coerceAtLeast(from + 1)
+                .coerceAtMost(frame.size)
+            var m = -Float.MAX_VALUE
+            for (i in from until to) if (frame[i] > m) m = frame[i]
+            out[j] = toByte(m, floorDb, ceilingDb)
+        }
+        return out
+    }
 }
 
 /** 供 UI 显示信号强度用的峰值提取。 */
@@ -95,13 +119,25 @@ fun normalizeDb(db: Float, floorDb: Float, ceilingDb: Float): Float =
  *
  * 用分位数而不是最小值：最小值会被单点毛刺拉低，均值又被强信号抬高。
  * 15% 分位在"有若干窄带信号 + 大部分是噪声"的典型场景下稳定。
+ *
+ * **按步长抽样**再排序：65536 点时原来要 copyOf 一份 256 KB 再整体排序，
+ * 每秒两次的 256 KB 分配足够把 GC 叫起来，而 GC 停顿会让 IQ 队列溢出
+ * （16 MS/s 下队列只有 0.125 s）。抽到 ~4096 个点，分位数估计几乎没有变化。
  */
 fun estimateFloor(frame: FloatArray): Float {
     if (frame.isEmpty()) return -110f
-    val sorted = frame.copyOf()
-    sorted.sort()
-    val idx = (sorted.size * 0.15f).toInt().coerceIn(0, sorted.size - 1)
-    return sorted[idx]
+    val stride = (frame.size / 4096).coerceAtLeast(1)
+    val n = (frame.size + stride - 1) / stride
+    val samples = FloatArray(n)
+    var k = 0
+    var i = 0
+    while (i < frame.size) {
+        samples[k++] = frame[i]
+        i += stride
+    }
+    samples.sort()
+    val idx = (samples.size * 0.15f).toInt().coerceIn(0, samples.size - 1)
+    return samples[idx]
 }
 
 fun stepLabel(hz: Long): String = when {

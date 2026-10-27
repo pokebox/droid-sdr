@@ -72,6 +72,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var specFlip = false
 
     private var peakA = FloatArray(4096) { -140f }
+    /** 峰值的备用数组：交替使用，避免每 500ms 分配一块 256KB（65k 点时会招来 GC）。 */
+    private var peakB = FloatArray(4096) { -140f }
 
     /**
      * 当前帧，**只允许在绘制阶段读取**。
@@ -126,10 +128,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     private fun startStreaming() {
         renderJob?.cancel()
-        renderJob = viewModelScope.launch {
+        // **必须在后台线程**：65536 点时一帧要拷贝 256 KB、平滑/Hold 各遍历 65k，
+        // 再加上 400ms 一次的 15% 分位（要排序 65k 个 float）。放主线程会直接卡住绘制。
+        renderJob = viewModelScope.launch(Dispatchers.Default) {
             var lastPeakDecay = 0L
             var lastRange = 0L
             var lastSeqSeen = -1
+            // FFT Hold / 平滑的逐 bin 状态。两者都是"跨帧"的，必须放在循环外；
+            // 换点数时长度对不上就地重建，不然会越界或者拿旧点数的尾巴去画。
+            var smoothBuf = FloatArray(0)
+            var smoothSeeded = false
+            var holdBuf = FloatArray(0)
+            var holdSeeded = false
             while (isActive) {
                 val t0 = System.currentTimeMillis()
                 val st = _uiState.value
@@ -141,25 +151,69 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         specA = FloatArray(fftSize) { -140f }
                         specB = FloatArray(fftSize) { -140f }
                         peakA = FloatArray(fftSize) { -140f }
-                        lineBuffer = ByteArray(fftSize)
-                        waterfall = WaterfallBuffer(fftSize, 512)
+                        peakB = FloatArray(fftSize) { -140f }
+                        // 瀑布缓冲按列宽存，不按 bin 数：65536 bin × 512 行 = 33 MB，
+                        // 而屏幕最多两千列。降采样在入行时按组取最大值，窄带信号不会被摊薄。
+                        val wfBins = minOf(fftSize, 2048)
+                        lineBuffer = ByteArray(wfBins)
+                        waterfall = WaterfallBuffer(wfBins, 512)
+                        smoothBuf = FloatArray(0); smoothSeeded = false
+                        holdBuf = FloatArray(0); holdSeeded = false
                         _frame.value = SpectrumFrame(specA, peakA, -110f, -50f)
                     }
                     val target = if (specFlip) specB else specA
                     val n = runCatching { SdrNative.readFft(target) }.getOrDefault(0)
                     if (n > 0 && n == fftSize) {
                         specFlip = !specFlip
-                        val dispNow = st.display
-                        _frame.value = SpectrumFrame(target, peakA, dispNow.floorDb, dispNow.ceilDb)
+                        val disp = st.display
+
+                        // 平滑：一阶低通，α = speed/(rate*10)。
+                        // 注意上游那行是 `buf = beta*buf + new`（new 没有乘 α），
+                        // 稳态会多出 1/α 的增益（α=0.5 就是 +6 dB）；这里按标准一阶实现，
+                        // 不做增益复刻——否则整条曲线会随平滑档位整体抬高，量程就骗人了。
+                        if (disp.fftSmoothing) {
+                            if (!smoothSeeded || smoothBuf.size != n) {
+                                smoothBuf = target.copyOf(); smoothSeeded = true
+                            }
+                            val a = (disp.fftSmoothingSpeed / (disp.fftRateHz * 10f))
+                                .coerceIn(0.01f, 1f)
+                            for (i in 0 until n) {
+                                smoothBuf[i] += (target[i] - smoothBuf[i]) * a
+                            }
+                            System.arraycopy(smoothBuf, 0, target, 0, n)
+                        } else {
+                            smoothSeeded = false
+                        }
+
+                        // Hold：逐 bin 取历史最大值，每帧衰减 speed/(rate*10) dB。
+                        // 与峰值线（整条包络）不是一回事，所以单独一条数组、单独画。
+                        var holdLine: FloatArray? = null
+                        if (disp.fftHold) {
+                            if (!holdSeeded || holdBuf.size != n) {
+                                holdBuf = target.copyOf(); holdSeeded = true
+                            }
+                            val dec = disp.fftHoldSpeed / (disp.fftRateHz * 10f)
+                            for (i in 0 until n) {
+                                val h = holdBuf[i] - dec
+                                holdBuf[i] = if (target[i] > h) target[i] else h
+                            }
+                            holdLine = holdBuf
+                        } else {
+                            holdSeeded = false
+                        }
+
+                        _frame.value = SpectrumFrame(
+                            target, peakA, disp.effFloorDb, disp.effCeilDb, holdLine
+                        )
                         lastSeqSeen = n
 
                         // 自动量程：跟随噪声底，避免换增益后瀑布整片一个颜色
-                        if (st.display.autoRange && t0 - lastRange > 400) {
+                        if (disp.autoRange && t0 - lastRange > 400) {
                             lastRange = t0
                             val floor = estimateFloor(target)
                             val newFloor = (floor - 6f).coerceIn(-160f, -20f)
-                            val newCeil = newFloor + st.display.rangeDb
-                            if (abs(newFloor - st.display.floorDb) > 0.9f) {
+                            val newCeil = newFloor + disp.rangeDb
+                            if (abs(newFloor - disp.floorDb) > 0.9f) {
                                 _uiState.value = _uiState.value.copy(
                                     display = _uiState.value.display.copy(
                                         floorDb = newFloor, ceilDb = newCeil
@@ -172,18 +226,21 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         if (t0 - lastPeakDecay > 500) {
                             lastPeakDecay = t0
                             val peak = peakA
-                            val floorDb = _uiState.value.display.floorDb
-                            val next = FloatArray(fftSize)
+                            val floorDb = disp.effFloorDb
+                            val next = peakB
                             for (i in 0 until fftSize) {
                                 next[i] = max(target[i], peak[i] - 1f).coerceAtLeast(floorDb)
                             }
+                            peakB = peak
                             peakA = next
-                            _frame.value = SpectrumFrame(target, next, dispNow.floorDb, dispNow.ceilDb)
+                            _frame.value = SpectrumFrame(
+                                target, next, disp.effFloorDb, disp.effCeilDb, holdLine
+                            )
                         }
 
                         // 瀑布只在有新帧时进一行——这是时间轴均匀的前提
-                        val disp = _uiState.value.display
-                        WaterfallScale.line(target, disp.floorDb, disp.ceilDb, lineBuffer)
+                        val scale = _uiState.value.display
+                        WaterfallScale.lineDown(target, scale.effFloorDb, scale.effCeilDb, lineBuffer)
                         waterfall.push(lineBuffer)
                     }
                 }
@@ -343,7 +400,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * ④/⑤ 在带内但出了视图 → 只平移视图，留 `span/10` 余量。
      */
     private fun placeNormalTuning(st: SdrUiState, vfo: VfoState, target: Long): Placement {
-        val sr = st.sampleRateHz.toDouble()
+        val sr = st.effectiveSampleRateHz.toDouble()
         val half = sr / 2.0
         var hw = st.hwCenterHz.toDouble()
         val viewHalf = st.view.spanHz / 2.0
@@ -409,7 +466,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** SDR++ `centerTuning`：VFO 固定在正中，只搬硬件中心。 */
     private fun placeCenterTuning(st: SdrUiState, target: Long): Placement {
-        val half = st.sampleRateHz / 2.0
+        val half = st.effectiveSampleRateHz / 2.0
         val viewHalf = st.view.spanHz / 2.0
         val hw = clampHz(
             target,
@@ -483,7 +540,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val delta = (st.view.spanHz * fraction).toLong()
         if (delta == 0L) return
-        val sr = st.sampleRateHz
+        val sr = st.effectiveSampleRateHz
         val half = sr / 2L
         val halfSpan = st.view.spanHz / 2
         val room = half - halfSpan
@@ -515,10 +572,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun zoomBy(factor: Float, anchorHz: Long) {
         val st = _uiState.value
-        val newSpan = clampSpan((st.view.spanHz / factor).toLong(), st.sampleRateHz)
+        val newSpan = clampSpan((st.view.spanHz / factor).toLong(), st.effectiveSampleRateHz)
         if (newSpan == st.view.spanHz) return
 
-        val half = st.sampleRateHz / 2L
+        val half = st.effectiveSampleRateHz / 2L
         val anchorOffset = anchorHz - st.view.centerHz
         val ratio = newSpan.toDouble() / st.view.spanHz
         var center = anchorHz - (anchorOffset * ratio).toLong()
@@ -532,7 +589,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun resetZoom() {
         val st = _uiState.value
         _uiState.value = st.copy(
-            view = ViewState(centerHz = st.hwCenterHz, spanHz = st.sampleRateHz.toLong())
+            view = ViewState(centerHz = st.hwCenterHz, spanHz = st.effectiveSampleRateHz.toLong())
         )
     }
 
@@ -1601,6 +1658,35 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (SdrNative.available) SdrNative.setBasebandFilter(v)
     }
 
+    /**
+     * 抽取比。改完频谱跨度会超出新的有效带宽，必须一起夹回来，
+     * 否则视图会试图显示一段根本不存在的数据（右半边全黑）。
+     */
+    fun setDecimation(ratio: Int) {
+        val st = _uiState.value
+        val applied = if (SdrNative.available) {
+            runCatching { SdrNative.setDecimation(ratio) }.getOrDefault(ratio)
+        } else ratio
+        val next = st.copy(source = st.source.copy(decimation = applied.coerceAtLeast(1)))
+        val effSr = next.effectiveSampleRateHz
+        val half = effSr / 2L
+        // 视图中心拉回有效带宽内，跨度夹到有效采样率
+        val span = clampSpan(next.view.spanHz, effSr)
+        val room = (half - span / 2).coerceAtLeast(0L)
+        val center = clampHz(next.view.centerHz, next.hwCenterHz - room, next.hwCenterHz + room)
+        _uiState.value = next.copy(view = next.view.copy(centerHz = center, spanHz = span))
+        persist()
+        Log.i("SdrController", "decimation=$applied effective=$effSr")
+    }
+
+    /** IQ 校正（直流抑制）。 */
+    fun setIqCorrection(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(source = st.source.copy(iqCorrection = on))
+        persist()
+        if (SdrNative.available) runCatching { SdrNative.setIqCorrection(on) }
+    }
+
     // ---------------------------------------------------------------- 显示
 
     fun setFftSize(n: Int) {
@@ -1611,7 +1697,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         } else n
         _uiState.value = st.copy(display = st.display.copy(fftSize = applied))
         // 缩放窗口的像素分辨率变了，跨度上限跟着回退，避免超过硬件带宽
-        val span = clampSpan(st.view.spanHz, st.sampleRateHz)
+        val span = clampSpan(st.view.spanHz, st.effectiveSampleRateHz)
         _uiState.value = _uiState.value.copy(view = _uiState.value.view.copy(spanHz = span))
         persist()
     }
@@ -1630,6 +1716,66 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun setAutoBandPlan(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(autoBandPlan = on)
+        persist()
+    }
+
+    // ---- 显示：FFT 窗 / Hold / 平滑 / 手动量程（SDR++ Display 菜单）----
+
+    fun setFftWindow(w: Int) {
+        val st = _uiState.value
+        val v = FftWindow.fromId(w).id
+        if (v == st.display.fftWindow) return
+        _uiState.value = st.copy(display = st.display.copy(fftWindow = v))
+        if (SdrNative.available) runCatching { SdrNative.setFftWindow(v) }
+        persist()
+    }
+
+    fun setFftHold(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(fftHold = on))
+        persist()
+    }
+
+    fun setFftHoldSpeed(v: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(fftHoldSpeed = v.coerceIn(1, 1000)))
+        persist()
+    }
+
+    fun setFftSmoothing(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(fftSmoothing = on))
+        persist()
+    }
+
+    fun setFftSmoothingSpeed(v: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(fftSmoothingSpeed = v.coerceIn(1, 1000)))
+        persist()
+    }
+
+    /**
+     * 手动量程上限（SDR++ 右侧 "Max"）。约束：至少比下限高 10 dB。
+     *
+     * 上游也是这么钳的（`fftMax = max(fftMax, fftMin + 10)`）——不钳的话
+     * 两个滑块会交叉，瀑布直接变成一片纯色，用户看不出是设置错了。
+     */
+    fun setDisplayMax(db: Float) {
+        val st = _uiState.value
+        val v = db.coerceIn(-160f, 0f).coerceAtLeast(st.display.minDb + 10f)
+        _uiState.value = st.copy(
+            display = st.display.copy(maxDb = v, autoRange = false)
+        )
+        persist()
+    }
+
+    /** 手动量程下限（SDR++ 右侧 "Min"）。约束：至少比上限低 10 dB。 */
+    fun setDisplayMin(db: Float) {
+        val st = _uiState.value
+        val v = db.coerceIn(-160f, 0f).coerceAtMost(st.display.maxDb - 10f)
+        _uiState.value = st.copy(
+            display = st.display.copy(minDb = v, autoRange = false)
+        )
         persist()
     }
 
@@ -1667,9 +1813,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun setAutoRange(on: Boolean) {
         val st = _uiState.value
+        // 从自动切到手动时，把手动量程初始化成"当前看到的这一屏"，
+        // 否则会用一个几小时前的默认值，画面会突然跳一下。
+        val min = if (!on) st.display.floorDb else st.display.minDb
+        val max = if (!on) st.display.ceilDb else st.display.maxDb
         _uiState.value = st.copy(
             display = st.display.copy(
                 autoRange = on,
+                minDb = min,
+                maxDb = max,
                 ceilDb = st.display.floorDb + st.display.rangeDb
             )
         )
@@ -1736,7 +1888,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
             val stBefore = _uiState.value
             val firstFreq = stBefore.hwCenterHz
-            val halfBand = stBefore.sampleRateHz / 2L
+            val halfBand = stBefore.effectiveSampleRateHz / 2L
             // 恢复多通道时按它们的频率中点定硬件中心：只按第一个通道算的话，
             // 离得远的那些会落到采样带宽之外，直接解不出声音
             val savedFreqs = settings.savedVfos.map { it.freqHz }
@@ -1760,6 +1912,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
                 // 顺序处理，这里显式再下一次是为了让 sdr_host 的 g_basebandBw 有值）。
                 SdrNative.setBasebandFilter(s.basebandBwHz)
+                // 抽取与 IQ 校正必须在建 VFO 之前下发：VFO 的输入采样率取的是有效采样率，
+                // 顺序反了会让每条链按错误的速率重采样（听感是音调不对）。
+                SdrNative.setDecimation(s.decimation)
+                SdrNative.setIqCorrection(s.iqCorrection)
                 SdrNative.setLnaGain(s.lnaGainDb)
                 SdrNative.setVgaGain(s.vgaGainDb)
                 SdrNative.setAmpEnable(s.ampEnabled)
@@ -1767,6 +1923,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 SdrNative.setCenterFrequency(hwCenter)
                 SdrNative.setFftSize(st.display.fftSize)
                 SdrNative.setFftRate(st.display.fftRateHz)
+                SdrNative.setFftWindow(st.display.fftWindow)
                 SdrNative.start()
             }
 
@@ -1853,7 +2010,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 hwCenterHz = hwCenter,
                 // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
                 // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
-                view = ViewState(centerHz = hwCenter, spanHz = st.sampleRateHz.toLong())
+                view = ViewState(centerHz = hwCenter, spanHz = st.effectiveSampleRateHz.toLong())
             )
             vfos.forEach { applyVfoSettings(it) }
             refreshTxFiles()
