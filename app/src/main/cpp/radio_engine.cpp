@@ -21,6 +21,7 @@
 #include <dsp/multirate/power_decimator.h>
 #include <dsp/multirate/rational_resampler.h>
 #include <dsp/correction/dc_blocker.h>
+#include <dsp/noise_reduction/noise_blanker.h>
 #include <dsp/sink/handler_sink.h>
 #include <dsp/taps/high_pass.h>
 #include <dsp/taps/low_pass.h>
@@ -579,6 +580,12 @@ struct Engine::Vfo {
 
     dsp::channel::RxVFO* rx = nullptr;
     PowerSquelch* squelch = nullptr;
+    /**
+     * 噪声抑制。上游有 `dsp/noise_reduction/noise_blanker.h` 但这个版本**没有任何解调器在用**
+     * （grep 不到引用），等于死代码；这里把它接在静噪之后、解调之前，位置与 AM/SSB 的
+     * 传统做法一致：脉冲在进解调器之前就该被削掉，否则会经 AGC 拖出一长串尾巴。
+     */
+    dsp::noise_reduction::NoiseBlanker* blanker = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
     // ---- RDS 支路（仅 WFM 且开启 RDS 时存在）----
     // BroadcastFM::run() 会阻塞在 rdsOut.swap() 上，所以开了 RDS 就必须有消费者，
@@ -647,6 +654,9 @@ struct Engine::Vfo {
         if (hpf) { delete hpf; hpf = nullptr; }
         if (afResamp) { delete afResamp; afResamp = nullptr; }
         if (demod) { delete demod; demod = nullptr; }
+        // 顺序必须从下游往上游拆：blanker 的输入是 squelch.out，
+        // 先删 squelch 会留下一个仍在跑的 blanker 去读已释放的流（use-after-free）。
+        if (blanker) { blanker->stop(); delete blanker; blanker = nullptr; }
         if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
         if (rx) { rx->stop(); delete rx; rx = nullptr; }
         dsp::taps::free(hpfTaps);
@@ -1320,7 +1330,16 @@ void Engine::rebuildVfo(Vfo* v) {
             v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, v->p.nfmLowPass);
             break;
     }
-    v->demod->setInput(&v->squelch->out);
+    if (v->p.noiseBlanker) {
+        // 一阶包络跟随器的系数：1/1000 样本的时常数（50 kHz IF 下约 20 ms），
+        // 够慢到不被单个脉冲带走、够快到能跟住语音包络。
+        v->blanker = new dsp::noise_reduction::NoiseBlanker();
+        v->blanker->init(nullptr, 0.001, (double)v->p.noiseBlankerLevel);
+        v->blanker->setInput(&v->squelch->out);
+        v->demod->setInput(&v->blanker->out);
+    } else {
+        v->demod->setInput(&v->squelch->out);
+    }
 
     // ---- RDS 支路 ----
     // 必须在 demod->start() 之前建好，并且一定要有消费者：
@@ -1360,6 +1379,9 @@ void Engine::rebuildVfo(Vfo* v) {
 
     v->rx->start();
     v->squelch->start();
+    // blanker 必须 start，否则它不消费输入、下游解调永远拿不到数据
+    // （表现为"一开噪声抑制就没声音"，aframes 冻结）。
+    if (v->blanker) { v->blanker->start(); }
     v->demod->start();
     if (v->rdsDemod) { v->rdsDemod->start(); }
     if (v->rdsSink) { v->rdsSink->start(); }
@@ -1507,6 +1529,21 @@ void Engine::refreshSquelchNorm() {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->squelch) { v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz)); }
+    }
+}
+
+void Engine::setVfoNoiseBlanker(int id, bool on, float level) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        const bool changed = (v->p.noiseBlanker != on);
+        v->p.noiseBlanker = on;
+        v->p.noiseBlankerLevel = std::max(1.5f, std::min(8.0f, level));
+        if (changed) {
+            // 开关改变了链的拓扑，必须重建（强度只是参数，重建也没多少钱，一并重建）
+            rebuildVfo(v.get());
+        }
+        return;
     }
 }
 

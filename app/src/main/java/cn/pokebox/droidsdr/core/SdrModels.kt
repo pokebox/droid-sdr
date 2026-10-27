@@ -156,7 +156,16 @@ data class SourceConfig(
      * 设窄了目标信号的高频部分被砍掉。SDR++ 把它做成 17 档下拉，默认 Auto；
      * droidSDR 之前完全没有下发，等于永远用 libhackrf 的 0.75×采样率。
      */
-    val basebandBwHz: Int = 0
+    val basebandBwHz: Int = 0,
+    /**
+     * 调谐偏移（Hz）。对应上游 `sourceManager.setTuningOffset`：
+     * **硬件实际调到的频率 = 界面上显示的频率 + 这个值**。
+     *
+     * 用在变频器 / LNB 上（SpyVerter、Ku 波段 LNB 等）：中频进来后，
+     * 你希望界面显示"真实频率"，而不是变频器输出的那个频率。
+     * 引擎内部的中心频率仍是显示频率，所以频谱刻度、VFO 偏移都不用特殊处理。
+     */
+    val tuningOffsetHz: Long = 0L
 )
 
 /**
@@ -171,6 +180,14 @@ data class VfoState(
     val freqHz: Long,
     val mode: DemodMode = DemodMode.NFM,
     val bandwidthHz: Int = DemodMode.NFM.defaultBw,
+    /**
+     * 噪声抑制（Noise Blanker）。压脉冲噪声（点火、开关电源、电机）。
+     * 强度 = 允许的瞬时/平均幅度比，越小压得越狠（1.5–8，默认 3）。
+     */
+    val noiseBlanker: Boolean = false,
+    val noiseBlankerLevel: Float = 3f,
+    /** 通道配色索引（0..5）；-1 = 跟随槽位。用来在频谱上区分多个通道。 */
+    val colorIndex: Int = -1,
     val volume: Float = 0.7f,
     /** 音频静噪门限（解调后 RMS，dBFS）；-120 表示关闭。 */
     val squelchDb: Float = -120f,
@@ -263,6 +280,10 @@ val VFO_COLORS: List<Color> = listOf(
 )
 
 fun vfoColor(slot: Int): Color = VFO_COLORS[slot % VFO_COLORS.size]
+
+/** 通道配色：用户在界面里选过的索引优先，-1 时跟随槽位。 */
+fun vfoColorOf(slot: Int, colorIndex: Int): Color =
+    if (colorIndex in VFO_COLORS.indices) VFO_COLORS[colorIndex] else vfoColor(slot)
 
 /**
  * 显示窗口。
@@ -386,7 +407,14 @@ data class DisplayConfig(
      * 对应 SDR++ Frequency Manager 的 `bookmarkDisplayMode`（Off/Top/Bottom，默认 Top）。
      * 点竖线会跳转到该节书签（频率 + 模式 + 带宽一起还原）。
      */
-    val bookmarkMode: Int = 1
+    val bookmarkMode: Int = 1,
+    /**
+     * 频率刻度的单位：0=自动 1=Hz 2=kHz 3=MHz。
+     *
+     * 自动时按步进选（跨度大就 MHz、小就 kHz），这也是上游的行为；
+     * 强制单位是为了截图对照和"只想看 kHz"的场景。
+     */
+    val freqUnit: Int = 0
 ) {
     /** 实际用于绘制的下限：自动量程跟噪声底，否则用用户拖的 Min。 */
     val effFloorDb: Float get() = if (autoRange) floorDb else minDb
@@ -442,6 +470,14 @@ data class ScannerStatus(
     /** 正在等调谐稳定（对应上游的 Tuning 状态）。 */
     val tuning: Boolean = false
 )
+
+/**
+ * 调谐偏移的常用档位。
+ *
+ * 0 = 关闭；±120 MHz 是 SpyVerter 一类 HF 变频器的本振；±9.75 GHz 是 Ku 波段 LNB 的标准本振。
+ * 上游让用户自己添加具名项，手机上给这几个固定值更省事，真要自定义再输入。
+ */
+val TUNING_OFFSETS: List<Long> = listOf(0L, -120_000_000L, 120_000_000L, -9_750_000_000L, 9_750_000_000L)
 
 /** 扫描步进档位。 */
 val SCAN_STEPS: List<Long> = listOf(5_000L, 6_250L, 12_500L, 25_000L, 50_000L, 100_000L)
@@ -501,7 +537,12 @@ data class SavedVfo(
     /** AM 载波 AGC；缺省关（上游默认音频 AGC）。 */
     val carrierAgc: Boolean = false,
     /** CW 侧音；缺省 800 Hz。 */
-    val cwToneHz: Int = 800
+    val cwToneHz: Int = 800,
+    /** 噪声抑制；旧快照缺省关。 */
+    val noiseBlanker: Boolean = false,
+    val noiseBlankerLevel: Float = 3f,
+    /** 通道配色索引；-1 = 跟随槽位。 */
+    val colorIndex: Int = -1
 ) {
     companion object {
         /**
@@ -530,7 +571,10 @@ data class SavedVfo(
             agcAttackMs = v.agcAttackMs,
             agcDecayMs = v.agcDecayMs,
             carrierAgc = v.carrierAgc,
-            cwToneHz = v.cwToneHz
+            cwToneHz = v.cwToneHz,
+            noiseBlanker = v.noiseBlanker,
+            noiseBlankerLevel = v.noiseBlankerLevel,
+            colorIndex = v.colorIndex
         )
     }
 }

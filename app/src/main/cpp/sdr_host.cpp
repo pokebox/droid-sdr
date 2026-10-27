@@ -35,6 +35,21 @@ namespace {
 
     hackrf_device* g_dev = nullptr;
     std::atomic<bool> g_rxRunning{false};
+
+/**
+ * 调谐偏移（对应上游 `sourceManager.setTuningOffset`）：硬件实际调到的频率 =
+ * 界面上显示的频率 + offset。
+ *
+ * **只在这一层加**：引擎的 `_center` 仍是逻辑频率，所以 FFT 的 bin 映射、
+ * VFO 偏移、静噪定位全都不用改——这正是上游的写法（`tune(freq + tuneOffset)` 只传给 tuneHandler）。
+ * 如果把 offset 混进 `_center`，所有相对频率都会整体偏掉一个 offset。
+ */
+static std::atomic<int64_t> g_tuneOffset{0};
+
+static void applyRxFreq(int64_t logicalHz) {
+    if (!g_dev) { return; }
+    hackrf_set_freq(g_dev, (uint64_t)(logicalHz + g_tuneOffset.load()));
+}
     std::atomic<bool> g_initialized{false};
     /**
      * 当前选择的模拟基带滤波器带宽（Hz）。`0` = Auto。
@@ -419,7 +434,8 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
         if (wasRx) {
             // 还原接收时的射频参数
             hackrf_set_sample_rate(g_dev, savedSr);
-            hackrf_set_freq(g_dev, savedFreq);
+            // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
+            applyRxFreq((int64_t)savedFreq);
             sdr::Engine::get().start();
             if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
                 g_rxRunning.store(true);
@@ -516,7 +532,8 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         hackrf_set_amp_enable(g_dev, 0);
         if (wasRx) {
             hackrf_set_sample_rate(g_dev, savedSr);
-            hackrf_set_freq(g_dev, savedFreq);
+            // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
+            applyRxFreq((int64_t)savedFreq);
             sdr::Engine::get().start();
             if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
                 g_rxRunning.store(true);
@@ -701,8 +718,14 @@ Java_cn_pokebox_droidsdr_core_SdrNative_release(JNIEnv*, jobject) {
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setCenterFrequency(JNIEnv*, jobject, jlong hz) {
     sdr::Engine::get().setCenter((double)hz);
-    if (!g_dev) { return; }
-    hackrf_set_freq(g_dev, (uint64_t)hz);
+    applyRxFreq((int64_t)hz);
+}
+
+/** 设置调谐偏移（Hz）。改完立刻按当前逻辑频率重调一次。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setTuningOffset(JNIEnv*, jobject, jlong hz) {
+    g_tuneOffset.store((int64_t)hz);
+    applyRxFreq((int64_t)llround(sdr::Engine::get().center()));
 }
 
 JNIEXPORT void JNICALL
@@ -957,6 +980,13 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRds(JNIEnv*, jobject, jint id, jbo
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetNfmLowPass(JNIEnv*, jobject, jint id, jboolean on) {
     sdr::Engine::get().setVfoNfmLowPass(id, on == JNI_TRUE);
+}
+
+/** 噪声抑制开关 + 强度（1.5–8）。开关变化会重建该通道的 IF 段。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetNoiseBlanker(
+        JNIEnv*, jobject, jint id, jboolean on, jfloat level) {
+    sdr::Engine::get().setVfoNoiseBlanker(id, on == JNI_TRUE, level);
 }
 
 JNIEXPORT void JNICALL

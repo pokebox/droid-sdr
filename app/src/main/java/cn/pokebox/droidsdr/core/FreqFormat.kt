@@ -120,7 +120,12 @@ object FreqFormat {
      *
      * @param maxTicks 期望的最多条数，实际会按步进取整后落在它附近
      */
-    fun axisTicks(startHz: Long, spanHz: Long, maxTicks: Int): List<AxisTick> {
+    fun axisTicks(
+        startHz: Long,
+        spanHz: Long,
+        maxTicks: Int,
+        unit: Int = 0
+    ): List<AxisTick> {
         if (spanHz <= 0L) return emptyList()
         val step = niceStep(spanHz, maxTicks)
         val end = startHz + spanHz
@@ -130,7 +135,7 @@ object FreqFormat {
         var guard = 0
         while (hz <= end && guard++ < 64) {
             val frac = (hz - startHz).toFloat() / spanHz.toFloat()
-            out += AxisTick(hz, frac, labelFor(hz, step))
+            out += AxisTick(hz, frac, labelFor(hz, step, unit))
             hz += step
         }
         return out
@@ -152,14 +157,19 @@ object FreqFormat {
     }
 
     /** 小数位由步进决定：步进够大就用整数，够细才给 1~2 位小数。 */
-    private fun labelFor(hz: Long, stepHz: Long): String {
+    private fun labelFor(hz: Long, stepHz: Long, unit: Int = 0): String {
         val decimals = when {
             stepHz >= 1_000_000L -> 0
             stepHz >= 100_000L -> 1
             else -> 2
         }
-        // 带 M 后缀，和 SDR++ 原版一致（90.1M / 100.5M）
-        return String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0) + "M"
+        // 单位可强制。自动时带 M 后缀，和 SDR++ 原版一致（90.1M / 100.5M）；
+        // 强制 kHz/Hz 是为了 screenshot 对照和"只想看 kHz"的场景。
+        return when (unit) {
+            1 -> "$hz"
+            2 -> String.format(Locale.US, "%.${if (decimals == 0) 0 else 1}f", hz / 1_000.0) + "k"
+            else -> String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0) + "M"
+        }
     }
 
     /** 把下拉框里的采样率选项转成可读文案。 */

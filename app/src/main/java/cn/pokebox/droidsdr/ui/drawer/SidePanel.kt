@@ -46,6 +46,7 @@ import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
 import cn.pokebox.droidsdr.core.DECIMATIONS
 import cn.pokebox.droidsdr.core.SCAN_STEPS
+import cn.pokebox.droidsdr.core.TUNING_OFFSETS
 import cn.pokebox.droidsdr.core.stepLabel
 import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.FFT_SIZES
@@ -148,6 +149,35 @@ fun ControlSidePanel(
                 checked = state.source.iqCorrection,
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setIqCorrection(it) }
+
+            Spacer(Modifier.height(12.dp))
+            // 调谐偏移：变频器 / LNB 用户把中频换算成"真实频率"用。
+            // 上游是 None/Manual + 自定义具名项；这里给常用值做成 chip，够用且不用键盘输入。
+            Text("调谐偏移", style = t.controlLabel, color = c.textPrimary)
+            ChipScrollRow(
+                options = TUNING_OFFSETS,
+                current = state.source.tuningOffsetHz,
+                labelOf = { hz ->
+                    when (hz) {
+                        0L -> "关"
+                        -120_000_000L -> "-120M"
+                        120_000_000L -> "+120M"
+                        -9_750_000_000L -> "-9.75G"
+                        9_750_000_000L -> "+9.75G"
+                        else -> FreqFormat.compact(hz, 3)
+                    }
+                }
+            ) { controller.setTuningOffset(it) }
+            Text(
+                if (state.source.tuningOffsetHz == 0L) {
+                    "硬件频率 = 界面显示的频率。变频器/LNB 用户可在这里加上本振偏移。"
+                } else {
+                    "硬件实际调到 ${FreqFormat.compact(state.hwCenterHz + state.source.tuningOffsetHz, 4)}，" +
+                        "界面仍按真实频率显示"
+                },
+                style = t.hint,
+                color = c.textHint
+            )
 
             Spacer(Modifier.height(12.dp))
             // 模拟基带带宽：SDR++ hackrf_source 的这个下拉有 17 档，横向滚动比换行更清楚
@@ -353,6 +383,15 @@ fun ControlSidePanel(
                 labelOf = { when (it) { 0 -> "关"; 1 -> "顶部"; else -> "底部" } },
                 hint = "点书签竖线跳转（频率/模式/带宽一起还原）"
             ) { controller.setBookmarkMode(it) }
+
+            Spacer(Modifier.height(8.dp))
+            Text("频率刻度单位", style = t.controlLabel, color = c.textPrimary)
+            ChipRow(
+                options = listOf(0, 1, 2, 3),
+                current = state.display.freqUnit,
+                labelOf = { when (it) { 0 -> "自动"; 1 -> "Hz"; 2 -> "kHz"; else -> "MHz" } },
+                hint = "自动＝跨度大用 MHz、小用 kHz（与上游一致）"
+            ) { controller.setFreqUnit(it) }
         }
 
         ScannerSection(state, controller)

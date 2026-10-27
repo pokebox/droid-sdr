@@ -121,6 +121,16 @@ class Settings(context: Context) {
         get() = sp.getFloat("scanLevel", -30f)
         set(v) = sp.edit().putFloat("scanLevel", v).apply()
 
+    /** 调谐偏移（Hz）：硬件实际频率 = 显示频率 + offset。 */
+    var tuningOffsetHz: Long
+        get() = sp.getLong("tuningOffset", 0L)
+        set(v) = sp.edit().putLong("tuningOffset", v).apply()
+
+    /** 频率刻度单位：0=自动 1=Hz 2=kHz 3=MHz。 */
+    var freqUnit: Int
+        get() = sp.getInt("freqUnit", 0)
+        set(v) = sp.edit().putInt("freqUnit", v).apply()
+
     /** 书签叠加位置：0=关 1=顶部 2=底部。 */
     var bookmarkMode: Int
         get() = sp.getInt("bookmarkMode", 1)
@@ -253,7 +263,11 @@ class Settings(context: Context) {
                     agcAttackMs = p.getOrNull(16)?.toFloatOrNull() ?: 50f,
                     agcDecayMs = p.getOrNull(17)?.toFloatOrNull() ?: 5f,
                     carrierAgc = p.getOrNull(18)?.let { it == "1" } ?: false,
-                    cwToneHz = p.getOrNull(19)?.toIntOrNull() ?: 800
+                    cwToneHz = p.getOrNull(19)?.toIntOrNull() ?: 800,
+                    // 第 21 列起是噪声抑制与配色。旧快照没有这几列。
+                    noiseBlanker = p.getOrNull(20)?.let { it == "1" } ?: false,
+                    noiseBlankerLevel = p.getOrNull(21)?.toFloatOrNull() ?: 3f,
+                    colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1
                 )
             }
             .toList()
@@ -288,6 +302,8 @@ class Settings(context: Context) {
         sp.putFloat("displayMaxDb", state.display.maxDb)
         sp.putFloat("displayMinDb", state.display.minDb)
         sp.putInt("bookmarkMode", state.display.bookmarkMode)
+        sp.putInt("freqUnit", state.display.freqUnit)
+        sp.putLong("tuningOffset", state.source.tuningOffsetHz)
         sp.putLong("scanStart", state.scanner.startHz)
         sp.putLong("scanEnd", state.scanner.endHz)
         sp.putLong("scanStep", state.scanner.stepHz)
@@ -330,6 +346,7 @@ class Settings(context: Context) {
                 ampEnabled = ampEnabled,
                 biasTee = biasTee,
                 basebandBwHz = basebandBwHz,
+                tuningOffsetHz = tuningOffsetHz,
                 decimation = decimation,
                 iqCorrection = iqCorrection
             ),
@@ -349,7 +366,8 @@ class Settings(context: Context) {
                 ceilDb = -100f + rangeDb,
                 maxDb = displayMaxDb,
                 minDb = displayMinDb,
-                bookmarkMode = bookmarkMode
+                bookmarkMode = bookmarkMode,
+                freqUnit = freqUnit
             ),
             scanner = ScannerConfig(
                 startHz = scanStartHz,
@@ -392,7 +410,8 @@ class Settings(context: Context) {
             "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
             "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}" +
             "\u0001${if (it.nfmLowPass) 1 else 0}\u0001${it.agcAttackMs}" +
-            "\u0001${it.agcDecayMs}\u0001${if (it.carrierAgc) 1 else 0}\u0001${it.cwToneHz}"
+            "\u0001${it.agcDecayMs}\u0001${if (it.carrierAgc) 1 else 0}\u0001${it.cwToneHz}" +
+            "\u0001${if (it.noiseBlanker) 1 else 0}\u0001${it.noiseBlankerLevel}\u0001${it.colorIndex}"
     }
 
     companion object {

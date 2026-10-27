@@ -68,6 +68,15 @@ struct VfoParams {
     int deempMode = DEEMP_50US;
     /** 扬声器输出延迟（毫秒）：10~20000。只影响播放，录音不受影响。 */
     int delayMs = 10;
+    /**
+     * 噪声抑制（Noise Blanker）开关与强度。
+     *
+     * 上游 `dsp/noise_reduction/noise_blanker.h` 在这个版本里**没有任何解调器引用**（死代码），
+     * droidSDR 把它接在静噪之后、解调之前。强度是"允许的瞬时/平均幅度比"，
+     * 越小压得越狠（1.5–8，默认 3）。
+     */
+    bool noiseBlanker = false;
+    float noiseBlankerLevel = 3.0f;
 
     // ---- 以下四项对应 SDR++ WFM 解调器菜单里的勾选框（默认值与上游一致）----
     /** 立体声解码（关掉＝强制单声道，弱信号时更干净）。 */
@@ -168,6 +177,8 @@ public:
     void setVfoRfSquelch(int id, float db);
     /** 扬声器输出延迟（毫秒，10~20000）；<=0 表示直通。 */
     void setVfoDelay(int id, int ms);
+    /** 噪声抑制开关与强度（1.5–8.0）。改完会重建该通道的 IF 段。 */
+    void setVfoNoiseBlanker(int id, bool on, float level);
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     void setVfoMuted(int id, bool muted);
     /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */

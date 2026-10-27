@@ -1470,6 +1470,56 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    // ---- 噪声抑制 / 通道配色 ----
+
+    /**
+     * 噪声抑制开关。开关会改变 IF 链的拓扑（静噪 → blanker → 解调 / 静噪 → 解调），
+     * 所以必须重建 native 通道；强度只是参数，但一并重建最省事。
+     */
+    fun setVfoNoiseBlanker(id: Int, on: Boolean) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(noiseBlanker = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetNoiseBlanker(id, on, vfo.noiseBlankerLevel)
+        persist()
+    }
+
+    fun setVfoNoiseBlankerLevel(id: Int, level: Float) {
+        val v = level.coerceIn(1.5f, 8f)
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(noiseBlankerLevel = v) else it })
+        if (SdrNative.available && vfo.noiseBlanker) SdrNative.vfoSetNoiseBlanker(id, true, v)
+        persist()
+    }
+
+    /** 通道配色。只影响界面，不动 native。 */
+    fun setVfoColor(id: Int, index: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(colorIndex = index) else it })
+        persist()
+    }
+
+    /** 频率刻度单位：0=自动 1=Hz 2=kHz 3=MHz。 */
+    fun setFreqUnit(unit: Int) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(freqUnit = unit.coerceIn(0, 3)))
+        persist()
+    }
+
+    /**
+     * 调谐偏移（Hz）。硬件实际频率 = 显示频率 + offset。
+     *
+     * 只改 native 的偏移量，不动 `hwCenterHz`：界面上的频率、跨度、VFO 位置
+     * 全都保持"真实频率"语义，这才是变频器用户想要的效果。
+     */
+    fun setTuningOffset(hz: Long) {
+        val st = _uiState.value
+        _uiState.value = st.copy(source = st.source.copy(tuningOffsetHz = hz))
+        persist()
+        if (SdrNative.available) runCatching { SdrNative.setTuningOffset(hz) }
+    }
+
     // ---- WFM 解码选项。四项都要重建 native 链（解调器把它们做进了构造函数）----
 
     fun setVfoStereo(id: Int, on: Boolean) {
@@ -1580,6 +1630,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetMuted(v.id, v.muted)
         SdrNative.vfoSetDelay(v.id, v.delayMs)
         SdrNative.vfoSetDeempMode(v.id, v.deempMode)
+        // 噪声抑制必须放在模式设定之后：设模式会重建链，提前下发会被重建覆盖掉
+        SdrNative.vfoSetNoiseBlanker(v.id, v.noiseBlanker, v.noiseBlankerLevel)
         if (v.mode == DemodMode.WFM) {
             SdrNative.vfoSetStereo(v.id, v.stereo)
             SdrNative.vfoSetLowPass(v.id, v.lowPass)
@@ -2162,7 +2214,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         agcAttackMs = sv.agcAttackMs,
                         agcDecayMs = sv.agcDecayMs,
                         carrierAgc = sv.carrierAgc,
-                        cwToneHz = sv.cwToneHz
+                        cwToneHz = sv.cwToneHz,
+                        noiseBlanker = sv.noiseBlanker,
+                        noiseBlankerLevel = sv.noiseBlankerLevel,
+                        colorIndex = sv.colorIndex
                     )
                 }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")

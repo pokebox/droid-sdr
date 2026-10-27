@@ -195,6 +195,11 @@ object SdrNative {
     /** NFM 解调器内部低通（热改，不重建链）。 */
     external fun vfoSetNfmLowPass(id: Int, on: Boolean)
     /** AM/SSB/CW 的 AGC：attack/decay 单位为毫秒；AM 另外可选载波 AGC。 */
+    /** 噪声抑制：开关 + 强度（1.5–8）。 */
+    external fun vfoSetNoiseBlanker(id: Int, on: Boolean, level: Float)
+
+    /** 调谐偏移（Hz）：硬件实际频率 = 显示频率 + offset。 */
+    external fun setTuningOffset(hz: Long)
     external fun vfoSetAgc(id: Int, attackMs: Float, decayMs: Float, carrierAgc: Boolean)
     /** CW 侧音频率（Hz，250–1250）。 */
     external fun vfoSetCwTone(id: Int, hz: Float)

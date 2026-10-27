@@ -122,7 +122,8 @@ import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.stepLabel
 import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.normalizeDb
-import cn.pokebox.droidsdr.core.vfoColor
+import cn.pokebox.droidsdr.core.VFO_COLORS
+import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.Dispatchers
@@ -168,14 +169,14 @@ fun FrequencyHeader(
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = parts.major,
-                    color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
+                    color = if (vfo != null) vfoColorOf(vfo.slot, vfo.colorIndex) else c.textPrimary,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
                 Text(
                     text = "." + parts.minor,
-                    color = if (vfo != null) vfoColor(vfo.slot) else c.textPrimary,
+                    color = if (vfo != null) vfoColorOf(vfo.slot, vfo.colorIndex) else c.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -361,7 +362,7 @@ private fun VfoChip(
     onRemove: () -> Unit
 ) {
     val c = SdrTheme.colors
-    val color = vfoColor(vfo.slot)
+    val color = vfoColorOf(vfo.slot, vfo.colorIndex)
     Row(
         modifier = Modifier
             .height(32.dp)
@@ -833,6 +834,77 @@ fun VfoPanel(
                 }
             }
         }
+        // ---- 噪声抑制 + 通道颜色 ----
+        // 放在解调参数之后、去加重之前：这两项对任何模式都成立，不属于某个解调器的私有参数。
+        PanelSection("噪声抑制") {
+            val c = SdrTheme.colors
+            val t = SdrTheme.type
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { controller.setVfoNoiseBlanker(vfo.id, !vfo.noiseBlanker) }
+            ) {
+                Switch(
+                    checked = vfo.noiseBlanker,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("脉冲噪声抑制", style = t.controlLabel, color = c.textPrimary)
+                    Text(
+                        "削掉点火/开关电源那种短促尖峰；对连续噪声无效",
+                        style = t.hint,
+                        color = c.textHint
+                    )
+                }
+            }
+            if (vfo.noiseBlanker) {
+                Spacer(Modifier.height(10.dp))
+                ValueSlider(
+                    title = "强度",
+                    value = vfo.noiseBlankerLevel,
+                    range = 1.5f..8f,
+                    step = 0.1f,
+                    label = String.format(java.util.Locale.US, "%.1f", vfo.noiseBlankerLevel),
+                    hint = "越小压得越狠；压过头语音会被削出「空洞感」",
+                    onChange = { controller.setVfoNoiseBlankerLevel(vfo.id, it) }
+                )
+            }
+        }
+
+        PanelSection("通道颜色") {
+            // 这一节的闭包里拿不到外层便捷别名，显式取一次
+            val cc = SdrTheme.colors
+            val tt = SdrTheme.type
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VFO_COLORS.forEachIndexed { idx, col ->
+                    val active = vfo.colorIndex == idx
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(if (active) col else col.copy(alpha = 0.45f))
+                            .border(
+                                width = if (active) 2.dp else 1.dp,
+                                color = if (active) cc.textPrimary else col.copy(alpha = 0.6f),
+                                shape = CircleShape
+                            )
+                            .clickable { controller.setVfoColor(vfo.id, if (active) -1 else idx) }
+                    )
+                }
+            }
+            Text(
+                "选中的颜色会用在频谱标记、标签和本面板标题上；再点一次恢复按槽位分配",
+                style = tt.hint,
+                color = cc.textHint
+            )
+        }
+
         if (vfo.mode.deempAllowed) {
             PanelSection("去加重") {
                 // 四档在 411dp 的手机上正好排满，再窄就要横向滚，用 LazyRow 兜住

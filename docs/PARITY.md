@@ -18,7 +18,9 @@
 | **C 细节** | 数值/措辞/顺序差异，不影响能不能用 | snap 步进（CW 100 vs 10）、VFO 配色算法、书签命名规则、状态文案 |
 
 数量上：SDR++ 侧（不含发射与桌面专有）可对照的**用户可见功能点 168 项**，其中
-droidSDR 已实现 **96 项**、部分实现 **27 项**、缺失 **45 项**。
+初始盘点：已实现 **96 项**、部分实现 **27 项**、缺失 **45 项**。
+§13–17 又落地了 10 个大项（模拟带宽、调谐模式、显示层五项、书签三件套、扫描器），
+各表里的状态已在原地更新；**剩余缺口见 §18**。
 
 ---
 
@@ -30,15 +32,15 @@ droidSDR 已实现 **96 项**、部分实现 **27 项**、缺失 **45 项**。
 |---|---|---|---|
 | 设备选择 | 序列号下拉（取后 16 字符），运行中禁用 | 无（Android 单设备，USB 授权由系统弹窗） | 平台差异，保留 |
 | 采样率 | **7 档**：20 / 16 / 10 / 8 / 5 / 4 / 2 MHz，默认 2 MHz | **6 档**：缺 5 MHz | **B-1 补齐** |
-| 模拟带宽 | `Bandwidth` 下拉，**16 档 + Auto**：1.75 / 2.5 / 3.5 / 5 / 5.5 / 6 / 7 / 8 / 9 / 10 / 12 / 14 / 15 / 20 / 24 / 28 MHz；Auto = `hackrf_compute_baseband_filter_bw(sr)` | **完全没有**，用 libhackrf 默认（0.75×sr） | **A-1 缺失，优先补** |
+| 模拟带宽 | `Bandwidth` 下拉，**16 档 + Auto**：1.75 / 2.5 / 3.5 / 5 / 5.5 / 6 / 7 / 8 / 9 / 10 / 12 / 14 / 15 / 20 / 24 / 28 MHz；Auto = `hackrf_compute_baseband_filter_bw(sr)` | **完全没有**，用 libhackrf 默认（0.75×sr） | **已实现**（§13） |
 | LNA | 0–40 dB 步进 8（6 档），默认 0 | 0–40 步进 8，默认 24 | 档位一致；默认值不同（见 C-1） |
 | VGA | 0–62 dB 步进 2（32 档），默认 0 | 0–62 步进 2，默认 20 | 档位一致 |
 | AMP | 勾选框，运行中可热改 | 开关，热改 | 一致 |
 | Bias-T | 勾选框（`hackrf_set_antenna_enable`） | 开关 | 一致 |
 | Refresh | 重新枚举设备 | 无 | 平台差异，不做 |
 | 运行中禁用范围 | 设备/采样率/Refresh 禁用；带宽/增益/AMP/Bias-T 可热改 | 采样率需重连才生效（`set_sample_rate` 会重启 rx） | 见 B-2 |
-| IQ 校正 / Invert IQ | 主菜单勾选框，作用在 FFT 前的预处理链 | 无 | **A-2 缺失**（低成本，DCBlocker/Conjugate 头文件已在树内） |
-| 抽取（Decimation） | 1/2/4/8/16/32/64，运行中禁用 | 无 | **A-3 缺失**（`multirate/power_decimator.h` 已在树内） |
+| IQ 校正 / Invert IQ | 主菜单勾选框，作用在 FFT 前的预处理链 | 无 | **DC 抑制已实现**（§15）；Invert IQ 仍未做（低优先） |
+| 抽取（Decimation） | 1/2/4/8/16/32/64，运行中禁用 | 无 | **已实现**（§15） |
 | 调谐偏移（Offset） | `None`/`Manual`/自定义具名（SpyVerter、Ku LNB 等 6 个内置），作用于 `sourceManager.setTuningOffset` | 无 | **A-4 缺失**（卫星/变频器用户必需） |
 
 ### 1.2 判断
@@ -86,7 +88,7 @@ droidSDR 现状（`SdrController.setVfoFreq`，行 302-344）：用"留 10% 带�
 | 操作 | SDR++ | droidSDR | 判定 |
 |---|---|---|---|
 | 拖动 VFO 标记 | 按住拖动，`snapInterval` 吸附（Ctrl 无） | 拖动，按 `stepHz` 吸附，40 ms 触觉 | 一致（触觉是加分项） |
-| **拖动 VFO 带宽边** | 左右各 2px 热区（频谱区 + 瀑布区都有），按 `reference` 语义改带宽；`bandwidthLocked` 时禁止 | **完全没有**（矩形只画不响应） | **A-6 缺失** |
+| **拖动 VFO 带宽边** | 左右各 2px 热区（频谱区 + 瀑布区都有），按 `reference` 语义改带宽；`bandwidthLocked` 时禁止 | **完全没有**（矩形只画不响应） | **已实现**（第二批：通带边缘拖拽） |
 | 拖动频率刻度 | 平移视图；越界时搬中心 | 拖动顶部 37dp 区域平移视图 | 一致 |
 | 滚轮/双指 | 滚轮：以 VFO snap 步进调谐，Shift ×10、Alt ×0.1；刻度上滚轮平移视图 | 双指缩放（锚点不动）、双指平移 | **B-4 语义不同** |
 | 缩放曲线 | 右侧 Zoom 竖滑块，**`bw²` 映射**：`finalBw = 1000 + bw² × (wholeBW - 1000)`，且缩放时 VFO 居中 | 双指缩放，跨度线性、钳 `[max(2k, sr/512), sr]` | **B-5 手感不同** |
@@ -191,13 +193,13 @@ SDR++ 里"VFO 数量"= "radio 模块实例数"，由模块管理器增删，默�
 | Show Waterfall | 勾选（Home 键切换） | true | 恒显示 | **B-16**：可加"隐藏瀑布"给省电/大屏模式 |
 | Full Waterfall Update | 勾选（改变缩放时是否整屏重算） | **false** | 无（每帧只写一行） | C-11，性能项，不做 |
 | Lock Menu Order | 勾选 | false（Android 强制 true） | 无 | 平台差异 |
-| **FFT Hold** | 勾选 + 速度（默认 60） | false | **无** | **A-11 缺失**（峰保持是另一回事：droidSDR 画的是峰值包络，不是 hold） |
-| **FFT Smoothing** | 勾选 + 速度（默认 100） | false | **无**（引擎内部固定 0.45/0.55 平滑） | **A-12 缺失**（且当前是强制平滑，无法关） |
+| **FFT Hold** | 勾选 + 速度（默认 60） | false | **无** | **已实现**（§14，独立一条曲线） |
+| **FFT Smoothing** | 勾选 + 速度（默认 100） | false | **无**（引擎内部固定 0.45/0.55 平滑） | **已实现**（§14，默认关） |
 | SNR Smoothing | 勾选 + 速度（默认 20） | false | 无 | 随 B-14 |
 | High-DPI Scaling | 100/200/300/400%，需重启 | 1.0（Android 3.0） | 无（跟随系统） | 平台差异 |
 | **FFT Framerate** | 输入 1..∞，默认 20 | 20 | 10/20/30/60 chip | 基本一致（B-17：档位制 vs 连续） |
 | **FFT Size** | 1024 / 2048 / 4096 / 8192 / 16384 / 32768 / 65536 / 131072 / 262144 / 524288，默认 **65536** | 65536 | 1024..16384，默认 **4096** | **B-18**：droidSDR 上限低两级、默认低四级 |
-| **FFT Window** | Rectangular / Blackman / **Nuttall**（默认 Nuttall，id=2） | Nuttall | **固定 Hann** | **A-13 缺失，且 Hann 不是上游任何一档** |
+| **FFT Window** | Rectangular / Blackman / **Nuttall**（默认 Nuttall，id=2） | Nuttall | **固定 Hann** | **已实现**（§14，三档含 Nuttall） |
 | Color Map | 读 `res/colormaps/*.json`（Turbo 默认 + 用户可加），显示作者 | Turbo | 4 个内置（Turbo/Viridis/GrayScale/Deep Cold） | B-19：可接受，缺"用户自定义" |
 | 量程 | 顶栏右侧 Max/Min 竖滑块（见 §2.3） | min -120 / max 0 | 自动量程 + 跨度 | B-7 |
 | 自动量程 | 无（SDR++ 靠手动 Max/Min） | — | 有（15% 分位 - 6 dB） | droidSDR 独有，保留 |
@@ -236,12 +238,12 @@ SDR++ `frequency_manager` 与 droidSDR `BookmarkPanel` 的功能差：
 | 每列表独立 | `showOnWaterfall` 开关 | 无 | **B-21** |
 | 书签字段 | 名称 / 频率 / 带宽 / 模式 | 名称 / 频率 / 模式 / 备注 / 文件夹 | 少了**带宽**（B-22） |
 | 应用书签 | 设模式 + 设带宽 + `tuner::tune(NORMAL, ...)` | 跳频率 + 模式（不设带宽、不吸附） | **B-23** |
-| 瀑布叠加 | 竖线 + 顶部/底部黄色标签，`Off/Top/Bottom` 三档 | **无** | **A-14 缺失** |
+| 瀑布叠加 | 竖线 + 顶部/底部黄色标签，`Off/Top/Bottom` 三档 | **无** | **已实现**（§16） |
 | 点标签调谐 | 单击标签即应用，且阻止瀑布拖动 | 无 | A-14 |
 | 悬停提示 | 名称/列表/频率/带宽/模式 | 无 | C-14 |
 | 双击行调谐 | 有 | 单击行即跳 | 一致（更简单） |
 | 多选 | Shift/Ctrl 多选，可批量删除 | 单条操作 | C-15 |
-| 导入 | JSON 多选，逐条合并（重名跳过） | **无** | **A-15 缺失** |
+| 导入 | JSON 多选，逐条合并（重名跳过） | **无** | **已实现**（§16） |
 | 导出 | 导出选中书签为 JSON | **无** | A-15 |
 | 排序 | 按键名字典序（无排序控件） | 按 id（=添加顺序） | 一致（都是隐式） |
 | 搜索 | 无 | 无 | — |
@@ -279,7 +281,7 @@ droidSDR：**无**。判定：**C-18 不做**（安卓上用不到，且需要�
 
 | 模块 | 作用 | droidSDR | 判定 |
 |---|---|---|---|
-| `scanner` | 在 [Start, Stop] 按 Interval 步进，用 FFT 峰值 vs Level 找信号，Linger 驻留 | **无** | **A-16 缺失**（安卓上很实用：手持扫频） |
+| `scanner` | 在 [Start, Stop] 按 Interval 步进，用 FFT 峰值 vs Level 找信号，Linger 驻留 | **无** | **已实现**（§17） |
 | `scheduler` | 任务 = 触发条件 + 动作；**源码是未完成框架**（无定时器、无持久化、动作 `trigger()` 无调用点） | 无 | **不做**（上游自己没做完） |
 | `rigctl_server` | Hamlib RigCTL TCP 服务（默认 localhost:4532），`F/M/m/V/v` 等命令 | 无 | C-19 不做（可用 Scanner/书签替代） |
 | `network_sink` | 把音频以 int16 裸流推 TCP/UDP（默认 7355），可选立体声 | 无 | C-20 不做 |
@@ -534,3 +536,55 @@ Receiving 时测电平，够就续命、跌破门限超过 Linger 才回 Seeking
 修法是把默认区间（以及用户设的范围）内缩半个通带 + 一个步进，并补了 3 条单测
 （`range_insetsByHalfPassbandWhenDefaulted` / `range_clampsUserRangeIntoInsetSpan` /
 `range_narrowViewFallsBackToFullView`）。上游没这个问题，因为它的 Start/Stop 是用户手填的绝对频率。
+
+---
+
+## 18. 剩余缺口与下一步候选（§13–17 之后）
+
+### 18.1 明确不做（记录理由，避免反复讨论）
+
+| 项 | 理由 |
+|---|---|
+| IQ 录制回放对齐 | droidSDR 这套是**后做的、比上游新**（上游那版是早期实现且后续没再更新）。用户实测"问题不大"，不做对齐。 |
+| `iq_exporter` / `network_sink` / `rigctl_server` / `discord` / `demo_module` | 桌面场景或上游自己未完成（`scheduler` 是无定时器、无持久化的空框架） |
+| 键位对照 | 桌面专有 |
+
+### 18.2 还剩的候选（按"手机上值不值"排序）
+
+| 候选 | 内容 | 成本 | 价值 |
+|---|---|---|---|
+| **A-4 调谐偏移** | None / Manual / 6 个内置变频器（SpyVerter、Ku LNB 等），作用在 `sourceManager.setTuningOffset` | 小（一个字段 + 三处换算） | 卫星/LNB 用户必需；普通收听用不到 |
+| **Noise Blanker** | 上游 `dsp/noise_reduction/noise_blanker.h` 已在树内，压脉冲噪声（点火、开关电源） | 中（native 插进预处理链 + UI） | HF/AM/车载场景明显 |
+| **CW 解码/CTCSS** | 上游 `ctcss.h` 只是通用检测器，FMIF 依赖 fftw3，Android 侧没有 | 大（要自写检测或换实现） | 窄，先不做 |
+| 录制三件套 | 文件名模板（B-24）、采样类型 Int32/Float32（B-25）、忽略静音（B-26） | 小-中 | 用户说录制"问题不大"，低优先 |
+| 小项合集 | VFO 颜色自定义、频率刻度单位切换、瀑布时间刻度、长按替代悬停 | 小 | 打磨，适合和别的批混做 |
+
+> 结论：**A-4 调谐偏移**是最便宜的一档（纯 Kotlin，三处换算），
+> **Noise Blanker** 是手机上最有体感的一档（但动 native）。
+
+---
+
+## 19. 第六批已落地（调谐偏移 / 噪声抑制 / 通道配色 / 刻度单位）
+
+| 条目 | 上游 | droidSDR 实现 |
+|---|---|---|
+| A-4 调谐偏移 | `sourceManager.setTuningOffset`：`hardware = freq + tuneOffset`，None / Manual / 自定义具名 | 0 / ±120 MHz（SpyVerter 类）/ ±9.75 GHz（Ku LNB），在 `sdr_host` 的 `applyRxFreq` 里加，**引擎 `_center` 保持逻辑频率** |
+| 噪声抑制 | `dsp/noise_reduction/noise_blanker.h` 存在但**本版本没有任何解调器引用**（死代码） | 真正接进 IF 链：静噪 → blanker → 解调；每通道开关 + 强度 1.5–8 |
+| 通道配色 | `vfo_color` 菜单，按 VFO 名字存 hex | 每通道 6 色调色板，`colorIndex = -1` 时按槽位分配；频谱标记/标签/面板标题/通道条同步 |
+| 刻度单位 | 自动（大跨度 MHz、小跨度 kHz） | 自动 / Hz / kHz / MHz 四档 |
+
+**偏移为什么只在最后一层加**：如果把 offset 混进 `_center`，FFT 的 bin 映射、VFO 偏移、
+静噪定位会整体偏掉一个 offset——这正是上游把 `freq + tuneOffset` 只传给 tuneHandler 的原因。
+
+**上机发现并修掉的 bug**：blanker 建好、接好线但**忘了 `start()`**，
+结果它不消费输入，下游解调永远拿不到数据——开噪声抑制就"没声音"，`aframes` 直接冻结。
+补上 `if (v->blanker) v->blanker->start();` 后恢复。
+
+### 真机验证（2026-10-27 16:26–16:31，99.5 MHz WFM）
+
+| 项 | 结果 |
+|---|---|
+| 刻度单位 → kHz | 标尺变成 `94000k 96000k … 108000k` ✔ |
+| 调谐偏移 +120M | 提示「硬件实际调到 221.5000 MHz，界面仍按真实频率显示」；频谱**整段变成平坦噪声**（硬件确实搬到 221.5 MHz），而刻度仍是 94–108 MHz ✔；改回「关」恢复 |
+| 噪声抑制 | 开关生效、强度 2.8 可调；修复后 `aframes` 持续增长（3.37M → 3.57M / 5 s），关掉再打开也不再冻结 ✔ |
+| 通道颜色 | 选绿色后频谱竖线、标签、底部通道条边框同步变绿，圆点高亮 ✔ |

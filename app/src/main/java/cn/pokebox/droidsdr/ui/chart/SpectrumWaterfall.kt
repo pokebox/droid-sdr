@@ -52,7 +52,7 @@ import cn.pokebox.droidsdr.core.VfoRef
 import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.WaterfallBuffer
 import cn.pokebox.droidsdr.core.WaterfallScale
-import cn.pokebox.droidsdr.core.vfoColor
+import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.theme.ChartColors
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -456,7 +456,7 @@ fun SpectrumWaterfall(
                     if (xHi < -40f || xLo > w + 40f) return@forEach
                     val selected = v.id == st.selectedVfoId
                     val bwPx = (xHi - xLo).coerceAtLeast(1f)
-                    val color = vfoColor(v.slot)
+                    val color = vfoColorOf(v.slot, v.colorIndex)
 
                     drawRect(
                         color = color.copy(alpha = if (selected) 0.16f else 0.08f),
@@ -639,7 +639,7 @@ private fun DrawScope.drawRuler(
     // 数字始终是 100.0 / 100.5 这类固定值。密度按可用宽度自适应。
     val maxTicks = (w / 170f).toInt().coerceIn(3, 9)
     val view = state.view
-    val ticks = FreqFormat.axisTicks(view.startHz, view.spanHz, maxTicks)
+    val ticks = FreqFormat.axisTicks(view.startHz, view.spanHz, maxTicks, state.display.freqUnit)
     val style = TextStyle(fontSize = 9.sp, color = labelColor)
 
     var lastRight = -Float.MAX_VALUE
