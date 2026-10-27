@@ -100,6 +100,8 @@ fun SpectrumWaterfall(
     // 通带边缘的热区。上游是 2px（鼠标），触摸至少要 14dp 才按得准；
     // 但窄带模式（CW 200Hz）通带本身不到这个宽度，所以下面还会按通带宽度做一次门控。
     val vfoEdgePx = with(density) { 14.dp.toPx() }
+    /** 书签竖线的命中半宽。比 VFO 的热区略小，避免抢占"点空白调谐"。 */
+    val bookmarkHitPx = with(density) { 10.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier) {
         val totalH = constraints.maxHeight.toFloat()
@@ -307,10 +309,17 @@ fun SpectrumWaterfall(
                             } else {
                                 lastTapAt = now
                                 if (!inHeader) {
-                                    if (grabbed != null) {
-                                        controller.selectVfo(grabbed.id)
-                                    } else {
-                                        st.selectedVfo?.let {
+                                    // 书签优先于"点空白调谐"：竖线很细，误触的代价是
+                                    // 把用户从调好的频率上拽走，比漏跳一次更烦
+                                    val bk = if (st.display.bookmarkMode != 0) {
+                                        st.bookmarks.firstOrNull {
+                                            abs(xOf(it.frequencyHz) - down.position.x) <= bookmarkHitPx
+                                        }
+                                    } else null
+                                    when {
+                                        bk != null -> controller.recallBookmark(bk)
+                                        grabbed != null -> controller.selectVfo(grabbed.id)
+                                        else -> st.selectedVfo?.let {
                                             controller.setVfoFreq(it.id, hzAt(down.position.x))
                                         }
                                     }
@@ -480,6 +489,35 @@ fun SpectrumWaterfall(
                     )
                     val lx = (x - label.size.width / 2f).coerceIn(2f, w - label.size.width - 2f)
                     drawText(label, topLeft = Offset(lx, fftTop + 8.dp.toPx()))
+                }
+
+                // 书签叠加：竖线 + 顶部/底部标签（SDR++ 的 Frequency Manager 也是这么画的）。
+                // 点标签会跳转，所以只画在 FFT 区里，不压瀑布。
+                if (st.display.bookmarkMode != 0 && st.bookmarks.isNotEmpty()) {
+                    val atTop = st.display.bookmarkMode == 1
+                    st.bookmarks.forEach { b ->
+                        val bx = ((b.frequencyHz - st.view.startHz).toDouble() /
+                            st.view.spanHz * w).toFloat()
+                        if (bx < -20f || bx > w + 20f) return@forEach
+                        drawLine(
+                            color = chart.bookmark.copy(alpha = 0.55f),
+                            start = Offset(bx, fftTop),
+                            end = Offset(bx, fftTop + fftH),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        val text = b.name.ifBlank { FreqFormat.compact(b.frequencyHz, 4) }
+                        val layout = textMeasurer.measure(
+                            text,
+                            TextStyle(fontSize = 8.sp, color = chart.bookmark)
+                        )
+                        // 放不下就不画字：半截文字比没有字更让人困惑
+                        if (layout.size.width > w - 4f) return@forEach
+                        val lx2 = (bx - layout.size.width / 2f)
+                            .coerceIn(2f, w - layout.size.width - 2f)
+                        val ly = if (atTop) fftTop + 2.dp.toPx()
+                        else fftTop + fftH - layout.size.height - 2.dp.toPx()
+                        drawText(layout, topLeft = Offset(lx2, ly))
+                    }
                 }
             }
 

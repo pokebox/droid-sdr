@@ -3,6 +3,8 @@ package cn.pokebox.droidsdr.ui.panel
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -34,6 +36,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -48,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -193,6 +198,44 @@ fun BookmarkPanel(
         )
     }
 
+    val context = LocalContext.current
+    // 导出用 SAF 建文件：不需要存储权限，也不依赖私有目录
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) { return@rememberLauncherForActivityResult }
+        val n = state.bookmarks.size
+        runCatching {
+            context.contentResolver.openOutputStream(uri)?.use {
+                it.write(controller.exportBookmarksJson().toByteArray(Charsets.UTF_8))
+            } ?: error("无法写入所选文件")
+        }.onSuccess {
+            snack.show("已导出 $n 条书签")
+        }.onFailure {
+            snack.show("导出失败：${it.message ?: "未知错误"}")
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) { return@rememberLauncherForActivityResult }
+        val text = runCatching {
+            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        }.getOrNull()
+        if (text == null) {
+            snack.show("读取失败，换个文件试试")
+        } else {
+            val (added, skipped) = controller.importBookmarksJson(text)
+            snack.show(
+                when {
+                    added > 0 && skipped > 0 -> "已导入 $added 条，跳过 $skipped 条"
+                    added > 0 -> "已导入 $added 条"
+                    else -> "没有可导入的书签（跳过 $skipped 条）"
+                }
+            )
+        }
+    }
+
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().verticalScroll(scroll)) {
             SaveBookmarkBar(
@@ -210,6 +253,13 @@ fun BookmarkPanel(
                             noteOf = created
                         }
                     }
+                }
+            )
+            BookmarkIoBar(
+                onExport = { exportLauncher.launch("bookmarks.json") },
+                onImport = {
+                    // 上游导出的是 *.json，但有人会改名成 .txt；两个都放开
+                    importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 }
             )
             if (vfo == null) {
@@ -1248,3 +1298,23 @@ private fun RenameFolderSheet(
 /** 供读屏与提示用的名字：优先标题，没有标题用带单位的频率。 */
 private fun bookmarkLabel(b: Bookmark): String =
     if (b.name.isNotEmpty()) b.name else FreqFormat.withUnit(b.frequencyHz)
+
+/** 导入/导出行。两个动作都不是"常用"，所以放成低强调的文字按钮。 */
+@Composable
+private fun BookmarkIoBar(onExport: () -> Unit, onImport: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = onImport) {
+            Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("导入", style = SdrTheme.type.caption)
+        }
+        TextButton(onClick = onExport) {
+            Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("导出", style = SdrTheme.type.caption)
+        }
+    }
+}

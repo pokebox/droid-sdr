@@ -320,6 +320,14 @@ data class Bookmark(
     val frequencyHz: Long,
     val name: String = "",
     val mode: DemodMode,
+    /**
+     * 保存时的通道带宽（Hz）。0 = 没记录。
+     *
+     * SDR++ 的 frequency_manager 书签也存带宽，应用书签时会连带宽一起设回去
+     * （`RADIO_IFACE_CMD_SET_BANDWIDTH`）——只恢复频率和模式的话，
+     * 一个 12.5 kHz 的窄带频点用 150 kHz 的 WFM 带宽打开，听到的是一片噪声。
+     */
+    val bandwidthHz: Int = 0,
     /** 备注，可空。 */
     val note: String = "",
     /** 所属文件夹 id；null = 未分类。文件夹删掉后成员回到 null，书签本身不删。 */
@@ -371,7 +379,14 @@ data class DisplayConfig(
     /** 手动量程上限（dBFS），对应 SDR++ 右侧的 "Max" 滑块（默认 0）。 */
     val maxDb: Float = 0f,
     /** 手动量程下限（dBFS），对应 SDR++ 右侧的 "Min" 滑块（默认 -120），须 ≤ max-10。 */
-    val minDb: Float = -120f
+    val minDb: Float = -120f,
+    /**
+     * 频谱上的书签叠加：0=关 1=顶部 2=底部。
+     *
+     * 对应 SDR++ Frequency Manager 的 `bookmarkDisplayMode`（Off/Top/Bottom，默认 Top）。
+     * 点竖线会跳转到该节书签（频率 + 模式 + 带宽一起还原）。
+     */
+    val bookmarkMode: Int = 1
 ) {
     /** 实际用于绘制的下限：自动量程跟噪声底，否则用用户拖的 Min。 */
     val effFloorDb: Float get() = if (autoRange) floorDb else minDb

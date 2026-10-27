@@ -1730,6 +1730,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** 频谱上的书签叠加位置：0=关 1=顶部 2=底部。 */
+    fun setBookmarkMode(mode: Int) {
+        val st = _uiState.value
+        val v = mode.coerceIn(0, 2)
+        _uiState.value = st.copy(display = st.display.copy(bookmarkMode = v))
+        persist()
+    }
+
     fun setFftHold(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(display = st.display.copy(fftHold = on))
@@ -2143,6 +2151,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 撤销时如果只回频率，用户会停在"频率对了但模式是书签那个"的怪状态。
      */
     private var lastRecall: Pair<Long, DemodMode>? = null
+    /** 跳转前的带宽，撤销时一起还原。 */
+    private var lastRecallBandwidth: Int = 0
 
     /**
      * 存下当前频率。
@@ -2161,12 +2171,38 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             frequencyHz = vfo.freqHz,
             name = "",
             mode = vfo.mode,
+            // 带宽一起存：SDR++ 的 frequency_manager 也是这么做的，
+            // 否则回访窄带频点时会被当前模式的默认带宽撑开
+            bandwidthHz = vfo.bandwidthHz,
             note = "",
             folderId = folderId
         )
         _uiState.value = cur.copy(bookmarks = cur.bookmarks + b)
         persist()
         return b
+    }
+
+    /** 导出成 SDR++ 可读的 JSON 文本（写文件由界面层用 SAF 完成）。 */
+    fun exportBookmarksJson(): String = BookmarkIo.export(_uiState.value.bookmarks)
+
+    /**
+     * 导入上游格式的 JSON。
+     *
+     * 与上游一致：**按名字去重**（同名跳过），导入的条目落在"未分类"。
+     * 返回 (新增条数, 跳过条数)；解析不出 bookmarks 键时两者都是 0。
+     */
+    fun importBookmarksJson(text: String): Pair<Int, Int> {
+        val st = _uiState.value
+        val nextId = (st.bookmarks.maxOfOrNull { it.id } ?: 0L) + 1
+        val parsed = BookmarkIo.parse(text, nextId)
+        val existingNames = st.bookmarks.map { it.name }.toHashSet()
+        val fresh = parsed.bookmarks.filter { existingNames.add(it.name) }
+        if (fresh.isNotEmpty()) {
+            _uiState.value = st.copy(bookmarks = st.bookmarks + fresh)
+            persist()
+        }
+        val dup = parsed.bookmarks.size - fresh.size
+        return fresh.size to (parsed.skipped + dup)
     }
 
     fun removeBookmark(id: Long) {
@@ -2281,13 +2317,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun recallBookmark(b: Bookmark): Boolean {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
-        // 跳转前记一笔：撤销要能把频率**和模式**一起还原
+        // 跳转前记一笔：撤销要能把频率、模式**和带宽**一起还原
         lastRecall = vfo.freqHz to vfo.mode
+        lastRecallBandwidth = vfo.bandwidthHz
         // 书签里存的是精确频率，回访时不应被粒度吸附；
         // 模式也以书签为准，所以这里要关掉频段表自动选模式——否则会先切一次自动模式，
         // 紧接着再切书签模式，白重建两遍解调链。
         setVfoFreq(vfo.id, b.frequencyHz, snap = false, autoMode = false)
         setVfoMode(vfo.id, b.mode)
+        // SDR++ 的应用书签顺序是：设模式 → 设带宽 → 调谐。带宽放在设模式之后，
+        // 是因为 setVfoMode 会把带宽重置成该模式的默认值。
+        if (b.bandwidthHz > 0) setVfoBandwidth(vfo.id, b.bandwidthHz)
         return true
     }
 
@@ -2295,9 +2335,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun undoRecall(): Boolean {
         val prev = lastRecall ?: return false
         val vfo = _uiState.value.selectedVfo ?: return false
+        val prevBw = lastRecallBandwidth
         lastRecall = null
+        lastRecallBandwidth = 0
         setVfoFreq(vfo.id, prev.first, snap = false, autoMode = false)
         setVfoMode(vfo.id, prev.second)
+        if (prevBw > 0) setVfoBandwidth(vfo.id, prevBw)
         return true
     }
 

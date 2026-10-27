@@ -181,6 +181,8 @@ data class ChartColors(
     val peakHold: Color = Color(0x99FF9E3D),
     /** FFT Hold 曲线。上游用 theme 的 fftHoldColor，这里取一个比峰值线更暗的琥珀色。 */
     val fftHold: Color = Color(0xB3FFD166),
+    /** 书签叠加。SDR++ 用纯黄，这里压暗一点免得盖过 VFO 的橙色。 */
+    val bookmark: Color = Color(0xCCFFD54F),
     val grid: Color = Color(0x24FFFFFF),
     val rulerTick: Color = Color(0xFF3D4855),
     val threshold: Color = Color(0xFF78838F),

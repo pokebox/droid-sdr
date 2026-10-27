@@ -22,17 +22,24 @@ class BookmarkCodecTest {
     private val sep = '\u0001'
 
     @Test
-    fun sevenFieldRoundTrip_keepsEveryField() {
+    fun eightColumnRoundTrip_keepsEveryField() {
         val src = listOf(
-            Bookmark(1L, 433_920_000L, "中继台", DemodMode.NFM, "上行 5 MHz", "f1"),
-            Bookmark(2L, 100_100_000L, "", DemodMode.WFM, "", null)
+            Bookmark(1L, 433_920_000L, "中继台", DemodMode.NFM, 12_500, "上行 5 MHz", "f1"),
+            Bookmark(2L, 100_100_000L, "", DemodMode.WFM, 150_000, "", null)
         )
         val text = BookmarkCodec.encode(src)
-        // 每行 7 列（尾部空串占位），列数不对说明编码退化成了旧格式
+        // 每行 8 列（尾部空串占位），列数不对说明编码退化成了旧格式
         text.lines().forEach { line ->
-            assertEquals("列数应为 7：$line", 7, line.split(sep).size)
+            assertEquals("列数应为 8：$line", 8, line.split(sep).size)
         }
         assertEquals(src, BookmarkCodec.decode(text))
+    }
+
+    /** 第 7 列是后加的带宽，旧行没有它时必须读成 0（未记录），而不是丢掉整条。 */
+    @Test
+    fun legacyRowWithoutBandwidth_decodesToZero() {
+        val b = BookmarkCodec.decodeLine("6${sep}145500000${sep}${sep}NFM${sep}${sep}f1${sep}")!!
+        assertEquals(0, b.bandwidthHz)
     }
 
     @Test

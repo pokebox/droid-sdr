@@ -23,7 +23,7 @@ object BookmarkCodec {
         name == FreqFormat.compact(hz, 3)
 
     /**
-     * 编码：`id\1freqHz\1name\1mode\1note\1folderId\1`（尾部留一个空串占位）。
+     * 编码：`id\1freqHz\1name\1mode\1note\1folderId\1bandwidthHz\1`（尾部留一个空串占位）。
      *
      * 尾部那个分隔符不是多余的：以后再加字段时，老代码读到的列数不会变，
      * 也就不会把"新增的空字段"误判成第 7 列有值。
@@ -31,7 +31,7 @@ object BookmarkCodec {
     fun encode(list: List<Bookmark>): String =
         list.joinToString("\n") { b ->
             "${b.id}$SEP${b.frequencyHz}$SEP${b.name}$SEP${b.mode.id}" +
-                "$SEP${b.note}$SEP${b.folderId.orEmpty()}$SEP"
+                "$SEP${b.note}$SEP${b.folderId.orEmpty()}$SEP${b.bandwidthHz}$SEP"
         }
 
     fun decode(text: String): List<Bookmark> =
@@ -49,6 +49,8 @@ object BookmarkCodec {
         // 5/6 列的旧格式：缺的字段补默认值
         val note = p.getOrNull(4).orEmpty()
         val folderId = p.getOrNull(5)?.trim()?.takeIf { it.isNotEmpty() }
+        // 第 7 列是后加的带宽。旧格式这一列是尾部占位空串，toIntOrNull 得到 null → 0（未记录）
+        val bandwidth = p.getOrNull(6)?.toIntOrNull() ?: 0
         val rawName = p[2]
         // 迁移：旧的自动频率串当作空标题（空标题在界面上按频率显示，视觉等价但可编辑）
         val name = if (looksAutoName(rawName, hz)) "" else rawName
@@ -57,6 +59,7 @@ object BookmarkCodec {
             frequencyHz = hz,
             name = name,
             mode = mode,
+            bandwidthHz = bandwidth,
             note = note,
             folderId = folderId
         )

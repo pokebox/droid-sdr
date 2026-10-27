@@ -92,6 +92,11 @@ class Settings(context: Context) {
         get() = sp.getFloat("displayMinDb", -120f)
         set(v) = sp.edit().putFloat("displayMinDb", v).apply()
 
+    /** 书签叠加位置：0=关 1=顶部 2=底部。 */
+    var bookmarkMode: Int
+        get() = sp.getInt("bookmarkMode", 1)
+        set(v) = sp.edit().putInt("bookmarkMode", v).apply()
+
     var autoRange: Boolean
         get() = sp.getBoolean("autoRange", true)
         set(v) = sp.edit().putBoolean("autoRange", v).apply()
@@ -253,6 +258,7 @@ class Settings(context: Context) {
         sp.putInt("fftSmoothingSpeed", state.display.fftSmoothingSpeed)
         sp.putFloat("displayMaxDb", state.display.maxDb)
         sp.putFloat("displayMinDb", state.display.minDb)
+        sp.putInt("bookmarkMode", state.display.bookmarkMode)
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
@@ -306,7 +312,8 @@ class Settings(context: Context) {
                 floorDb = -100f,
                 ceilDb = -100f + rangeDb,
                 maxDb = displayMaxDb,
-                minDb = displayMinDb
+                minDb = displayMinDb,
+                bookmarkMode = bookmarkMode
             ),
             autoBandPlan = autoBandPlan,
             tuningMode = tuningMode,

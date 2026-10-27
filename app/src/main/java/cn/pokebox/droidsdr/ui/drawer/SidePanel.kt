@@ -341,6 +341,16 @@ fun ControlSidePanel(
                 current = prefs.colormap,
                 labelOf = { it.label }
             ) { onPrefsChange(prefs.copy(colormap = it)) }
+
+            Spacer(Modifier.height(8.dp))
+            // 对应 SDR++ Frequency Manager 的 "Bookmark display mode"
+            Text("频谱上的书签", style = t.controlLabel, color = c.textPrimary)
+            ChipRow(
+                options = listOf(0, 1, 2),
+                current = state.display.bookmarkMode,
+                labelOf = { when (it) { 0 -> "关"; 1 -> "顶部"; else -> "底部" } },
+                hint = "点书签竖线跳转（频率/模式/带宽一起还原）"
+            ) { controller.setBookmarkMode(it) }
         }
 
         BandPlanSection(onBandsReload)
