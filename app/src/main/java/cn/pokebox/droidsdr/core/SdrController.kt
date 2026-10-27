@@ -293,54 +293,132 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /**
      * 设置某个 VFO 的绝对频率。
      *
-     * 两条硬约束：
-     * 1. VFO 超出硬件带宽时要平移硬件中心，否则 RxVFO 的 offset 超出 ±sr/2 后解调只有噪声。
-     * 2. **重新调谐时绝不能把 VFO 停在 DC 上**。HackRF 在调谐频率处有 LO 泄漏尖峰，
-     *    VFO 正好压上去就只剩"突突"声——这是"选中了信号却听不清"的典型原因。
-     *    所以把目标信号放在带宽的 -25% 处，再把显示窗口对回目标频率。
+     * 落点规则逐条照抄 SDR++ `gui/tuner.cpp`：
+     * - NORMAL：VFO 在视图内只动 VFO；出了视图先平移视图；视图和硬件带宽都放不下才搬中心。
+     *   离带边时留 `viewBW/10` 的余量，这条余量是"拖到边缘还能看见信号"的来源。
+     * - CENTER：VFO 永远居中，调谐等于搬硬件中心。
+     *
+     * 不在这里做 DC 避让：那是 droidSDR 原来的自造规则，会让"目标频率 ≠ VFO 频率"，
+     * 与 SDR++ 的调谐手感冲突。要避 DC 应当去调模拟带宽/换频点，而不是偷偷挪。
      */
     fun setVfoFreq(id: Int, hz: Long, snap: Boolean = true, autoMode: Boolean = true) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
-        val target = if (snap) snapToStep(hz, vfo.stepHz) else hz
-        val clamped = clampHz(target, MIN_FREQ_HZ, MAX_FREQ_HZ)
-        if (clamped == vfo.freqHz) return
+        val target = clampHz(
+            if (snap) snapToStep(hz, vfo.stepHz) else hz,
+            MIN_FREQ_HZ, MAX_FREQ_HZ
+        )
+        if (target == vfo.freqHz) return
 
-        val sr = st.sampleRateHz
-        val half = sr / 2L
-        val room = (half - st.view.spanHz / 2).coerceAtLeast(0L)
-        var hwCenter = st.hwCenterHz
-        var viewCenter = clampHz(st.view.centerHz, hwCenter - room, hwCenter + room)
-
-        // 留 10% 余量：贴着带边时 RxVFO 的滤波器会被截断，听起来像"信号被削掉一半"
-        val limit = (half * 0.9).toLong()
-        if (abs(clamped - hwCenter) > limit) {
-            hwCenter = clampHz(
-                clamped + (half * DC_AVOID_RATIO).toLong(),
-                MIN_FREQ_HZ + half,
-                MAX_FREQ_HZ - half
-            )
-            pushCenter(hwCenter)
-            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
-        } else if (abs(clamped - viewCenter) > st.view.spanHz / 2 - st.view.spanHz / 10) {
-            // VFO 拖出可视窗口时窗口跟随
-            viewCenter = clampHz(clamped, hwCenter - room, hwCenter + room)
+        val placed = if (st.tuningMode == TuningMode.CENTER) {
+            placeCenterTuning(st, target)
+        } else {
+            placeNormalTuning(st, vfo, target)
         }
 
-        val vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = clamped) else it }
         _uiState.value = st.copy(
-            vfos = vfos,
-            hwCenterHz = hwCenter,
-            view = st.view.copy(centerHz = viewCenter)
+            vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = target) else it },
+            hwCenterHz = placed.hwCenter,
+            view = st.view.copy(centerHz = placed.viewCenter)
         )
-        if (SdrNative.available) SdrNative.vfoSetFreq(id, clamped.toDouble())
+        if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
+        if (SdrNative.available) SdrNative.vfoSetFreq(id, target.toDouble())
         persist()
 
         // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
         if (autoMode && st.autoBandPlan) {
-            val rec = BandPlan.modeFor(clamped)
+            val rec = BandPlan.modeFor(target)
             if (rec != null && rec != vfo.mode) setVfoMode(id, rec)
         }
+    }
+
+    /** 一次调谐对视图/硬件中心的影响。 */
+    private data class Placement(val hwCenter: Long, val viewCenter: Long)
+
+    /**
+     * SDR++ `normalTuning` 的等价实现（绝对频率版）。
+     *
+     * 上游用"相对中心的偏移"表达，这里换成绝对频率，但分支与余量逐条保持一致：
+     * ① 完全在视图内 → 不动视图；②/③ 超出硬件带宽 → 视图贴边、VFO 贴另一侧并搬中心；
+     * ④/⑤ 在带内但出了视图 → 只平移视图，留 `span/10` 余量。
+     */
+    private fun placeNormalTuning(st: SdrUiState, vfo: VfoState, target: Long): Placement {
+        val sr = st.sampleRateHz.toDouble()
+        val half = sr / 2.0
+        var hw = st.hwCenterHz.toDouble()
+        val viewHalf = st.view.spanHz / 2.0
+        val bw = vfo.bandwidthHz.toDouble()
+        val margin = st.view.spanHz / 10.0
+
+        // 目标通带：SSB 的参考点在边沿，通带整个落在参考点一侧
+        val lo = when (vfo.mode.ref) {
+            VfoRef.CENTER -> target - bw / 2
+            VfoRef.LOWER -> target.toDouble()
+            VfoRef.UPPER -> target - bw
+        }
+        val hi = lo + bw
+
+        fun clampView(c: Double, center: Double): Double {
+            val room = half - viewHalf
+            return if (room <= 0) center else c.coerceIn(center - room, center + room)
+        }
+
+        val bottom = hw - half
+        val top = hw + half
+        val viewLo = st.view.centerHz - viewHalf
+        val viewHi = st.view.centerHz + viewHalf
+
+        // ① 完全在视图内
+        if (lo > viewLo && hi < viewHi) {
+            return Placement(hw.toLong(), st.view.centerHz)
+        }
+
+        // ② 低于硬件带宽下沿：视图贴右，VFO 放在左侧留 margin
+        if (lo < bottom) {
+            val newCenter = target - (half - bw / 2 - margin)
+            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            val vc = clampView(hw + (half - viewHalf), hw)
+            return Placement(hw.toLong(), vc.toLong())
+        }
+
+        // ③ 高于硬件带宽上沿：视图贴左，VFO 放在右侧留 margin
+        if (hi > top) {
+            val newCenter = target - (bw / 2 - half + margin)
+            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            val vc = clampView(hw + (viewHalf - half), hw)
+            return Placement(hw.toLong(), vc.toLong())
+        }
+
+        val delta = target - vfo.freqHz
+        if (delta < 0) {
+            // ④ 向左出视图：让通带上沿可见并留 margin
+            val c = hi + viewHalf - margin
+            if (c - viewHalf > bottom) return Placement(hw.toLong(), clampView(c, hw).toLong())
+            val newCenter = target - (half - bw / 2 - margin)
+            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            return Placement(hw.toLong(), clampView(hw + (half - viewHalf), hw).toLong())
+        } else {
+            // ⑤ 向右出视图：让通带下沿可见并留 margin
+            val c = lo - viewHalf + margin
+            if (c + viewHalf < top) return Placement(hw.toLong(), clampView(c, hw).toLong())
+            val newCenter = target - (bw / 2 - half + margin)
+            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            return Placement(hw.toLong(), clampView(hw + (viewHalf - half), hw).toLong())
+        }
+    }
+
+    /** SDR++ `centerTuning`：VFO 固定在正中，只搬硬件中心。 */
+    private fun placeCenterTuning(st: SdrUiState, target: Long): Placement {
+        val half = st.sampleRateHz / 2.0
+        val viewHalf = st.view.spanHz / 2.0
+        val hw = clampHz(
+            target,
+            (MIN_FREQ_HZ + half).toLong(),
+            (MAX_FREQ_HZ - half).toLong()
+        )
+        val room = half - viewHalf
+        val vc = if (room <= 0) hw else clampHz(target, (hw - room).toLong(), (hw + room).toLong())
+        return Placement(hw, vc)
     }
 
     /** 步进调谐（+/- 按钮、旋钮）。 */
@@ -540,7 +618,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 去加重跟 SDR++ 一样按解调器的默认值重置：WFM 是 50µs，其余（含 NFM）是关闭。
         // 换模式时不碰立体声/低通/RDS —— 那是用户的选择，只对 WFM 有意义。
         val dfltDeemp = if (mode == DemodMode.WFM) DeempMode.US50.id else DeempMode.NONE.id
-        val updated = vfo.copy(mode = mode, bandwidthHz = bw, deempMode = dfltDeemp)
+        val updated = vfo.copy(
+            mode = mode,
+            bandwidthHz = bw,
+            deempMode = dfltDeemp,
+            // 解调器参数同样回默认：这些是构造参数，换模式等于换了一个解调器，
+            // 把上一模式的 AGC 时间常数带过去没有意义（上游是按模式分别存的）。
+            nfmLowPass = true,
+            agcAttackMs = mode.defaultAgcAttackMs,
+            agcDecayMs = 5f,
+            carrierAgc = false,
+            cwToneHz = 800
+        )
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) updated else it })
         if (SdrNative.available) {
             // 顺序：先设带宽再换模式。换模式会重建链，重建时用的是当前带宽
@@ -548,6 +637,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             SdrNative.vfoSetMode(id, mode.nativeId)
             // 换模式会重建链，重建时读的是 native 里存的上一个档位——这里立刻纠正
             SdrNative.vfoSetDeempMode(id, updated.deempMode)
+            if (mode.nfmLowPassEditable) SdrNative.vfoSetNfmLowPass(id, updated.nfmLowPass)
+            if (mode.agcEditable) {
+                SdrNative.vfoSetAgc(id, updated.agcAttackMs, updated.agcDecayMs, updated.carrierAgc)
+                if (mode.cwToneEditable) SdrNative.vfoSetCwTone(id, updated.cwToneHz.toFloat())
+            }
         }
         persist()
     }
@@ -1341,6 +1435,54 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    // ---- NFM / AM / SSB / CW 的解调器参数（SDR++ 各模式菜单里的滑块）----
+
+    /** NFM 低通：热改，不重建链，可以边听边比较。 */
+    fun setVfoNfmLowPass(id: Int, on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(nfmLowPass = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetNfmLowPass(id, on)
+        persist()
+    }
+
+    /** AGC 攻击时间（毫秒）。上游范围 1–200。 */
+    fun setVfoAgcAttack(id: Int, ms: Float) {
+        val st = _uiState.value
+        val v = ms.coerceIn(1f, 200f)
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(agcAttackMs = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetAgc(id, v, vfo.agcDecayMs, vfo.carrierAgc)
+        persist()
+    }
+
+    /** AGC 释放时间（毫秒）。上游范围 1–20。 */
+    fun setVfoAgcDecay(id: Int, ms: Float) {
+        val st = _uiState.value
+        val v = ms.coerceIn(1f, 20f)
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(agcDecayMs = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetAgc(id, vfo.agcAttackMs, v, vfo.carrierAgc)
+        persist()
+    }
+
+    /** AM 载波 AGC。 */
+    fun setVfoCarrierAgc(id: Int, on: Boolean) {
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(carrierAgc = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetAgc(id, vfo.agcAttackMs, vfo.agcDecayMs, on)
+        persist()
+    }
+
+    /** CW 侧音（Hz）。上游 250–1250。 */
+    fun setVfoCwTone(id: Int, hz: Int) {
+        val st = _uiState.value
+        val v = hz.coerceIn(250, 1250)
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(cwToneHz = v) else it })
+        if (SdrNative.available) SdrNative.vfoSetCwTone(id, v.toFloat())
+        persist()
+    }
+
     fun setVfoRds(id: Int, on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(
@@ -1385,6 +1527,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             SdrNative.vfoSetLowPass(v.id, v.lowPass)
             SdrNative.vfoSetHighPass(v.id, v.highPass)
             SdrNative.vfoSetRds(v.id, v.rds)
+        }
+        // NFM 低通是热改的（不重建链），放在模式设定之后下发才有意义；
+        // 其它模式收到也无害——native 侧按模式判断。
+        if (v.mode.nfmLowPassEditable) SdrNative.vfoSetNfmLowPass(v.id, v.nfmLowPass)
+        if (v.mode.agcEditable) {
+            SdrNative.vfoSetAgc(v.id, v.agcAttackMs, v.agcDecayMs, v.carrierAgc)
+            if (v.mode.cwToneEditable) SdrNative.vfoSetCwTone(v.id, v.cwToneHz.toFloat())
         }
     }
 
@@ -1438,6 +1587,20 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (SdrNative.available) SdrNative.setBiasTee(on)
     }
 
+    /**
+     * 模拟基带滤波器带宽。`0` = Auto。
+     *
+     * 热改，不重启数据流（`hackrf_set_baseband_filter_bandwidth` 只写寄存器），
+     * 所以可以在听的过程中来回比较。与 SDR++ 的 Bandwidth 下拉同一语义。
+     */
+    fun setBasebandBw(hz: Int) {
+        val st = _uiState.value
+        val v = if (hz in BASEBAND_BW_HZ) hz else 0
+        _uiState.value = st.copy(source = st.source.copy(basebandBwHz = v))
+        persist()
+        if (SdrNative.available) SdrNative.setBasebandFilter(v)
+    }
+
     // ---------------------------------------------------------------- 显示
 
     fun setFftSize(n: Int) {
@@ -1467,6 +1630,38 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun setAutoBandPlan(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(autoBandPlan = on)
+        persist()
+    }
+
+    /**
+     * 切换调谐模式。
+     *
+     * 切到 CENTER 时立刻把当前 VFO 拉到正中（SDR++ 也是这么做的：
+     * 切模式那一下会 `tuner::tune(CENTER, ...)`），否则用户会看到 VFO 还在原地、
+     * 但下一次调谐突然跳成居中，像"按坏了"。
+     */
+    fun setTuningMode(mode: TuningMode) {
+        val st = _uiState.value
+        if (st.tuningMode == mode) return
+        settings.tuningMode = mode
+        if (mode == TuningMode.CENTER) {
+            val vfo = st.selectedVfo
+            if (vfo != null) {
+                // 直接算落点，不走 setVfoFreq：那里"目标等于当前频率"会提前返回，
+                // 而这种情况下要做的恰恰是搬中心，频率本身不变。
+                val placed = placeCenterTuning(st, vfo.freqHz)
+                _uiState.value = st.copy(
+                    tuningMode = mode,
+                    hwCenterHz = placed.hwCenter,
+                    view = st.view.copy(centerHz = placed.viewCenter)
+                )
+                if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
+                if (SdrNative.available) SdrNative.vfoSetFreq(vfo.id, vfo.freqHz.toDouble())
+                persist()
+                return
+            }
+        }
+        _uiState.value = st.copy(tuningMode = mode)
         persist()
     }
 
@@ -1562,6 +1757,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     return@withContext false
                 }
                 SdrNative.setSampleRate(s.sampleRateHz)
+                // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
+                // 顺序处理，这里显式再下一次是为了让 sdr_host 的 g_basebandBw 有值）。
+                SdrNative.setBasebandFilter(s.basebandBwHz)
                 SdrNative.setLnaGain(s.lnaGainDb)
                 SdrNative.setVgaGain(s.vgaGainDb)
                 SdrNative.setAmpEnable(s.ampEnabled)
@@ -1606,7 +1804,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         highPass = sv.highPass,
                         rds = sv.rds,
                         stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz,
-                        delayMs = sv.delayMs
+                        delayMs = sv.delayMs,
+                        nfmLowPass = sv.nfmLowPass,
+                        agcAttackMs = sv.agcAttackMs,
+                        agcDecayMs = sv.agcDecayMs,
+                        carrierAgc = sv.carrierAgc,
+                        cwToneHz = sv.cwToneHz
                     )
                 }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")

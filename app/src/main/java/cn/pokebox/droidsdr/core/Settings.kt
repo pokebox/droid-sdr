@@ -39,6 +39,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("biasTee", false)
         set(v) = sp.edit().putBoolean("biasTee", v).apply()
 
+    /** 模拟基带滤波器带宽（Hz），0 = Auto（与 SDR++ 的 Bandwidth=Auto 同义）。 */
+    var basebandBwHz: Int
+        get() = sp.getInt("basebandBw", 0)
+        set(v) = sp.edit().putInt("basebandBw", v).apply()
+
     var fftSize: Int
         get() = sp.getInt("fftSize", 4096)
         set(v) = sp.edit().putInt("fftSize", v).apply()
@@ -99,6 +104,11 @@ class Settings(context: Context) {
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
+
+    /** 调谐模式（SDR++ 的 centerTuning）。默认 Normal。 */
+    var tuningMode: TuningMode
+        get() = if (sp.getString("tuningMode", "normal") == "center") TuningMode.CENTER else TuningMode.NORMAL
+        set(v) = sp.edit().putString("tuningMode", if (v == TuningMode.CENTER) "center" else "normal").apply()
 
     /** 录音保存目录（SAF 树 URI）。空串表示用 app 私有目录。 */
     var recordTreeUri: String
@@ -162,21 +172,18 @@ class Settings(context: Context) {
                     stereo = p.getOrNull(11)?.let { it == "1" } ?: true,
                     lowPass = p.getOrNull(12)?.let { it == "1" } ?: true,
                     highPass = p.getOrNull(13)?.let { it == "1" } ?: false,
-                    rds = p.getOrNull(14)?.let { it == "1" } ?: true
+                    rds = p.getOrNull(14)?.let { it == "1" } ?: true,
+                    // 第 16 列起是 NFM/AM/SSB/CW 的解调器参数。旧快照没有这几列，
+                    // 按上游默认值补：低通开、AGC 50/5、载波 AGC 关、CW 800Hz。
+                    nfmLowPass = p.getOrNull(15)?.let { it == "1" } ?: true,
+                    agcAttackMs = p.getOrNull(16)?.toFloatOrNull() ?: 50f,
+                    agcDecayMs = p.getOrNull(17)?.toFloatOrNull() ?: 5f,
+                    carrierAgc = p.getOrNull(18)?.let { it == "1" } ?: false,
+                    cwToneHz = p.getOrNull(19)?.toIntOrNull() ?: 800
                 )
             }
             .toList()
-        set(v) = sp.edit().putString(
-            "vfos",
-            v.joinToString("\n") {
-                "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
-                    "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
-                    "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
-                    "\u0001${it.delayMs}\u0001${it.deempMode}" +
-                    "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
-                    "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}"
-            }
-        ).apply()
+        set(v) = sp.edit().putString("vfos", encodeVfos(v)).apply()
 
     /** 上次选中的通道在 [savedVfos] 里的下标。 */
     var savedVfoIndex: Int
@@ -194,11 +201,13 @@ class Settings(context: Context) {
         sp.putInt("vgaGain", state.source.vgaGainDb)
         sp.putBoolean("ampEnabled", state.source.ampEnabled)
         sp.putBoolean("biasTee", state.source.biasTee)
+        sp.putInt("basebandBw", state.source.basebandBwHz)
         sp.putInt("fftSize", state.display.fftSize)
         sp.putInt("fftRate", state.display.fftRateHz)
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
+        sp.putString("tuningMode", if (state.tuningMode == TuningMode.CENTER) "center" else "normal")
         sp.putString("recordTreeUri", state.recordTreeUri.orEmpty())
         sp.putString("recordTreeLabel", state.recordTreeLabel)
         // 发射参数：对讲音量与频率微调是"调到能用"之后不想再调一遍的东西
@@ -211,17 +220,7 @@ class Settings(context: Context) {
         // 通道快照：断开时 state.vfos 会被清空，那种情况不能覆盖——
         // 否则用户拔一次设备，下次启动就"一个通道都没有"了
         if (state.vfos.isNotEmpty()) {
-            sp.putString(
-                "vfos",
-                state.vfos.joinToString("\n") {
-                    "${it.freqHz}\u0001${it.mode.id}\u0001${it.bandwidthHz}\u0001${it.volume}" +
-                        "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
-                        "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deempMode != 0) 1 else 0}" +
-                        "\u0001${it.stepHz}\u0001${it.delayMs}\u0001${it.deempMode}" +
-                        "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
-                        "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}"
-                }
-            )
+            sp.putString("vfos", encodeVfos(state.vfos.map { SavedVfo.from(it) }))
             sp.putInt("vfoSel", state.vfos.indexOfFirst { it.id == state.selectedVfoId }.coerceAtLeast(0))
         }
         sp.apply()
@@ -238,7 +237,8 @@ class Settings(context: Context) {
                 lnaGainDb = lnaGain,
                 vgaGainDb = vgaGain,
                 ampEnabled = ampEnabled,
-                biasTee = biasTee
+                biasTee = biasTee,
+                basebandBwHz = basebandBwHz
             ),
             hwCenterHz = freq,
             view = ViewState(centerHz = freq, spanHz = sampleRate.toLong()),
@@ -251,6 +251,7 @@ class Settings(context: Context) {
                 ceilDb = -100f + rangeDb
             ),
             autoBandPlan = autoBandPlan,
+            tuningMode = tuningMode,
             bookmarks = bookmarks,
             bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },
@@ -264,6 +265,24 @@ class Settings(context: Context) {
                 ctcssIdx = txCtcssIdx
             )
         )
+    }
+
+    /**
+     * 通道快照的编码。
+     *
+     * 只留一份：以前 getter 的 setter 与 [save] 各写一遍 joinToString，
+     * 结果两边第 8 列的内容都不一样（一边写 `deemp`、一边写 `deempMode != 0`）。
+     * 列号是持久化契约，改这里就要同步改上面的解析与 `SavedVfo` 的字段顺序。
+     */
+    private fun encodeVfos(vfos: List<SavedVfo>): String = vfos.joinToString("\n") {
+        "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
+            "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
+            "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
+            "\u0001${it.delayMs}\u0001${it.deempMode}" +
+            "\u0001${if (it.stereo) 1 else 0}\u0001${if (it.lowPass) 1 else 0}" +
+            "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}" +
+            "\u0001${if (it.nfmLowPass) 1 else 0}\u0001${it.agcAttackMs}" +
+            "\u0001${it.agcDecayMs}\u0001${if (it.carrierAgc) 1 else 0}\u0001${it.cwToneHz}"
     }
 
     companion object {

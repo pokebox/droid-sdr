@@ -521,6 +521,24 @@ double channelBandwidth(double requested, double ifRate) {
     return std::min(requested, ifRate * 0.98);
 }
 
+/**
+ * 用户调谐点 → `RxVFO` 的通道偏移。
+ *
+ * SSB 的"频率"是**载波/边带边沿**，而 `RxVFO` 的 offset 是**通带中心**：
+ * USB 的通带在载波之上（中心 = 载波 + bw/2），LSB 在载波之下（中心 = 载波 - bw/2）。
+ * 上游 `VFOManager::VFO::setOffset` 做的就是这件事——REF_LOWER 时
+ * `centerOffset = offset + bw/2`，REF_UPPER 时 `centerOffset = offset - bw/2`。
+ *
+ * 少了这一步，SSB 会在错误的频点上取信号：拨到 7.050 MHz USB，
+ * 实际解出来的是 7.0486–7.0514 那一段，听起来"能出声但人声发闷、串到邻道"。
+ */
+double vfoCenterOffset(const VfoParams& p, double bw, double center) {
+    double off = p.freqHz - center;
+    if (p.mode == DEMOD_USB) { off += bw / 2.0; }
+    else if (p.mode == DEMOD_LSB) { off -= bw / 2.0; }
+    return off;
+}
+
 }  // namespace
 
 /** 单条 VFO 链。成员顺序即创建顺序，析构自动逆序释放。 */
@@ -703,7 +721,11 @@ void Engine::setCenter(double hz) {
     _center.store(hz);
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
-        if (v->rx) { v->rx->setOffset(v->p.freqHz - hz); }
+        if (!v->rx) { continue; }
+        const double ifRate = ifRateForMode(v->p.mode);
+        const double bw = (v->p.mode == DEMOD_RAW)
+                ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+        v->rx->setOffset(vfoCenterOffset(v->p, bw, hz));
     }
 }
 
@@ -1037,7 +1059,7 @@ void Engine::rebuildVfo(Vfo* v) {
     v->destroy();
 
     const double sr = _sampleRate.load();
-    const double offset = v->p.freqHz - _center.load();
+    const double center = _center.load();
 
     const double ifRate = ifRateForMode(v->p.mode);
     // 通道带宽必须小于 IF 采样率，否则 RxVFO 会把通道滤波器整个旁路（见 channelBandwidth）
@@ -1046,6 +1068,7 @@ void Engine::rebuildVfo(Vfo* v) {
         LOGW("vfo %d: 带宽 %.0f 达到该模式上限，按 %.0f 处理（避免切到 RxVFO 的无滤波器路径）",
              v->id, v->p.bandwidthHz, bw);
     }
+    const double offset = vfoCenterOffset(v->p, bw, center);
 
     v->rx = new dsp::channel::RxVFO();
     v->rx->init(&v->in, sr, ifRate, bw, offset);
@@ -1069,29 +1092,34 @@ void Engine::rebuildVfo(Vfo* v) {
             break;
         }
         case DEMOD_AM:
-            // SDR++ 的 AM 模块默认 carrierAgc = false，即 AUDIO AGC，这里保持一致
+            // 上游 AM 的 AGC 三件事都可调：载波/音频模式、攻击、释放。
+            // droidSDR 原来把三个值都写死，等于把上游菜单里的三个控件藏起来。
             v->demod = new dsp::demod::AM<dsp::stereo_t>(
-                    nullptr, dsp::demod::AM<dsp::stereo_t>::AGCMode::AUDIO,
-                    bw, 50.0 / ifRate, 5.0 / ifRate, 100.0 / ifRate, ifRate);
+                    nullptr,
+                    v->p.carrierAgc ? dsp::demod::AM<dsp::stereo_t>::AGCMode::CARRIER
+                                    : dsp::demod::AM<dsp::stereo_t>::AGCMode::AUDIO,
+                    bw, v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate,
+                    100.0 / ifRate, ifRate);
             break;
         case DEMOD_USB:
             v->demod = new dsp::demod::SSB<dsp::stereo_t>(
                     nullptr, dsp::demod::SSB<dsp::stereo_t>::Mode::USB, bw, ifRate,
-                    50.0 / ifRate, 5.0 / ifRate);
+                    v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate);
             break;
         case DEMOD_LSB:
             v->demod = new dsp::demod::SSB<dsp::stereo_t>(
                     nullptr, dsp::demod::SSB<dsp::stereo_t>::Mode::LSB, bw, ifRate,
-                    50.0 / ifRate, 5.0 / ifRate);
+                    v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate);
             break;
         case DEMOD_DSB:
             v->demod = new dsp::demod::SSB<dsp::stereo_t>(
                     nullptr, dsp::demod::SSB<dsp::stereo_t>::Mode::DSB, bw, ifRate,
-                    50.0 / ifRate, 5.0 / ifRate);
+                    v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate);
             break;
         case DEMOD_CW:
             v->demod = new dsp::demod::CW<dsp::stereo_t>(
-                    nullptr, 800.0, 100.0 / ifRate, 5.0 / ifRate, ifRate);
+                    nullptr, v->p.cwToneHz, v->p.agcAttackMs / ifRate,
+                    v->p.agcDecayMs / ifRate, ifRate);
             break;
         case DEMOD_RAW: {
             auto* raw = new RawDemod();
@@ -1100,7 +1128,8 @@ void Engine::rebuildVfo(Vfo* v) {
             break;
         }
         default:
-            v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, true);
+            // NFM：上游把 "Low Pass" 做成菜单勾选（默认开），这里改成可关。
+            v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, v->p.nfmLowPass);
             break;
     }
     v->demod->setInput(&v->squelch->out);
@@ -1163,7 +1192,12 @@ void Engine::setVfoFreq(int id, double hz) {
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
         v->p.freqHz = hz;
-        if (v->rx) { v->rx->setOffset(hz - _center.load()); }
+        if (v->rx) {
+            const double ifRate = ifRateForMode(v->p.mode);
+            const double bw = (v->p.mode == DEMOD_RAW)
+                    ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+            v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
+        }
         return;
     }
 }
@@ -1190,7 +1224,12 @@ void Engine::setVfoBandwidth(int id, double hz) {
         // 两者都要用**钳过**的带宽，免得带宽正好等于 IF 采样率时切到 RxVFO 的无滤波器路径。
         const double ifRate = ifRateForMode(v->p.mode);
         const double bw = (v->p.mode == DEMOD_RAW) ? ifRate : channelBandwidth(hz, ifRate);
-        if (v->rx) { v->rx->setBandwidth(bw); }
+        if (v->rx) {
+            v->rx->setBandwidth(bw);
+            // SSB 的通带中心随带宽移动（载波固定在参考点上），带宽改了必须重算偏移，
+            // 否则会出现"调宽带之后声音跑偏"——听感像频率被拖走了几百 Hz。
+            v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
+        }
         switch (v->p.mode) {
             case DEMOD_NFM: if (auto* d = dynamic_cast<dsp::demod::FM<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
             case DEMOD_WFM: if (auto* d = dynamic_cast<dsp::demod::BroadcastFM*>(v->demod)) { d->setDeviation(bw / 2.0); } break;
@@ -1375,8 +1414,85 @@ void Engine::setVfoLowPass(int id, bool on) {
     }
 }
 
-void Engine::setVfoHighPass(int id, bool on) {
-    std::lock_guard<std::mutex> feedLock(_feedMtx);
+/**
+ * NFM 的解调器低通。
+ *
+ * 与 WFM 的 Low Pass 不同，这一项上游是**热改**的（`FM::setLowPass` 只换标志），
+ * 不需要重建链——重建会断音几百毫秒，而用户是在边听边比较"关掉低通能不能听清"。
+ */
+void Engine::setVfoNfmLowPass(int id, bool on) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        v->p.nfmLowPass = on;
+        if (v->p.mode != DEMOD_NFM || !v->demod) { return; }
+        static_cast<dsp::demod::FM<dsp::stereo_t>*>(v->demod)->setLowPass(on);
+        LOGI("vfo %d NFM 低通 %s", v->id, on ? "开" : "关");
+        return;
+    }
+}
+
+/**
+ * AM / SSB / CW 的 AGC。上游三个模式各有独立的 attack/decay 滑块，单位毫秒，
+ * 内部统一除以 IF 采样率换算成"每样本系数"；这里保持同一换算，
+ * 否则同一个 50 ms 在 24k 与 15k 的 IF 下会得到不同的实际时间常数。
+ */
+void Engine::setVfoAgc(int id, float attackMs, float decayMs, bool carrierAgc) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        const float a = std::max(1.0f, std::min(200.0f, attackMs));
+        const float d = std::max(1.0f, std::min(20.0f, decayMs));
+        v->p.agcAttackMs = a;
+        v->p.agcDecayMs = d;
+        v->p.carrierAgc = carrierAgc;
+        if (!v->demod) { return; }
+        const double ifRate = ifRateForMode(v->p.mode);
+        switch (v->p.mode) {
+            case DEMOD_AM: {
+                auto* am = static_cast<dsp::demod::AM<dsp::stereo_t>*>(v->demod);
+                am->setAGCMode(carrierAgc ? dsp::demod::AM<dsp::stereo_t>::AGCMode::CARRIER
+                                          : dsp::demod::AM<dsp::stereo_t>::AGCMode::AUDIO);
+                am->setAGCAttack(a / ifRate);
+                am->setAGCDecay(d / ifRate);
+                break;
+            }
+            case DEMOD_USB:
+            case DEMOD_LSB:
+            case DEMOD_DSB: {
+                auto* ssb = static_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod);
+                ssb->setAGCAttack(a / ifRate);
+                ssb->setAGCDecay(d / ifRate);
+                break;
+            }
+            case DEMOD_CW: {
+                auto* cw = static_cast<dsp::demod::CW<dsp::stereo_t>*>(v->demod);
+                cw->setAGCAttack(a / ifRate);
+                cw->setAGCDecay(d / ifRate);
+                break;
+            }
+            default:
+                break;
+        }
+        return;
+    }
+}
+
+/** CW 侧音。上游 250–1250 Hz，改音调等于改拍频，`setTone` 内部会重算移频。 */
+void Engine::setVfoCwTone(int id, float hz) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        const float t = std::max(250.0f, std::min(1250.0f, hz));
+        v->p.cwToneHz = t;
+        if (v->p.mode != DEMOD_CW || !v->demod) { return; }
+        static_cast<dsp::demod::CW<dsp::stereo_t>*>(v->demod)->setTone(t);
+        LOGI("vfo %d CW 音调 %.0f Hz", v->id, t);
+        return;
+    }
+}
+
+void Engine::setVfoHighPass(int id, bool on) {    std::lock_guard<std::mutex> feedLock(_feedMtx);
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }

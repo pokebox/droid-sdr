@@ -48,6 +48,7 @@ import cn.pokebox.droidsdr.core.BandEntry
 import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
+import cn.pokebox.droidsdr.core.VfoRef
 import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.WaterfallBuffer
 import cn.pokebox.droidsdr.core.WaterfallScale
@@ -96,6 +97,9 @@ fun SpectrumWaterfall(
     val bandH = with(density) { 15.dp.toPx() }
     val headerH = rulerH + bandH
     val vfoHitPx = with(density) { 22.dp.toPx() }
+    // 通带边缘的热区。上游是 2px（鼠标），触摸至少要 14dp 才按得准；
+    // 但窄带模式（CW 200Hz）通带本身不到这个宽度，所以下面还会按通带宽度做一次门控。
+    val vfoEdgePx = with(density) { 14.dp.toPx() }
 
     BoxWithConstraints(modifier = modifier) {
         val totalH = constraints.maxHeight.toFloat()
@@ -187,17 +191,47 @@ fun SpectrumWaterfall(
                         // 与频谱区分开处理，避免"想平移却把 VFO 拖走"。
                         val inHeader = down.position.y < headerH
 
-                        // 命中哪个 VFO：距离最近且在阈值内
+                        // 命中哪个 VFO：判定的是**整个通带**（外加热区），不是中心线。
+                        // SDR++ 也是按 rectMin..rectMax 判定；只认中心线时，
+                        // SSB 这种"线在边沿、通带在另一侧"的模式会经常点不中。
                         var grabbed: VfoState? = null
                         var bestDist = Float.MAX_VALUE
                         if (!inHeader) {
                             for (v in st.vfos) {
+                                val lo = xOf(v.passbandLowHz) - vfoHitPx
+                                val hi = xOf(v.passbandHighHz) + vfoHitPx
+                                if (down.position.x < lo || down.position.x > hi) continue
+                                // 多个 VFO 重叠时取参考线最近的那个
                                 val d = abs(xOf(v.markerHz) - down.position.x)
-                                if (d < vfoHitPx && d < bestDist) {
+                                if (d < bestDist) {
                                     bestDist = d
                                     grabbed = v
                                 }
                             }
+                        }
+
+                        // 带宽拖拽：按住通带边缘就是改带宽（SDR++ 的 lbwSel/rbwSel）。
+                        // 只在通带宽到能分开"边"和"中间"时才启用，否则窄带模式
+                        // （CW 200Hz）整条通带都落在热区里，用户就再也拖不动频率了。
+                        // 与上游一致：REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
+                        // 因为参考点（载波）必须钉住不动。
+                        var bwGrab: VfoState? = null
+                        if (!inHeader && grabbed == null) {
+                            for (v in st.vfos) {
+                                val loX = xOf(v.passbandLowHz)
+                                val hiX = xOf(v.passbandHighHz)
+                                if (hiX - loX < 40.dp.toPx()) continue
+                                val nearLo = abs(down.position.x - loX) <= vfoEdgePx
+                                val nearHi = abs(down.position.x - hiX) <= vfoEdgePx
+                                // 与上游一致：REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
+                                // 参考点（载波）必须钉住不动。
+                                if ((nearLo && v.mode.ref != VfoRef.LOWER) ||
+                                    (nearHi && v.mode.ref != VfoRef.UPPER)) {
+                                    bwGrab = v
+                                    break
+                                }
+                            }
+                            if (bwGrab != null) { grabbed = bwGrab }
                         }
 
                         var tuningId = grabbed?.id ?: st.selectedVfo?.id ?: -1
@@ -235,6 +269,21 @@ fun SpectrumWaterfall(
                                 // 拖刻度条：整段频谱跟着走（超出硬件带宽时中心频率也跟着搬）
                                 controller.panByFraction(dx / width)
                                 pressed.first().consume()
+                            } else if (bwGrab != null) {
+                                // 改带宽：按"指针到参考线的距离"直接定带宽，
+                                // 与 SDR++ 的 `hzDist = dist * (viewBW/dataWidth)` 同一算法
+                                // （中心参考要乘 2，因为一边的位移对应两边各变一半）。
+                                val g = bwGrab
+                                val hzPerPx = st.view.spanHz.toDouble() / width
+                                val dist = abs(pressed.first().position.x - xOf(g.markerHz)) * hzPerPx
+                                val newBw = (if (g.mode.ref == VfoRef.CENTER) dist * 2.0 else dist).toInt()
+                                controller.setVfoBandwidth(g.id, newBw)
+                                pressed.first().consume()
+                                val now = System.currentTimeMillis()
+                                if (now - lastHaptic > 40L) {
+                                    lastHaptic = now
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
                             } else if (tuningId > 0) {
                                 controller.tuneVfoByFraction(tuningId, dx / width)
                                 pressed.first().consume()
@@ -383,16 +432,21 @@ fun SpectrumWaterfall(
             // VFO 标记：带宽阴影 + 竖线 + 标签
             if (connected) {
                 st.vfos.forEach { v ->
+                    // 两条位置分开算：**参考线**在用户调谐的那个频率上（SSB 是载波/边沿），
+                    // **通带矩形**按 reference 展开到一侧。SDR++ 的 lineMin 与 rectMin
+                    // 也是这么分开的；两者合成一个位置会让 SSB 的线画在通带正中。
                     val x = ((v.markerHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
-                    if (x < -40f || x > w + 40f) return@forEach
+                    val xLo = ((v.passbandLowHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
+                    val xHi = ((v.passbandHighHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
+                    if (xHi < -40f || xLo > w + 40f) return@forEach
                     val selected = v.id == st.selectedVfoId
-                    val bwPx = (v.bandwidthHz.toDouble() / st.view.spanHz * w).toFloat()
+                    val bwPx = (xHi - xLo).coerceAtLeast(1f)
                     val color = vfoColor(v.slot)
 
                     drawRect(
                         color = color.copy(alpha = if (selected) 0.16f else 0.08f),
-                        topLeft = Offset(x - bwPx / 2f, fftTop),
-                        size = Size(bwPx.coerceAtLeast(1f), totalH - fftTop)
+                        topLeft = Offset(xLo, fftTop),
+                        size = Size(bwPx, totalH - fftTop)
                     )
                     drawLine(
                         color = if (selected) color else color.copy(alpha = 0.65f),

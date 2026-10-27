@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.pokebox.droidsdr.core.BASEBAND_BW_HZ
 import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
 import cn.pokebox.droidsdr.core.ConnectionState
@@ -49,6 +51,8 @@ import cn.pokebox.droidsdr.core.SAMPLE_RATES
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.SdrNative
+import cn.pokebox.droidsdr.core.TuningMode
+import cn.pokebox.droidsdr.core.basebandBwLabel
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -114,6 +118,22 @@ fun ControlSidePanel(
                 style = t.hint,
                 color = c.textHint
             )
+
+            Spacer(Modifier.height(12.dp))
+            // 模拟基带带宽：SDR++ hackrf_source 的这个下拉有 17 档，横向滚动比换行更清楚
+            // （换行后 Auto 与 28M 会被读成两组不同的东西）。
+            Text("模拟带宽", style = t.controlLabel, color = c.textPrimary)
+            ChipScrollRow(
+                options = BASEBAND_BW_HZ,
+                current = state.source.basebandBwHz,
+                labelOf = { basebandBwLabel(it) },
+                enabled = state.connection == ConnectionState.Connected
+            ) { controller.setBasebandBw(it) }
+            Text(
+                "Auto 按采样率自动算（与 SDR++ 默认一致）；收弱信号时可收窄以压掉邻道。",
+                style = t.hint,
+                color = c.textHint
+            )
         }
 
         PanelSection("增益") {
@@ -168,8 +188,21 @@ fun ControlSidePanel(
             ) { controller.setBiasTee(it) }
         }
 
-        PanelSection("显示") {
-            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
+        PanelSection("调谐") {
+            // SDR++ 顶栏那个 Center/Normal 按钮。放侧栏而不是频率头：
+            // 头部已经有步进、±、输入三组控件，再塞一个分段控件会挤到读不清频率。
+            ChipRow(
+                options = TuningMode.entries.toList(),
+                current = state.tuningMode,
+                labelOf = { if (it == TuningMode.CENTER) "中心" else "普通" },
+                hint = if (state.tuningMode == TuningMode.CENTER)
+                    "通道固定在屏幕正中，调谐即搬硬件中心频率"
+                else
+                    "通道在带宽内移动，出了视图才平移；放不下时才搬中心"
+            ) { controller.setTuningMode(it) }
+        }
+
+        PanelSection("显示") {            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
             // 原来是 11sp + textTertiary，和说明同级、且 4.24:1 不达 AA，
             // 正是"标题与说明分不出来"那类问题的第 4 次复现。
             Text("FFT 点数", style = t.controlLabel, color = c.textPrimary)
@@ -386,6 +419,33 @@ private fun RateChooser(rates: List<Int>, current: Int, enabled: Boolean, onSele
                 modifier = Modifier.weight(1f),
                 fillWidth = true
             ) { onSelect(r) }
+        }
+    }
+}
+
+/**
+ * 选项较多、标签又不宜压缩时用的横向滚动 chip 行。
+ *
+ * 与 [ChipRow] 的分工：ChipRow 是"一条刻度尺"（等宽、不滚动），适合 4–6 档；
+ * 这里用于 17 档这类放不下的情况——等宽会把 `1.75M` 压成 `1.7…`，
+ * 换行则会把 Auto 和 28M 读成两组。滚动保持单一序列，也不丢字。
+ */
+@Composable
+private fun <T> ChipScrollRow(
+    options: List<T>,
+    current: T,
+    labelOf: (T) -> String,
+    enabled: Boolean = true,
+    onSelect: (T) -> Unit
+) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+    ) {
+        options.forEach { o ->
+            Chip(label = labelOf(o), active = o == current, enabled = enabled) { onSelect(o) }
         }
     }
 }

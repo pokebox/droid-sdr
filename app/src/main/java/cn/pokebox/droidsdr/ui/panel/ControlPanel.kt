@@ -778,6 +778,61 @@ fun VfoPanel(
                 }
             }
         }
+        // ---- NFM 专属：解调器低通。SDR++ NFM 菜单里就这一项，默认开 ----
+        if (vfo.mode.nfmLowPassEditable) {
+            PanelSection("NFM") {
+                ToggleRow(
+                    "解调器低通",
+                    if (vfo.nfmLowPass) "滤掉 3 kHz 以上噪声（SDR++ 默认开）" else "关：噪声更响，弱信号可懂度可能更好",
+                    vfo.nfmLowPass
+                ) { controller.setVfoNfmLowPass(vfo.id, it) }
+            }
+        }
+        // ---- AM / SSB / CW 的 AGC。上游每种模式各有一组 Attack/Decay 滑块，原来全部写死 ----
+        if (vfo.mode.agcEditable) {
+            PanelSection("AGC") {
+                if (vfo.mode.carrierAgcEditable) {
+                    ToggleRow(
+                        "载波 AGC",
+                        if (vfo.carrierAgc) "按载波电平控制（强台弱台音量一致，弱台噪声被抬起）"
+                        else "按音频电平控制（SDR++ 默认；弱台更安静）",
+                        vfo.carrierAgc
+                    ) { controller.setVfoCarrierAgc(vfo.id, it) }
+                    Spacer(Modifier.height(8.dp))
+                }
+                ValueSlider(
+                    title = "攻击时间",
+                    value = vfo.agcAttackMs,
+                    range = 1f..200f,
+                    step = 1f,
+                    label = "${vfo.agcAttackMs.toInt()} ms",
+                    hint = "信号变强时压低音量的速度；越小越快，太小会有「呼吸」感",
+                    onChange = { controller.setVfoAgcAttack(vfo.id, it) }
+                )
+                Spacer(Modifier.height(12.dp))
+                ValueSlider(
+                    title = "释放时间",
+                    value = vfo.agcDecayMs,
+                    range = 1f..20f,
+                    step = 1f,
+                    label = "${vfo.agcDecayMs.toInt()} ms",
+                    hint = "信号变弱时恢复音量的速度；过小会让底噪一起被放大",
+                    onChange = { controller.setVfoAgcDecay(vfo.id, it) }
+                )
+                if (vfo.mode.cwToneEditable) {
+                    Spacer(Modifier.height(12.dp))
+                    ValueSlider(
+                        title = "侧音频率",
+                        value = vfo.cwToneHz.toFloat(),
+                        range = 250f..1250f,
+                        step = 10f,
+                        label = "${vfo.cwToneHz} Hz",
+                        hint = "等幅报的拍频；改它等于改听到的音高，不影响实际中心频率",
+                        onChange = { controller.setVfoCwTone(vfo.id, it.toInt()) }
+                    )
+                }
+            }
+        }
         if (vfo.mode.deempAllowed) {
             PanelSection("去加重") {
                 // 四档在 411dp 的手机上正好排满，再窄就要横向滚，用 LazyRow 兜住

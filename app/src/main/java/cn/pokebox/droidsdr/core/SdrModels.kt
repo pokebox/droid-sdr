@@ -27,12 +27,32 @@ enum class DemodMode(
     AM("AM", 2, "AM", 10_000, 1_000, 15_000, false, VfoRef.CENTER, 1_000),
     DSB("DSB", 3, "DSB", 4_600, 1_000, 12_000, false, VfoRef.CENTER, 100),
     USB("USB", 4, "USB", 2_800, 500, 12_000, false, VfoRef.LOWER, 100),
-    CW("CW", 5, "CW", 200, 50, 500, false, VfoRef.CENTER, 100),
+    // CW 的 snap 是 10 Hz 不是 100：200 Hz 带宽里 100 Hz 一格等于只有两个落点。
+    CW("CW", 5, "CW", 200, 50, 500, false, VfoRef.CENTER, 10),
     LSB("LSB", 6, "LSB", 2_800, 500, 12_000, false, VfoRef.UPPER, 100),
-    RAW("RAW", 7, "RAW", 48_000, 48_000, 48_000, false, VfoRef.CENTER, 1_000);
+    // RAW 的带宽锁死在音频采样率上，snap 与上游一致取 2500。
+    RAW("RAW", 7, "RAW", 48_000, 48_000, 48_000, false, VfoRef.CENTER, 2_500);
 
     /** 该模式是否真的能出声（RAW 只是把 IQ 当音频放，不算解调）。 */
     val audible: Boolean get() = this != RAW
+
+    /**
+     * 该模式是否有可调的 AGC（上游 AM/USB/LSB/DSB/CW 各有 Attack/Decay 滑块，
+     * NFM/WFM/RAW 没有）。UI 据此决定要不要显示"AGC"分区。
+     */
+    val agcEditable: Boolean get() = this == AM || this == DSB || this == USB || this == LSB || this == CW
+
+    /** 只有 AM 有"载波 AGC"（音频 AGC 与载波 AGC 的输出特性完全不同）。 */
+    val carrierAgcEditable: Boolean get() = this == AM
+
+    /** 只有 CW 有侧音频率。 */
+    val cwToneEditable: Boolean get() = this == CW
+
+    /** 只有 NFM 有解调器内部低通（WFM 的那个是 15 kHz 音频低通，另一个控件）。 */
+    val nfmLowPassEditable: Boolean get() = this == NFM
+
+    /** 上游各模式的 AGC 攻击时间默认值：CW 100 ms，其余 50 ms。 */
+    val defaultAgcAttackMs: Float get() = if (this == CW) 100f else 50f
 
     companion object {
         fun fromNative(id: Int): DemodMode = entries.firstOrNull { it.nativeId == id } ?: NFM
@@ -42,6 +62,14 @@ enum class DemodMode(
 
 /** VFO 标记的参考点：SSB 用边带边沿，其余用中心。与 SDR++ WaterfallVFO 一致。 */
 enum class VfoRef { CENTER, LOWER, UPPER }
+
+/**
+ * 调谐模式。对应 SDR++ 顶栏那个 Center/Normal 按钮（`tuner::TUNER_MODE_*`）。
+ *
+ * [NORMAL]：VFO 在硬件带宽内移动，必要时平移视图；VFO 仍放不下才搬中心频率。
+ * [CENTER]：VFO 永远在屏幕正中，调谐等于搬硬件中心（"旋钮就是频率"的手感）。
+ */
+enum class TuningMode { NORMAL, CENTER }
 
 /**
  * 去加重档位。数值必须与 `radio_engine.h` 的 DeempModeId 一致，也和
@@ -107,7 +135,15 @@ data class SourceConfig(
     /** VGA：0–62 dB，步进 2 dB。 */
     val vgaGainDb: Int = 20,
     val ampEnabled: Boolean = false,
-    val biasTee: Boolean = false
+    val biasTee: Boolean = false,
+    /**
+     * 模拟基带滤波器带宽（Hz）。**0 = Auto**，与 SDR++ `hackrf_source` 的 `Bandwidth = Auto` 同义。
+     *
+     * 这一项决定进 ADC 之前那段模拟滤波：设宽了邻道强信号会糊进来（互调、底噪抬高），
+     * 设窄了目标信号的高频部分被砍掉。SDR++ 把它做成 17 档下拉，默认 Auto；
+     * droidSDR 之前完全没有下发，等于永远用 libhackrf 的 0.75×采样率。
+     */
+    val basebandBwHz: Int = 0
 )
 
 /**
@@ -151,6 +187,18 @@ data class VfoState(
     /** RDS 解出来的电台名/文本，只读。 */
     val rdsInfo: RdsInfo = RdsInfo(),
 
+    // ---- NFM / AM / SSB / CW 的解调器参数（上游各自菜单里的滑块，droidSDR 原来全部写死）----
+    /** NFM 解调器内部低通（上游 NFM 的 "Low Pass"，默认开）。 */
+    val nfmLowPass: Boolean = true,
+    /** AGC 攻击时间（毫秒），上游 1–200。仅 [DemodMode.agcEditable] 的模式有意义。 */
+    val agcAttackMs: Float = 50f,
+    /** AGC 释放时间（毫秒），上游 1–20。 */
+    val agcDecayMs: Float = 5f,
+    /** AM 载波 AGC（上游 "Carrier AGC"）。关 = 音频 AGC。 */
+    val carrierAgc: Boolean = false,
+    /** CW 侧音频率（Hz），上游 250–1250，默认 800。 */
+    val cwToneHz: Int = 800,
+
     val levelDb: Float = -140f,
     /**
      * 本条通道的调谐粒度（Hz）。拖动/点选频谱时按它吸附，
@@ -165,12 +213,29 @@ data class VfoState(
     /** 本通道是否正在录音频（只读，由控制器按录制器表刷新，给 VFO 条画红点）。 */
     val recording: Boolean = false
 ) {
-    /** 标记在频谱上的实际位置（SSB 要按边带偏移）。 */
-    val markerHz: Long
+    /**
+     * 调谐参考点（界面上的竖线与标签位置）。
+     *
+     * **这是用户调谐的那个频率**，对 SSB 来说就是载波/边带边沿，不是通带中心。
+     * SDR++ 的 `WaterfallVFO::lineMin` 也是画在参考边上（REF_LOWER 画左边、
+     * REF_UPPER 画右边），而不是画在通带正中。
+     */
+    val markerHz: Long get() = freqHz
+
+    /** 通带下沿。SSB 的通带整个在参考点一侧，与 SDR++ 的 rectMin 一致。 */
+    val passbandLowHz: Long
         get() = when (mode.ref) {
-            VfoRef.CENTER -> freqHz
-            VfoRef.LOWER -> freqHz + bandwidthHz / 2
-            VfoRef.UPPER -> freqHz - bandwidthHz / 2
+            VfoRef.CENTER -> freqHz - bandwidthHz / 2
+            VfoRef.LOWER -> freqHz
+            VfoRef.UPPER -> freqHz - bandwidthHz
+        }
+
+    /** 通带上沿。 */
+    val passbandHighHz: Long
+        get() = when (mode.ref) {
+            VfoRef.CENTER -> freqHz + bandwidthHz / 2
+            VfoRef.LOWER -> freqHz + bandwidthHz
+            VfoRef.UPPER -> freqHz
         }
 }
 
@@ -314,8 +379,48 @@ data class SavedVfo(
     /** 300 Hz 高通；旧快照缺省关（上游默认）。 */
     val highPass: Boolean = false,
     /** RDS 解码；旧快照缺省开（老版本没有这个功能，按新默认走）。 */
-    val rds: Boolean = true
-)
+    val rds: Boolean = true,
+    /** NFM 解调器内部低通；缺省开（上游默认）。 */
+    val nfmLowPass: Boolean = true,
+    /** AGC 攻击/释放（毫秒）；缺省按上游 AM/SSB 的 50/5。 */
+    val agcAttackMs: Float = 50f,
+    val agcDecayMs: Float = 5f,
+    /** AM 载波 AGC；缺省关（上游默认音频 AGC）。 */
+    val carrierAgc: Boolean = false,
+    /** CW 侧音；缺省 800 Hz。 */
+    val cwToneHz: Int = 800
+) {
+    companion object {
+        /**
+         * 从运行期状态取快照。
+         *
+         * 单独一个函数而不是就地拼字符串：序列化字段与这里必须一一对应，
+         * 写两遍必然漏字段（历史上前 15 列就因为两处各写一遍而分了叉）。
+         */
+        fun from(v: VfoState): SavedVfo = SavedVfo(
+            freqHz = v.freqHz,
+            modeId = v.mode.id,
+            bandwidthHz = v.bandwidthHz,
+            volume = v.volume,
+            squelchDb = v.squelchDb,
+            rfSquelchDb = v.rfSquelchDb,
+            muted = v.muted,
+            deemp = v.deempMode != 0,
+            stepHz = v.stepHz,
+            delayMs = v.delayMs,
+            deempMode = v.deempMode,
+            stereo = v.stereo,
+            lowPass = v.lowPass,
+            highPass = v.highPass,
+            rds = v.rds,
+            nfmLowPass = v.nfmLowPass,
+            agcAttackMs = v.agcAttackMs,
+            agcDecayMs = v.agcDecayMs,
+            carrierAgc = v.carrierAgc,
+            cwToneHz = v.cwToneHz
+        )
+    }
+}
 
 /**
  * IQ 录制 / 发射状态。
@@ -425,6 +530,8 @@ data class SdrUiState(
     val selectedLevelDb: Float = -140f,
     /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */
     val autoBandPlan: Boolean = true,
+    /** 调谐模式（SDR++ 顶栏的 Center/Normal）。 */
+    val tuningMode: TuningMode = TuningMode.NORMAL,
     /**
      * 录音保存目录（SAF 树 URI，`content://...`）。null = 存 app 私有目录。
      * 通道音频与 IQ 录制共用这一个设置。
@@ -446,9 +553,37 @@ data class SdrUiState(
         }
 }
 
-/** 采样率档位：HackRF 支持 2–20 MHz 连续可调，这些是常用值。 */
+/** 采样率档位：HackRF 支持 2–20 MHz 连续可调，这些是常用值（与 SDR++ hackrf_source 的 7 档一致）。 */
 val SAMPLE_RATES: List<Int> =
-    listOf(2_000_000, 4_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
+    listOf(2_000_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
+
+/**
+ * 模拟基带滤波器带宽档位（Hz），第一项 0 = Auto。
+ *
+ * 前 16 项逐字抄自 SDR++ `hackrf_source` 的 `bandwidths` 表；Auto 那档在 native 侧
+ * 走 `hackrf_compute_baseband_filter_bw(采样率)`，与上游同一个函数。
+ * 顺序保持硬件表的升序，不按采样率重排——这是滤波器自身的档位，不是"跟采样率配对"的。
+ */
+val BASEBAND_BW_HZ: List<Int> = listOf(
+    0,
+    1_750_000, 2_500_000, 3_500_000, 5_000_000, 5_500_000, 6_000_000, 7_000_000,
+    8_000_000, 9_000_000, 10_000_000, 12_000_000, 14_000_000, 15_000_000,
+    20_000_000, 24_000_000, 28_000_000
+)
+
+/**
+ * 带宽档位的显示文案。
+ *
+ * 整 MHz 用短写法（`8M`）；非整数保留两位再去尾零——`1.75M` 不能被写成 `1.8M`，
+ * 这一档是 HackRF 在 2 MS/s 下的 Auto 实际值，写错就等于把硬件行为讲错。
+ */
+fun basebandBwLabel(hz: Int): String {
+    if (hz <= 0) return "Auto"
+    if (hz % 1_000_000 == 0) return "${hz / 1_000_000}M"
+    val s = String.format(java.util.Locale.US, "%.2f", hz / 1_000_000.0)
+        .trimEnd('0').trimEnd('.')
+    return s + "M"
+}
 
 /** FFT 点数档位。8192/16384 只在需要极限缩放时才用，CPU 与内存代价明显更高。 */
 val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384)

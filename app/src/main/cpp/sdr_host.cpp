@@ -36,6 +36,37 @@ namespace {
     hackrf_device* g_dev = nullptr;
     std::atomic<bool> g_rxRunning{false};
     std::atomic<bool> g_initialized{false};
+    /**
+     * 当前选择的模拟基带滤波器带宽（Hz）。`0` = Auto。
+     *
+     * 单独存一份是因为 `set_sample_rate` 会把滤波器重设成 0.75×sr：
+     * Auto 档必须在新采样率下重算，否则改完采样率就悄悄退化成固定档。
+     */
+    std::atomic<int> g_basebandBw{0};
+
+    /**
+     * 下发模拟基带滤波器带宽。`hz <= 0` = Auto（按当前采样率由 libhackrf 计算）。
+     *
+     * 抽成普通函数而不是直接调 JNI 导出：`setSampleRate` 之后要按新采样率重算一次，
+     * 那个位置在 JNI 导出之前，直接调会缺声明。
+     */
+    void applyBasebandFilter(int hz) {
+        if (!g_dev) { return; }
+        g_basebandBw.store(hz);
+        uint32_t bw;
+        if (hz <= 0) {
+            const double sr = sdr::Engine::get().sampleRate();
+            bw = hackrf_compute_baseband_filter_bw((uint32_t)(sr + 0.5));
+        } else {
+            bw = (uint32_t)hz;
+        }
+        const int r = hackrf_set_baseband_filter_bandwidth(g_dev, bw);
+        if (r != HACKRF_SUCCESS) {
+            LOGE("set_baseband_filter(%u) failed: %d (%s)", bw, r, hackrf_error_name((hackrf_error)r));
+        } else {
+            LOGI("baseband_filter=%u Hz%s", bw, hz <= 0 ? " (auto)" : "");
+        }
+    }
 
     std::string jstr(JNIEnv* env, jstring s) {
         if (!s) { return ""; }
@@ -689,6 +720,9 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz)
         LOGI("sample_rate=%d Hz ok", hz);
     }
     sdr::Engine::get().setSampleRate((double)hz);
+    // set_sample_rate 内部会把滤波器改成 0.75×sr；Auto 档必须按新采样率重算一遍，
+    // 固定档也要重下发（libhackrf 改采样率时不保留原来的滤波器设置）。
+    applyBasebandFilter(g_basebandBw.load());
     if (wasRunning) {
         g_rxRunning.store(true);
         hackrf_start_rx(g_dev, rxCallback, nullptr);
@@ -727,6 +761,22 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on
     // HackRF 的 bias tee 就是「天线端口供电」，API 名是 set_antenna_enable
     hackrf_set_antenna_enable(g_dev, on ? 1 : 0);
     LOGI("bias_tee=%d", on ? 1 : 0);
+}
+
+/**
+ * 模拟基带滤波器带宽。
+ *
+ * `hz <= 0` 表示 Auto：交给 libhackrf 按当前采样率算（`hackrf_compute_baseband_filter_bw`），
+ * 这正是 SDR++ hackrf_source 里 `Bandwidth = Auto` 的实现方式，也是它的默认值。
+ * 必须显式设置：libhackrf 在 `set_sample_rate` 里只会先设成 0.75×sr，
+ * 不覆盖就永远拿不到 Auto 那档（2 MS/s 下 1.75 MHz，而不是 1.5 MHz）。
+ *
+ * 运行中调用是安全的——`hackrf_set_baseband_filter_bandwidth` 只写 MAX2837 寄存器，
+ * 不重启数据流（SDR++ 也是热改的）。
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setBasebandFilter(JNIEnv*, jobject, jint hz) {
+    applyBasebandFilter((int)hz);
 }
 
 // ---------------------------------------------------------------- FFT
@@ -871,6 +921,22 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetHighPass(JNIEnv*, jobject, jint id
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetRds(JNIEnv*, jobject, jint id, jboolean on) {
     sdr::Engine::get().setVfoRds(id, on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetNfmLowPass(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoNfmLowPass(id, on == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetAgc(
+        JNIEnv*, jobject, jint id, jfloat attackMs, jfloat decayMs, jboolean carrierAgc) {
+    sdr::Engine::get().setVfoAgc(id, attackMs, decayMs, carrierAgc == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetCwTone(JNIEnv*, jobject, jint id, jfloat hz) {
+    sdr::Engine::get().setVfoCwTone(id, hz);
 }
 
 JNIEXPORT jstring JNICALL

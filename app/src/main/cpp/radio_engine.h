@@ -72,8 +72,26 @@ struct VfoParams {
     // ---- 以下四项对应 SDR++ WFM 解调器菜单里的勾选框（默认值与上游一致）----
     /** 立体声解码（关掉＝强制单声道，弱信号时更干净）。 */
     bool stereo = true;
-    /** 解调器内部 15 kHz 音频低通（上游 "Low Pass" 勾选框）。 */
+    /** 解调器内部 15 kHz 音频低通（上游 WFM/NFM 的 "Low Pass" 勾选框）。 */
     bool lowPass = true;
+    /**
+     * NFM 解调器内部低通（上游 NFM 的 "Low Pass"，默认开）。
+     *
+     * 与 [lowPass] 分开是因为两者默认值不同、语义也不同：WFM 的 15 kHz 低通是立体声
+     * 解码之后的音频低通；NFM 的这个是 FM 解调器输出端的低通，关掉会把 3 kHz 以上的
+     * 噪声全放出来（听起来"沙沙的更响"，但弱信号的可懂度反而可能变好）。
+     */
+    bool nfmLowPass = true;
+
+    // ---- AM / SSB / CW 的 AGC（上游每种解调器各有独立滑块，droidSDR 原来全部写死）----
+    /** AGC 攻击时间（毫秒），上游 1–200，AM/USB/LSB/DSB 默认 50，CW 默认 100。 */
+    float agcAttackMs = 50.0f;
+    /** AGC 释放时间（毫秒），上游 1–20，默认 5。 */
+    float agcDecayMs = 5.0f;
+    /** AM 载波 AGC（上游 "Carrier AGC"，默认关＝音频 AGC）。 */
+    bool carrierAgc = false;
+    /** CW 侧音频率（Hz），上游 250–1250，默认 800。 */
+    float cwToneHz = 800.0f;
     /** AF 链 300 Hz 高通。上游默认**关闭**，打开会削掉 200 Hz 以下，声音会明显变薄。 */
     bool highPass = false;
     /** RDS 解码（解调出 57 kHz 副载波上的差分数据）。WFM 默认开，节目名一出来就有内容。 */
@@ -141,6 +159,21 @@ public:
     void setVfoStereo(int id, bool on);
     /** WFM：解调器内部 15 kHz 音频低通（上游 "Low Pass"）。 */
     void setVfoLowPass(int id, bool on);
+    /**
+     * NFM：解调器内部低通（上游 NFM 菜单的 "Low Pass"）。
+     *
+     * 不重建链：`dsp::demod::FM::setLowPass()` 上游就是热改的，重建反而会有断音。
+     */
+    void setVfoNfmLowPass(int id, bool on);
+    /**
+     * AM/SSB/CW：AGC 时间常数与 AM 载波 AGC。
+     *
+     * 上游按"毫秒输入、内部换算成 attack/ifRate"的方式提供给解调器，
+     * 这里保持同一换算，避免两条路径的时间常数口径分叉。
+     */
+    void setVfoAgc(int id, float attackMs, float decayMs, bool carrierAgc);
+    /** CW：侧音频率（Hz）。 */
+    void setVfoCwTone(int id, float hz);
     /** 300 Hz 高通开关（上游默认关；打开会削低音）。 */
     void setVfoHighPass(int id, bool on);
     /** WFM：RDS 解码开关（重建该通道链，会建立 57 kHz 副载波支路）。 */

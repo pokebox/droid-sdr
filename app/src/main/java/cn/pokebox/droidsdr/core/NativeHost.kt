@@ -64,6 +64,11 @@ object SdrNative {
     external fun setVgaGain(db: Int)
     external fun setAmpEnable(on: Boolean)
     external fun setBiasTee(on: Boolean)
+    /**
+     * 模拟基带滤波器带宽。传 0 = Auto（按当前采样率由 libhackrf 计算）。
+     * 与 SDR++ `hackrf_source` 的 Bandwidth 下拉是同一个硬件设置。
+     */
+    external fun setBasebandFilter(hz: Int)
 
     // ---- FFT ----
     external fun setFftSize(n: Int): Int
@@ -177,6 +182,14 @@ object SdrNative {
     external fun vfoSetHighPass(id: Int, on: Boolean)
     /** RDS 解码。 */
     external fun vfoSetRds(id: Int, on: Boolean)
+
+    // ---- NFM / AM / SSB / CW 的解调器参数（对应 SDR++ radio 模块各模式菜单）----
+    /** NFM 解调器内部低通（热改，不重建链）。 */
+    external fun vfoSetNfmLowPass(id: Int, on: Boolean)
+    /** AM/SSB/CW 的 AGC：attack/decay 单位为毫秒；AM 另外可选载波 AGC。 */
+    external fun vfoSetAgc(id: Int, attackMs: Float, decayMs: Float, carrierAgc: Boolean)
+    /** CW 侧音频率（Hz，250–1250）。 */
+    external fun vfoSetCwTone(id: Int, hz: Float)
     /**
      * RDS 解出的内容，字段用 \u0001 分隔：
      * PS \u0001 RadioText \u0001 PI(hex) \u0001 PTY \u0001 有效位(ps|rt|pi|pty)。
