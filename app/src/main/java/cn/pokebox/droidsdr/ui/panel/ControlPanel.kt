@@ -373,8 +373,9 @@ private fun VfoChip(
         modifier = Modifier
             .height(32.dp)
             .background(if (editing) c.bgSelected else c.bgSurface, RoundedCornerShape(6.dp))
+            // 边框宽度恒定：改宽度会让 chip 尺寸变化，解锁/上锁时整条通道条会横向抖一下
             .border(
-                width = if (editing) 2.dp else 1.dp,
+                width = 1.5.dp,
                 color = when {
                     editing -> color                       // 可编辑：实色边框
                     selected -> c.borderSubtle
@@ -421,16 +422,15 @@ private fun VfoChip(
             color = if (selected) c.textSecondary else c.textTertiary,
             fontSize = 10.sp
         )
-        // 未解锁的通道：锁图标常显，删除也一并锁住（删通道比改参数更不可逆）
-        if (!editing) {
-            Spacer(Modifier.width(2.dp))
-            Icon(
-                Icons.Default.Lock,
-                contentDescription = "已锁定",
-                tint = c.textHint,
-                modifier = Modifier.size(11.dp)
-            )
-        }
+        // 锁图标**常驻**（只改透明度）：按条件插入/移除会让 chip 宽度变化，
+        // 解锁的瞬间整条通道条跟着挪，和面板的跳动是同一类问题。
+        Spacer(Modifier.width(2.dp))
+        Icon(
+            Icons.Default.Lock,
+            contentDescription = if (editing) "已解锁" else "已锁定",
+            tint = if (editing) color.copy(alpha = 0.9f) else c.textHint,
+            modifier = Modifier.size(11.dp)
+        )
         Box(
             modifier = Modifier
                 .size(24.dp)
@@ -478,36 +478,6 @@ fun VfoPanel(
     }
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
-        // 锁定提示放最上面：它解释"为什么点了没反应"，比任何参数都优先。
-        if (state.editingVfoId != vfo.id) {
-            val cc = SdrTheme.colors
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .background(cc.bgSurfaceRaised, RoundedCornerShape(8.dp))
-                    .border(1.dp, cc.borderSubtle, RoundedCornerShape(8.dp))
-                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = cc.textHint,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "通道 ${vfo.slot + 1} 已锁定，参数不可修改",
-                    style = SdrTheme.type.hint,
-                    color = cc.textHint,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = { controller.selectVfo(vfo.id) }) {
-                    Text("解锁", color = cc.accentPrimary, style = SdrTheme.type.controlLabel)
-                }
-            }
-        }
         // 发射放最上面：按住说话是最"即时"的动作，用户不看别的参数也要先能按到它。
         // 只在对讲类模式（NFM/WFM/AM/DSB）下出现——USB/LSB/CW/RAW 没有对应的调制器，
         // 显示一个必然失败的按钮比不显示更糟。
@@ -3027,11 +2997,9 @@ fun ValueSlider(
                 )
             )
         }
-        val tip = when {
-            !channelEditable -> "通道已锁定"
-            !enabled && disabledHint != null -> disabledHint
-            else -> hint
-        }
+        // 不要因为"锁定"替换提示文案：字符串长短变了会改行数、连带改变整块高度，
+        // 用户看到的就是"解锁一下，下面控件全跳位置"。锁定只体现在置灰与通道条图标上。
+        val tip = if (!enabled && disabledHint != null) disabledHint else hint
         if (tip != null) {
             Text(
                 tip,
