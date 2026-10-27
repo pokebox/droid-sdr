@@ -94,6 +94,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -2937,6 +2938,15 @@ fun CollapsibleSection(
  * [step] > 0 时在这里做量化：滑块只能停在 step 的整数倍上，
  * 这样"带宽调到 12.5k"、"增益调到偶数 dB"是靠手势本身做到的，不靠用户的手抖运气。
  */
+/**
+ * 当前通道是否可编辑。
+ *
+ * 锁定态下必须把滑块**真正禁用**：只靠控制器丢弃写入是错的——
+ * 滑块内部有自己的 local 状态，拖动时它照走，`value` 没变所以 `remember(value)` 也不重置，
+ * 松手后拇指就停在拖到的位置，解锁后与真实数值对不上。
+ */
+val LocalChannelEditable = staticCompositionLocalOf { true }
+
 @Composable
 fun ValueSlider(
     title: String,
@@ -2951,6 +2961,8 @@ fun ValueSlider(
 ) {
     val c = SdrTheme.colors
     var local by remember(value) { mutableFloatStateOf(value) }
+    val channelEditable = LocalChannelEditable.current
+    val on = enabled && channelEditable
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -2962,7 +2974,7 @@ fun ValueSlider(
             Text(
                 title,
                 style = SdrTheme.type.controlLabel,
-                color = if (enabled) c.textPrimary else c.textDisabled,
+                color = if (on) c.textPrimary else c.textDisabled,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -2970,7 +2982,7 @@ fun ValueSlider(
             Text(
                 label,
                 style = SdrTheme.type.controlValue,
-                color = if (enabled) c.textPrimary else c.textDisabled,
+                color = if (on) c.textPrimary else c.textDisabled,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 // Ellipsis 不是为了"让某个字号刚好通过"，而是让**任何**溢出都以 "…" 显形：
@@ -3003,7 +3015,11 @@ fun ValueSlider(
                     onChange(v)
                 },
                 valueRange = range,
-                enabled = enabled,
+                // 外部禁用（含"通道已锁定"）时真的禁用，不让拇指动
+                enabled = on,
+                // 松手时对齐到权威值：被拒绝或被父层夹取时自动回弹，
+                // 不会出现"滑块位置与数值对不上"
+                onValueChangeFinished = { local = value },
                 colors = SliderDefaults.colors(
                     thumbColor = c.accentPrimary,
                     activeTrackColor = c.accentPrimary,
@@ -3011,7 +3027,11 @@ fun ValueSlider(
                 )
             )
         }
-        val tip = if (!enabled && disabledHint != null) disabledHint else hint
+        val tip = when {
+            !channelEditable -> "通道已锁定"
+            !enabled && disabledHint != null -> disabledHint
+            else -> hint
+        }
         if (tip != null) {
             Text(
                 tip,

@@ -755,3 +755,28 @@ wfTop=485 h=1178 rows=692 n=512
 
 > 顺带一个边界：删掉正在编辑的通道会把 `editingVfoId` 复位成 -1，
 > 否则会留下一个指向不存在通道的 id —— 表现为"所有通道都锁着，但界面显示没锁"。
+
+### 第二轮：滑块还能拖（数值不变，位置却变了）
+
+用户实测：锁定时滑块**拇指照样能拖动**，只是数字不变；解锁后拇指位置和数值对不上。
+
+根因在 `ValueSlider` 自己的本地状态：
+
+```kotlin
+var local by remember(value) { mutableFloatStateOf(value) }   // 只在 value 变化时重置
+onValueChange = { local = v; onChange(v) }                    // 拖动改的是 local
+```
+
+控制器把写入丢掉了 → `value` 没变 → `remember(value)` 不重置 → `local` 停在拖到的位置。
+**"只靠控制器丢弃写入"这种做法本身就是错的**，UI 必须自己知道"现在不可改"。
+
+修法两层：
+
+1. `LocalChannelEditable`（CompositionLocal）由 `SdrScreen` 按
+   `editingVfoId == selectedVfo?.id` 下发，`ValueSlider` 读它把 `Slider(enabled=)` 真正关掉，
+   提示文字换成"通道已锁定"。抽屉里的全局滑块在 provider 之外，不受影响（已确认）。
+2. `Slider(onValueChangeFinished = { local = value })`：任何"写入被拒/被父层夹取"的情况
+   松手即回弹到权威值，位置与数值永远一致——这是防复发的兜底。
+
+真机验证：锁定态拖滑块 → 读数恒为 2.8、轨道整条变灰、拇指不动、提示"通道已锁定"；
+解锁后拖到右端 → 6.9，拇指约 83%，与 `(6.9-1.5)/6.5` 吻合。

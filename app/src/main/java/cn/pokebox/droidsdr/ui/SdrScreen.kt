@@ -34,6 +34,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +67,7 @@ import cn.pokebox.droidsdr.ui.drawer.UiPrefs
 import cn.pokebox.droidsdr.ui.panel.BookmarkPanel
 import cn.pokebox.droidsdr.ui.panel.FrequencyHeader
 import cn.pokebox.droidsdr.ui.panel.RecordPanel
+import cn.pokebox.droidsdr.ui.panel.LocalChannelEditable
 import cn.pokebox.droidsdr.ui.panel.VfoPanel
 import cn.pokebox.droidsdr.ui.panel.VfoStrip
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -411,7 +413,11 @@ private fun TabContent(
 ) {
     Box(modifier = modifier) {
         when (tab) {
-            0 -> VfoPanel(state, controller)
+            // 通道是否可编辑由这里下发：VfoPanel 里所有滑块都读这个值，
+            // 锁定态下真正禁用（不是"能拖但写不进去"）。
+            0 -> CompositionLocalProvider(
+                LocalChannelEditable provides (state.editingVfoId == state.selectedVfo?.id)
+            ) { VfoPanel(state, controller) }
             1 -> RecordPanel(state, controller)
             else -> BookmarkPanel(state, controller)
         }
