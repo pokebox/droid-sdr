@@ -457,7 +457,9 @@ fun SpectrumWaterfall(
                     val spanMs = (newest - oldest).coerceAtLeast(200L)
                     val stepMs = clockStepMs(spanMs)
                     val pxPerRow = wfH / rows            // 图像把 rows 槽拉到整个高度
-                    val firstValidY = wfTop + (rows - n) * pxPerRow   // 未填满时有效行贴在底部
+                    // 图像里**最新一行在最上方**（bitmap 行号随年龄递增，headState 每推一行自减），
+                    // 所以年龄越小的行 y 越小：顶部就是"此刻"，整幅图往下滚。
+                    // 第一版把"最旧在上"当成图像顺序，标签方向正好和瀑布相反——看的时候完全对不上。
                     val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
                     var lastBucket = Long.MIN_VALUE
                     var prevT = 0L
@@ -476,7 +478,11 @@ fun SpectrumWaterfall(
                         val boundary = bucket * stepMs
                         if (pt <= 0L || boundary !in (pt + 1)..t) continue
                         val frac = (boundary - pt).toFloat() / (t - pt).toFloat()
-                        val y = firstValidY + (p - 1 + 0.5f + frac) * pxPerRow
+                        // p 越大越新、y 越小；边界夹在 p-1（更旧，更靠下）与 p 之间，
+                        // 所以从 p-1 的 y 往上走 frac 个行高
+                        val age = (n - 1 - p).toFloat()
+                        val y = wfTop + (age + 1.5f - frac) * pxPerRow
+                        if (y < wfTop + 4f || y > h - 2f) continue
                         if (y < wfTop + 4f || y > h - 2f) continue
                         val txt = clockFmt.format(java.util.Date(boundary))
                         val lay = textMeasurer.measure(txt, labelStyle)
