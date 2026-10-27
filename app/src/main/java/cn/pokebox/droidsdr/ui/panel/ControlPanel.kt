@@ -381,14 +381,26 @@ private fun VfoChip(
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
-        if (vfo.recording) {
-            // 录制中：红点常亮。多通道各自独立，没在录的通道不显示。
+        // 状态点：绿=在发声，黄=在录制。两个都可同时出现；都不满足就什么都不显示
+        // （禁音或静噪关断）。多通道时这是唯一能看出"另外几路有没有在响"的地方，
+        // 所以**不看 selected**——未选中的通道照样要有。
+        val rfSqOn = vfo.rfSquelchDb > -119f
+        val rfSqClosed = rfSqOn && vfo.rfLevelDb < vfo.rfSquelchDb
+        val audible = !vfo.muted && !rfSqClosed && vfo.levelDb > -80f
+        if (audible || vfo.recording) {
             Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier
-                    .size(6.dp)
-                    .background(c.danger, CircleShape)
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (audible) {
+                    AudioDot(vfo.levelDb)
+                }
+                if (vfo.recording) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .background(c.warning, CircleShape)
+                    )
+                }
+            }
         }
         Spacer(Modifier.width(4.dp))
         Text(vfo.mode.label, color = if (selected) c.textPrimary else c.textSecondary, fontSize = 11.sp)
@@ -398,10 +410,6 @@ private fun VfoChip(
             color = if (selected) c.textSecondary else c.textTertiary,
             fontSize = 10.sp
         )
-        if (selected && vfo.levelDb > -80f) {
-            Spacer(Modifier.width(4.dp))
-            LevelDot(vfo.levelDb)
-        }
         Box(
             modifier = Modifier
                 .size(24.dp)
@@ -418,22 +426,15 @@ private fun VfoChip(
     }
 }
 
-/** 录音时的小电平点：比数字快，一眼能看出"这一路有没有在响"。 */
+/** 声道圆点：绿色表示这一路正在出声，亮度随电平走（弱信号偏暗，强信号发亮）。 */
 @Composable
-private fun LevelDot(db: Float) {
+private fun AudioDot(db: Float) {
     val c = SdrTheme.colors
     val v = normalizeDb(db, -70f, -10f)
     Box(
         modifier = Modifier
             .size(6.dp)
-            .background(
-                when {
-                    v > 0.85f -> c.danger
-                    v > 0.4f -> c.success
-                    else -> c.textTertiary
-                },
-                RoundedCornerShape(3.dp)
-            )
+            .background(c.success.copy(alpha = 0.35f + 0.65f * v), CircleShape)
     )
 }
 
