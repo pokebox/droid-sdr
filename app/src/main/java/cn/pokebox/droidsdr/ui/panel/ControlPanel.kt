@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
@@ -333,7 +334,8 @@ fun VfoStrip(
             VfoChip(
                 vfo = v,
                 selected = v.id == state.selectedVfoId,
-                onClick = { controller.selectVfo(v.id) },
+                editing = v.id == state.editingVfoId,
+                onClick = { controller.toggleEditingVfo(v.id) },
                 onRemove = { controller.removeVfo(v.id) }
             )
         }
@@ -357,7 +359,10 @@ fun VfoStrip(
 @Composable
 private fun VfoChip(
     vfo: VfoState,
+    /** 面板里显示的是它（不一定可编辑）。 */
     selected: Boolean,
+    /** 它是当前"解锁可改"的那一个。 */
+    editing: Boolean,
     onClick: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -366,10 +371,14 @@ private fun VfoChip(
     Row(
         modifier = Modifier
             .height(32.dp)
-            .background(if (selected) c.bgSelected else c.bgSurface, RoundedCornerShape(6.dp))
+            .background(if (editing) c.bgSelected else c.bgSurface, RoundedCornerShape(6.dp))
             .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) color else c.borderSubtle,
+                width = if (editing) 2.dp else 1.dp,
+                color = when {
+                    editing -> color                       // 可编辑：实色边框
+                    selected -> c.borderSubtle
+                    else -> c.borderSubtle.copy(alpha = 0.6f)
+                },
                 shape = RoundedCornerShape(6.dp)
             )
             .clickable(onClick = onClick)
@@ -411,16 +420,26 @@ private fun VfoChip(
             color = if (selected) c.textSecondary else c.textTertiary,
             fontSize = 10.sp
         )
+        // 未解锁的通道：锁图标常显，删除也一并锁住（删通道比改参数更不可逆）
+        if (!editing) {
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = "已锁定",
+                tint = c.textHint,
+                modifier = Modifier.size(11.dp)
+            )
+        }
         Box(
             modifier = Modifier
                 .size(24.dp)
-                .clickable(enabled = selected) { onRemove() },
+                .clickable(enabled = editing) { onRemove() },
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 Icons.Default.Close,
                 contentDescription = "删除",
-                tint = if (selected) c.textTertiary else Color.Transparent,
+                tint = if (editing) c.textTertiary else Color.Transparent,
                 modifier = Modifier.size(13.dp)
             )
         }
@@ -458,6 +477,36 @@ fun VfoPanel(
     }
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
+        // 锁定提示放最上面：它解释"为什么点了没反应"，比任何参数都优先。
+        if (state.editingVfoId != vfo.id) {
+            val cc = SdrTheme.colors
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(cc.bgSurfaceRaised, RoundedCornerShape(8.dp))
+                    .border(1.dp, cc.borderSubtle, RoundedCornerShape(8.dp))
+                    .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = null,
+                    tint = cc.textHint,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "通道 ${vfo.slot + 1} 已锁定，参数不可修改",
+                    style = SdrTheme.type.hint,
+                    color = cc.textHint,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { controller.selectVfo(vfo.id) }) {
+                    Text("解锁", color = cc.accentPrimary, style = SdrTheme.type.controlLabel)
+                }
+            }
+        }
         // 发射放最上面：按住说话是最"即时"的动作，用户不看别的参数也要先能按到它。
         // 只在对讲类模式（NFM/WFM/AM/DSB）下出现——USB/LSB/CW/RAW 没有对应的调制器，
         // 显示一个必然失败的按钮比不显示更糟。

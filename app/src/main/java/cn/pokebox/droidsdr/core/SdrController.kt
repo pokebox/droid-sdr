@@ -360,6 +360,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 与 SDR++ 的调谐手感冲突。要避 DC 应当去调模拟带宽/换频点，而不是偷偷挪。
      */
     fun setVfoFreq(id: Int, hz: Long, snap: Boolean = true, autoMode: Boolean = true) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val target = clampHz(
@@ -514,6 +515,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 设置某条通道的调谐粒度（会顺带把当前频率对齐到新网格）。 */
     fun setVfoStep(id: Int, hz: Long) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val step = hz.coerceAtLeast(1L)
@@ -639,7 +641,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
             rfSquelchDb = settings.lastRfSquelchDb
         )
-        _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id)
+        _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id, editingVfoId = id)
         applyVfoSettings(vfo)
         // 通道数量变了要落盘，否则下次启动只恢复"上次关掉前存过的那一份"
         persist()
@@ -656,6 +658,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(
             vfos = left,
             selectedVfoId = sel,
+            // 删掉的就是正在编辑的那个 → 回到"全部锁定"，绝不能留一个指向空气的 id
+            editingVfoId = if (st.editingVfoId == id) -1 else st.editingVfoId,
             channelRec = if (st.channelRec.vfoId == id) {
                 st.channelRec.copy(active = false, elapsedMs = 0L)
             } else st.channelRec
@@ -663,13 +667,42 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * 选中通道，并把它设为**可编辑**。
+     *
+     * 语义：选中 = 解锁。凡是"用户明确指向某个通道"的动作（点通道条、点频谱上的标记、
+     * 新建、恢复快照）都走这里，所以这些入口之后立刻就能拖动。
+     */
     fun selectVfo(id: Int) {
         val st = _uiState.value
         if (st.vfos.none { it.id == id }) return
-        _uiState.value = st.copy(selectedVfoId = id)
+        _uiState.value = st.copy(selectedVfoId = id, editingVfoId = id)
     }
 
+    /**
+     * 通道条上的点击：点未解锁的 → 解锁它（其余自动锁定）；
+     * 点已解锁的同一个 → 取消解锁（全部锁定），但面板仍显示它，方便对照参数。
+     */
+    fun toggleEditingVfo(id: Int) {
+        val st = _uiState.value
+        if (st.vfos.none { it.id == id }) return
+        _uiState.value = if (st.editingVfoId == id) {
+            st.copy(editingVfoId = -1, selectedVfoId = id)
+        } else {
+            st.copy(editingVfoId = id, selectedVfoId = id)
+        }
+    }
+
+    /** 轻提示。锁定态下被拦住的操作用它告诉用户为什么没反应。 */
+    fun toast(msg: String) {
+        android.widget.Toast.makeText(getApplication(), msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** 该通道当前是否可编辑。锁定态下所有参数改动都必须先过这一关。 */
+    fun canEdit(vfoId: Int): Boolean = _uiState.value.editingVfoId == vfoId
+
     fun setVfoMode(id: Int, mode: DemodMode) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = mode.defaultBw.coerceIn(mode.minBw, mode.maxBw)
@@ -705,6 +738,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoBandwidth(id: Int, hz: Int) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = hz.coerceIn(vfo.mode.minBw, vfo.mode.maxBw)
@@ -715,6 +749,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoVolume(id: Int, v: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(volume = v) else it })
         if (SdrNative.available) SdrNative.vfoSetVolume(id, v)
@@ -722,6 +757,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoSquelch(id: Int, db: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(squelchDb = db) else it })
         if (SdrNative.available) SdrNative.vfoSetSquelch(id, db)
@@ -736,6 +772,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 这是对讲机的手感。
      */
     fun setVfoRfSquelch(id: Int, db: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         // 上限到 0 dB：强信号下门限要能设到信号之上，否则永远关不住
         val v = db.coerceIn(-120f, 0f)
@@ -1347,6 +1384,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 扬声器输出延迟（毫秒）。0 = 关闭，>0 时夹到 10~20000。只影响播放，录音不受影响。 */
     fun setVfoDelay(id: Int, ms: Int) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val clamped = if (ms <= 0) 0 else ms.coerceIn(10, 20_000)
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(delayMs = clamped) else it })
@@ -1355,6 +1393,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoMuted(id: Int, muted: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(muted = muted) else it })
         if (SdrNative.available) SdrNative.vfoSetMuted(id, muted)
@@ -1485,6 +1524,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoDeempMode(id: Int, mode: Int) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(deempMode = mode) else it })
         if (SdrNative.available) SdrNative.vfoSetDeempMode(id, mode)
@@ -1498,6 +1538,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 所以必须重建 native 通道；强度只是参数，但一并重建最省事。
      */
     fun setVfoNoiseBlanker(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(noiseBlanker = on) else it })
@@ -1506,6 +1547,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoNoiseBlankerLevel(id: Int, level: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val v = level.coerceIn(1.5f, 8f)
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
@@ -1516,6 +1558,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 通道配色。只影响界面，不动 native。 */
     fun setVfoColor(id: Int, index: Int) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(colorIndex = index) else it })
         persist()
@@ -1551,6 +1594,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     // ---- WFM 解码选项。四项都要重建 native 链（解调器把它们做进了构造函数）----
 
     fun setVfoStereo(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(stereo = on) else it })
         if (SdrNative.available) SdrNative.vfoSetStereo(id, on)
@@ -1558,6 +1602,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoLowPass(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(lowPass = on) else it })
         if (SdrNative.available) SdrNative.vfoSetLowPass(id, on)
@@ -1565,6 +1610,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoHighPass(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(highPass = on) else it })
         if (SdrNative.available) SdrNative.vfoSetHighPass(id, on)
@@ -1575,6 +1621,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** NFM 低通：热改，不重建链，可以边听边比较。 */
     fun setVfoNfmLowPass(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(nfmLowPass = on) else it })
         if (SdrNative.available) SdrNative.vfoSetNfmLowPass(id, on)
@@ -1583,6 +1630,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** AGC 攻击时间（毫秒）。上游范围 1–200。 */
     fun setVfoAgcAttack(id: Int, ms: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val v = ms.coerceIn(1f, 200f)
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
@@ -1593,6 +1641,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** AGC 释放时间（毫秒）。上游范围 1–20。 */
     fun setVfoAgcDecay(id: Int, ms: Float) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val v = ms.coerceIn(1f, 20f)
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
@@ -1603,6 +1652,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** AM 载波 AGC。 */
     fun setVfoCarrierAgc(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(carrierAgc = on) else it })
@@ -1612,6 +1662,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** CW 侧音（Hz）。上游 250–1250。 */
     fun setVfoCwTone(id: Int, hz: Int) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         val v = hz.coerceIn(250, 1250)
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(cwToneHz = v) else it })
@@ -1620,6 +1671,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun setVfoRds(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(
             vfos = st.vfos.map {
@@ -2003,6 +2055,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun startScan() {
         val st0 = _uiState.value
         val vfo0 = st0.selectedVfo ?: return
+        if (!canEdit(vfo0.id)) {
+            toast("通道已锁定：先在下方选中通道，再开始扫描")
+            return
+        }
         if (scanJob?.isActive == true) return
         val (s0, e0) = scanRange(st0)
         val cfg = st0.scanner.copy(startHz = s0, endHz = e0)
@@ -2023,6 +2079,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     val s = _uiState.value
                     val v = s.selectedVfo ?: break
                     if (s.connection != ConnectionState.Connected) break
+                    // 扫描中把通道锁上 → 立刻停：锁定语义是"别再动这个通道"
+                    if (!canEdit(v.id)) break
                     val c = s.scanner
                     // 每轮都强制一次调谐，保证界面上看到的频率就是正在测的那个
                     setVfoFreq(v.id, current, snap = false, autoMode = false)
@@ -2588,6 +2646,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun recallBookmark(b: Bookmark): Boolean {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
+        if (!canEdit(vfo.id)) {
+            toast("通道已锁定：先在下方选中通道，再应用书签")
+            return false
+        }
         // 跳转前记一笔：撤销要能把频率、模式**和带宽**一起还原
         lastRecall = vfo.freqHz to vfo.mode
         lastRecallBandwidth = vfo.bandwidthHz

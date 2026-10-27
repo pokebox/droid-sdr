@@ -230,6 +230,8 @@ fun SpectrumWaterfall(
                         var bwGrab: VfoState? = null
                         if (!inHeader && grabbed == null) {
                             for (v in st.vfos) {
+                                // 锁定的通道不参与带宽拖拽
+                                if (v.id != st.editingVfoId) continue
                                 val loX = xOf(v.passbandLowHz)
                                 val hiX = xOf(v.passbandHighHz)
                                 if (hiX - loX < 40.dp.toPx()) continue
@@ -246,8 +248,17 @@ fun SpectrumWaterfall(
                             if (bwGrab != null) { grabbed = bwGrab }
                         }
 
-                        var tuningId = grabbed?.id ?: st.selectedVfo?.id ?: -1
-                        if (inHeader) tuningId = -1
+                        // 调谐目标只能是"已解锁"的通道：锁定态下拖频谱什么都不动。
+                        // 抓到一个锁定通道时也不调它——第一次点它只是解锁（见下面的 selectVfo）。
+                        val editableId = st.editingVfoId
+                        var tuningId = -1
+                        if (!inHeader) {
+                            tuningId = if (grabbed != null) {
+                                if (grabbed.id == editableId) grabbed.id else -1
+                            } else {
+                                editableId            // -1 = 全部锁定 → 不响应
+                            }
+                        }
                         var multi = false
                         var moved = 0f
                         var lastHaptic = 0L
@@ -329,9 +340,8 @@ fun SpectrumWaterfall(
                                     when {
                                         bk != null -> controller.recallBookmark(bk)
                                         grabbed != null -> controller.selectVfo(grabbed.id)
-                                        else -> st.selectedVfo?.let {
-                                            controller.setVfoFreq(it.id, hzAt(down.position.x))
-                                        }
+                                        else -> st.vfos.firstOrNull { it.id == st.editingVfoId }
+                                            ?.let { controller.setVfoFreq(it.id, hzAt(down.position.x)) }
                                     }
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }

@@ -695,6 +695,15 @@ data class SdrUiState(
     val view: ViewState = ViewState(),
     val vfos: List<VfoState> = emptyList(),
     val selectedVfoId: Int = -1,
+    /**
+     * 当前**可编辑**的通道（-1 = 全部锁定）。
+     *
+     * 与 [selectedVfoId] 分开：选中决定面板显示谁，可编辑决定"谁能被改"。
+     * 锁定态下频谱拖动、通带边缘拖拽、面板控件一律不生效——
+     * 缩放瀑布时手指蹭到频谱就把频率带走，是最容易发生也最难察觉的误操作。
+     * 不持久化：每次启动都是全部锁定。
+     */
+    val editingVfoId: Int = -1,
     val display: DisplayConfig = DisplayConfig(),
     val recording: RecordingState = RecordingState(),
     val bookmarks: List<Bookmark> = emptyList(),
