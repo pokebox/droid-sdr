@@ -183,6 +183,9 @@ data class ChartColors(
     val fftHold: Color = Color(0xB3FFD166),
     /** 书签叠加。SDR++ 用纯黄，这里压暗一点免得盖过 VFO 的橙色。 */
     val bookmark: Color = Color(0xCCFFD54F),
+    /** 瀑布左侧时间刻度：文字与刻度线。半透明，不压过瀑布本身的数据。 */
+    val timeAxisText: Color = Color(0xE6E6EDF3),
+    val timeAxisTick: Color = Color(0x99FFFFFF),
     val grid: Color = Color(0x24FFFFFF),
     val rulerTick: Color = Color(0xFF3D4855),
     val threshold: Color = Color(0xFF78838F),

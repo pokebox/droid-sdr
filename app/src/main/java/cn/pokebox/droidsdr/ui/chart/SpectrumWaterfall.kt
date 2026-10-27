@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -133,6 +134,9 @@ fun SpectrumWaterfall(
         // 所以用一个自增计数当作失效信号，绘制阶段读它。
         val waterfallImage = remember(waterfallBmp) { waterfallBmp.asImageBitmap() }
         var rowSeq by remember(waterfallBmp) { mutableIntStateOf(0) }
+        // 实测瀑布行速率（行/秒）。时间刻度必须用它，不能用配置的帧率：
+        // 掉帧时两者会差出一大截，刻度就会报错"多久之前"。
+        var rowsPerSec by remember { mutableFloatStateOf(0f) }
 
         val lut = remember(colormap) { Colormaps.lut(colormap) }
         val pixels = remember(bmpW) { IntArray(bmpW) }
@@ -148,6 +152,8 @@ fun SpectrumWaterfall(
             }
             headState[0] = 0
             var lastPushed = waterfall.totalPushed
+            var markPushed = lastPushed
+            var markNanos = System.nanoTime()
             while (true) {
                 withFrameNanos {
                     val pushed = waterfall.totalPushed
@@ -165,6 +171,15 @@ fun SpectrumWaterfall(
 
                         lastPushed = pushed
                         rowSeq++
+
+                        // 每 2 秒结算一次实测速率
+                        val now = System.nanoTime()
+                        val dt = (now - markNanos) / 1e9
+                        if (dt >= 2.0) {
+                            rowsPerSec = ((pushed - markPushed) / dt).toFloat()
+                            markPushed = pushed
+                            markNanos = now
+                        }
                     }
                 }
             }
@@ -434,6 +449,41 @@ fun SpectrumWaterfall(
                         dstSize = IntSize(dstW, head),
                         filterQuality = FilterQuality.Low
                     )
+                }
+            }
+
+            // 时间刻度：左侧「多久之前」。上游没有这个，是 droidSDR 自己加的。
+            if (st.display.waterfallTimeAxis && rowsPerSec > 0.2f) {
+                val h = size.height
+                val wfH = h - wfTop
+                val maxAge = rows / rowsPerSec                 // 整条瀑布覆盖多少秒
+                val step = niceTimeStep(maxAge)
+                val pxPerSec = wfH / maxAge
+                val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
+                var t = step
+                while (t <= maxAge) {
+                    val y = h - t * pxPerSec
+                    if (y > wfTop + 6f) {
+                        drawLine(
+                            color = chart.timeAxisTick,
+                            start = Offset(0f, y),
+                            end = Offset(6.dp.toPx(), y),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        val txt = if (t >= 60f) "-${(t / 60f).toInt()}m" else "-${t.toInt()}s"
+                        val lay = textMeasurer.measure(txt, labelStyle)
+                        // 先垫一层半透明底：瀑布本身很亮，纯文字会读不出来
+                        drawRect(
+                            color = chart.canvasBg.copy(alpha = 0.55f),
+                            topLeft = Offset(6.dp.toPx(), y - lay.size.height / 2f - 1f),
+                            size = Size(lay.size.width + 4f, lay.size.height + 2f)
+                        )
+                        drawText(
+                            lay,
+                            topLeft = Offset(8.dp.toPx(), y - lay.size.height / 2f)
+                        )
+                    }
+                    t += step
                 }
             }
 
@@ -722,4 +772,18 @@ private fun DrawScope.drawBandPlan(
         }
     }
     drawLine(Color(0xFF000000).copy(alpha = 0.6f), Offset(0f, top + height), Offset(w, top + height), 1f)
+}
+
+/**
+ * 时间刻度的步进：从固定的梯子里挑，保证标签数不超过 4 且都用整数秒/分表示。
+ *
+ * 不用"1/2/5 × 10ⁿ"自动推：那样会出现 6.25、12.5 这种刻度，
+ * 一秒一秒看瀑布的人不需要这种精度，反而是负担。
+ */
+private val TIME_STEPS = floatArrayOf(1f, 2f, 5f, 10f, 15f, 30f, 60f, 120f, 300f, 600f)
+
+private fun niceTimeStep(maxAgeSec: Float): Float {
+    val target = maxAgeSec / 4f
+    for (s in TIME_STEPS) if (s >= target) return s
+    return TIME_STEPS.last()
 }

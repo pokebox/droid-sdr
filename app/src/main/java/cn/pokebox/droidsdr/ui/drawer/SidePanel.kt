@@ -392,6 +392,13 @@ fun ControlSidePanel(
                 labelOf = { when (it) { 0 -> "自动"; 1 -> "Hz"; 2 -> "kHz"; else -> "MHz" } },
                 hint = "自动＝跨度大用 MHz、小用 kHz（与上游一致）"
             ) { controller.setFreqUnit(it) }
+
+            Spacer(Modifier.height(6.dp))
+            ToggleLine(
+                title = "瀑布时间刻度",
+                subtitle = "左侧标出「多久之前」，按实测行速率算",
+                checked = state.display.waterfallTimeAxis
+            ) { controller.setWaterfallTimeAxis(it) }
         }
 
         ScannerSection(state, controller)
@@ -728,8 +735,11 @@ private fun ToggleLine(
 ) {
     val c = SdrTheme.colors
     Row(
+        // 整行可点：之前只有右侧那个 Switch 能点，标题区按下去没反应，
+        // 和面板里其它开关行（噪声抑制等）的行为不一致。
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(enabled = enabled) { onChange(!checked) }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

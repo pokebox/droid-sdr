@@ -427,7 +427,14 @@ data class DisplayConfig(
      * 自动时按步进选（跨度大就 MHz、小就 kHz），这也是上游的行为；
      * 强制单位是为了截图对照和"只想看 kHz"的场景。
      */
-    val freqUnit: Int = 0
+    val freqUnit: Int = 0,
+    /**
+     * 瀑布左侧的时间刻度（"多久之前"）。
+     *
+     * 上游**没有**这个东西（waterfall 里没有任何时间字段），这是 droidSDR 自己加的：
+     * 看间歇信号时，"这条亮线是 5 秒前还是 50 秒前"直接决定要不要继续等。
+     */
+    val waterfallTimeAxis: Boolean = true
 ) {
     /** 实际用于绘制的下限：自动量程跟噪声底，否则用用户拖的 Min。 */
     val effFloorDb: Float get() = if (autoRange) floorDb else minDb

@@ -135,6 +135,11 @@ class Settings(context: Context) {
         get() = sp.getLong("tuningOffset", 0L)
         set(v) = sp.edit().putLong("tuningOffset", v).apply()
 
+    /** 瀑布时间刻度开关。 */
+    var waterfallTimeAxis: Boolean
+        get() = sp.getBoolean("wfTimeAxis", true)
+        set(v) = sp.edit().putBoolean("wfTimeAxis", v).apply()
+
     /** 频率刻度单位：0=自动 1=Hz 2=kHz 3=MHz。 */
     var freqUnit: Int
         get() = sp.getInt("freqUnit", 0)
@@ -312,6 +317,7 @@ class Settings(context: Context) {
         sp.putFloat("displayMinDb", state.display.minDb)
         sp.putInt("bookmarkMode", state.display.bookmarkMode)
         sp.putInt("freqUnit", state.display.freqUnit)
+        sp.putBoolean("wfTimeAxis", state.display.waterfallTimeAxis)
         sp.putLong("tuningOffset", state.source.tuningOffsetHz)
         sp.putBoolean("chRecMono", state.channelRec.mono)
         sp.putBoolean("chRecSkipSilence", state.channelRec.skipSilence)
@@ -378,7 +384,8 @@ class Settings(context: Context) {
                 maxDb = displayMaxDb,
                 minDb = displayMinDb,
                 bookmarkMode = bookmarkMode,
-                freqUnit = freqUnit
+                freqUnit = freqUnit,
+                waterfallTimeAxis = waterfallTimeAxis
             ),
             scanner = ScannerConfig(
                 startHz = scanStartHz,

@@ -1521,6 +1521,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** 瀑布时间刻度开关。 */
+    fun setWaterfallTimeAxis(on: Boolean) {
+        val st = _uiState.value
+        _uiState.value = st.copy(display = st.display.copy(waterfallTimeAxis = on))
+        persist()
+    }
+
     /** 频率刻度单位：0=自动 1=Hz 2=kHz 3=MHz。 */
     fun setFreqUnit(unit: Int) {
         val st = _uiState.value
