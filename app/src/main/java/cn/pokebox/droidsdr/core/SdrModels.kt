@@ -689,6 +689,13 @@ data class TxState(
 /** 顶层 UI 状态。所有可变字段通过 copy 更新，保证 Compose 能正确触发重组。 */
 data class SdrUiState(
     val connection: ConnectionState = ConnectionState.Disconnected,
+    /**
+     * ADS-B 解调是否在跑。
+     *
+     * 它不是一条 VFO：ADS-B 占满整个 2 MSPS 带宽，所有音频通道都收不到东西。
+     * 界面上要把顶部频率换成 1090 MHz，否则"顶部 433.7 / 频谱 1089–1091M"自相矛盾。
+     */
+    val adsbMode: Boolean = false,
     val connectionError: ConnectionError? = null,
     val source: SourceConfig = SourceConfig(),
     val hwCenterHz: Long = 100_000_000L,

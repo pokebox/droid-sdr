@@ -702,11 +702,25 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun toggleEditingVfo(id: Int) {
         val st = _uiState.value
-        if (st.vfos.none { it.id == id }) return
-        _uiState.value = if (st.editingVfoId == id) {
-            st.copy(editingVfoId = -1, selectedVfoId = id)
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+
+        // 通道的调谐点落在当前跨度之外时，先把瀑布搬过去。
+        // 否则点了只是"选中"，频谱上依然看不到它 —— 用户会以为点击没生效。
+        if (vfo.freqHz < st.view.startHz || vfo.freqHz > st.view.endHz) {
+            val placed = placeCenterTuning(st, vfo.freqHz)
+            _uiState.value = st.copy(
+                hwCenterHz = placed.hwCenter,
+                view = ViewState(placed.viewCenter, st.view.spanHz)
+            )
+            pushCenter(placed.hwCenter)
+            persist()
+        }
+
+        val cur = _uiState.value
+        _uiState.value = if (cur.editingVfoId == id) {
+            cur.copy(editingVfoId = -1, selectedVfoId = id)
         } else {
-            st.copy(editingVfoId = id, selectedVfoId = id)
+            cur.copy(editingVfoId = id, selectedVfoId = id)
         }
     }
 
@@ -1796,6 +1810,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     val adsb = AdsbEngine()
 
     /**
+     * 进入 ADS-B 之前的通道静音状态。
+     *
+     * 进 ADS-B 会把所有通道静音（它们的调谐点都在带外，出声只有噪声）。
+     * 退出时必须**还原**而不是一律取消静音 —— 用户本来静音的那几路不该被打开。
+     */
+    private var mutedBeforeAdsb: Map<Int, Boolean>? = null
+
+    /**
+     * 进入 ADS-B 之前的射频状态（信号源配置 / 硬件中心 / 视图）。
+     *
+     * 退出时**必须整套还原**：只清 adsbMode 的话，顶部回到 433.7 而频谱还停在
+     * 1089–1091 MHz —— 那是比不还原更让人困惑的状态。
+     */
+    private var rfBeforeAdsb: Triple<SourceConfig, Long, ViewState>? = null
+
+    /**
      * 一键切到 ADS-B 模式并开始解码。
      *
      * 这几个参数不是随手定的：
@@ -1813,6 +1843,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
+        mutedBeforeAdsb = st.vfos.associate { it.id to it.muted }
+        rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         _uiState.value = st.copy(
             source = st.source.copy(
                 sampleRateHz = ADSB_SAMPLE_RATE,
@@ -1823,7 +1855,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             ),
             hwCenterHz = ADSB_FREQ_HZ,
             view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
-            vfos = st.vfos.map { it.copy(muted = true) }
+            vfos = st.vfos.map { it.copy(muted = true) },
+            adsbMode = true
         )
         persist()
         if (SdrNative.available) {
@@ -1847,7 +1880,46 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 解码开关（关掉只停解调支路，不动频谱与音频）。 */
     fun setAdsbEnabled(on: Boolean) {
-        if (on) enterAdsbMode() else adsb.stop()
+        if (on) {
+            enterAdsbMode()
+        } else {
+            adsb.stop()
+            val restore = mutedBeforeAdsb
+            mutedBeforeAdsb = null
+            val st = _uiState.value
+            val vfos = if (restore == null) {
+                st.vfos
+            } else {
+                st.vfos.map { v -> v.copy(muted = restore[v.id] ?: v.muted) }
+            }
+            val rf = rfBeforeAdsb
+            rfBeforeAdsb = null
+            _uiState.value = if (rf == null) {
+                st.copy(adsbMode = false, vfos = vfos)
+            } else {
+                st.copy(
+                    adsbMode = false,
+                    vfos = vfos,
+                    source = rf.first,
+                    hwCenterHz = rf.second,
+                    view = rf.third
+                )
+            }
+            if (SdrNative.available) {
+                vfos.forEach { runCatching { SdrNative.vfoSetMuted(it.id, it.muted) } }
+                // 射频参数按进入前的值整套下发：采样率/抽取/增益/中心频率
+                rf?.let { (src, center, _) ->
+                    runCatching {
+                        SdrNative.setSampleRate(src.sampleRateHz)
+                        SdrNative.setDecimation(src.decimation)
+                        SdrNative.setLnaGain(src.lnaGainDb)
+                        SdrNative.setVgaGain(src.vgaGainDb)
+                        SdrNative.setAmpEnable(src.ampEnabled)
+                        SdrNative.setCenterFrequency(center)
+                    }
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- 信号源
@@ -2508,6 +2580,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         adsb.clear()
         val cur = _uiState.value
         _uiState.value = cur.copy(
+            adsbMode = false,
             connection = ConnectionState.Disconnected,
             recording = RecordingState(),
             vfos = emptyList(),
@@ -2878,8 +2951,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         /** 瀑布保留行数上限（像素高度由视图决定，这里只是上限）。 */
         const val WATERFALL_ROWS = 512
 
-        /** 同时解码的 VFO 上限。 */
-        const val MAX_VFOS = 6
+        /**
+         * 通道数上限。
+         *
+         * 每条通道在 native 侧都是一整套解调线程（VFO + 解调器 + 重采样），
+         * 50 条是"能加"的上限，不是"都跑得动"的推荐值 —— 实际同时开到十几条
+         * 就该看 CPU 了。
+         */
+        const val MAX_VFOS = 50
 
         /** ADS-B 载波频率（1090 MHz，全球统一）。 */
         const val ADSB_FREQ_HZ = 1_090_000_000L

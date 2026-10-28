@@ -2,6 +2,11 @@ package cn.pokebox.droidsdr.ui.panel
 
 import android.Manifest
 import android.content.Context
+import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -11,10 +16,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,11 +29,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Flight
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -36,16 +43,22 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +73,7 @@ import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -424,6 +438,9 @@ private fun DetailRow(label: String, value: String) {
  *
  * 半径按"最远的一架飞机"自适应，下限 20 km —— 附近只有一架飞机时，
  * 固定标尺会把它顶到圆环边上，看不出远近。
+ *
+ * 支持两种朝向：**跟随手机**（屏幕上边 = 手机指向的方位）与**北向上**。
+ * 前者看"我面前这架飞机在哪"，后者看"全局态势"，各有用途，所以做成可切。
  */
 @Composable
 private fun RadarView(adsb: AdsbState, modifier: Modifier = Modifier) {
@@ -432,49 +449,193 @@ private fun RadarView(adsb: AdsbState, modifier: Modifier = Modifier) {
     val ringColor = c.borderSubtle
     val axisColor = c.borderSubtle
 
+    // 没有磁力计/旋转矢量传感器的机器上 heading 一直是 null，自然退回北向上
+    val headingState = rememberDeviceHeading()
+    var followDevice by rememberSaveable { mutableStateOf(true) }
+
     val maxKm = max(adsb.maxDistanceKm ?: 20.0, 20.0)
+    val plane = remember { aircraftPath(1f) }
 
     Column(modifier = modifier) {
-        Canvas(modifier = Modifier.fillMaxWidth().height(112.dp)) {
-            val cx = size.width / 2f
-            val cy = size.height / 2f
-            val radius = min(cx, cy) - 4.dp.toPx()
+        Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                // 在 draw 里读 heading：传感器 16 Hz 更新时只触发重绘，不会重组整个面板
+                val follow = followDevice && headingState.value != null
+                val heading = if (follow) headingState.value ?: 0f else 0f
 
-            // 三圈刻度 + 十字
-            for (i in 1..3) {
-                drawCircle(
-                    color = ringColor,
-                    radius = radius * i / 3f,
-                    center = Offset(cx, cy),
-                    style = Stroke(width = 1.dp.toPx())
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val radius = min(cx, cy) - 14.dp.toPx()
+
+                // 整张图逆时针转 heading：手机朝东时，东边的飞机就转到了屏幕上方
+                withTransform({ rotate(-heading, Offset(cx, cy)) }) {
+                    for (i in 1..3) {
+                        drawCircle(
+                            color = ringColor,
+                            radius = radius * i / 3f,
+                            center = Offset(cx, cy),
+                            style = Stroke(width = 1.dp.toPx())
+                        )
+                    }
+                    drawLine(axisColor, Offset(cx - radius, cy), Offset(cx + radius, cy), 1.dp.toPx())
+                    drawLine(axisColor, Offset(cx, cy - radius), Offset(cx, cy + radius), 1.dp.toPx())
+
+                    // 正北标记：一个朝上的小三角，随整张图一起转
+                    val nTip = cy - radius
+                    val nPath = Path().apply {
+                        moveTo(cx, nTip - 5.dp.toPx())
+                        lineTo(cx - 4.dp.toPx(), nTip + 1.dp.toPx())
+                        lineTo(cx + 4.dp.toPx(), nTip + 1.dp.toPx())
+                        close()
+                    }
+                    drawPath(nPath, c.accentPrimary.copy(alpha = 0.75f))
+
+                    val planeSize = 6.dp.toPx()
+                    adsb.aircraft.forEach { a ->
+                        val brg = a.bearingDeg ?: return@forEach
+                        val d = a.distanceKm ?: return@forEach
+                        val rad = Math.toRadians(brg.toDouble())
+                        val r = (d / maxKm).coerceIn(0.0, 1.0).toFloat() * radius
+                        val x = cx + sin(rad).toFloat() * r
+                        val y = cy - cos(rad).toFloat() * r
+                        val color = altitudeColor(a.altitudeFt)
+
+                        // 有航迹才画飞机。没有航迹时**必须**画圆点：
+                        // 机头朝上的飞机形状会被读成"正在往北飞"，而实际上我们
+                        // 只是没收到速度报文（TC19），根本不知道它朝哪。
+                        val track = a.trackDeg
+                        if (track != null) {
+                            withTransform({
+                                translate(x, y)
+                                rotate(track, Offset.Zero)
+                                scale(planeSize, planeSize, Offset.Zero)
+                            }) {
+                                drawPath(plane, color)
+                            }
+                        } else {
+                            drawCircle(color, 2.5.dp.toPx(), Offset(x, y))
+                        }
+
+                        if (a.icao == adsb.selectedIcao) {
+                            drawCircle(
+                                color = c.accentPrimary,
+                                radius = planeSize + 4.dp.toPx(),
+                                center = Offset(x, y),
+                                style = Stroke(width = 1.dp.toPx())
+                            )
+                        }
+                    }
+                }
+            }
+
+            IconButton(
+                onClick = { followDevice = !followDevice },
+                modifier = Modifier.align(Alignment.TopEnd).size(30.dp),
+                enabled = headingState.value != null
+            ) {
+                Icon(
+                    Icons.Default.Explore,
+                    contentDescription = if (followDevice) "切换到北向上" else "切换到跟随手机",
+                    tint = when {
+                        headingState.value == null -> c.textDisabled
+                        followDevice -> c.accentPrimary
+                        else -> c.textTertiary
+                    },
+                    modifier = Modifier.size(16.dp)
                 )
             }
-            drawLine(axisColor, Offset(cx - radius, cy), Offset(cx + radius, cy), 1.dp.toPx())
-            drawLine(axisColor, Offset(cx, cy - radius), Offset(cx, cy + radius), 1.dp.toPx())
-
-            // 飞机：方位从正北顺时针，距离按 maxKm 归一
-            adsb.aircraft.forEach { a ->
-                val brg = a.bearingDeg ?: return@forEach
-                val d = a.distanceKm ?: return@forEach
-                val rad = Math.toRadians(brg.toDouble())
-                val r = (d / maxKm).coerceIn(0.0, 1.0).toFloat() * radius
-                val x = cx + sin(rad).toFloat() * r
-                val y = cy - cos(rad).toFloat() * r
-                drawCircle(color = altitudeColor(a.altitudeFt), radius = 3.dp.toPx(), center = Offset(x, y))
-            }
         }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Text("半径 %.0f km".format(maxKm), style = t.caption, color = c.textHint)
             Text(
-                text = "● <10k ft   ● <25k ft   ● ≥25k ft",
+                text = when {
+                    headingState.value == null -> "无姿态传感器 · 北向上"
+                    followDevice -> "跟随手机"
+                    else -> "北向上"
+                },
                 style = t.caption,
-                color = c.textHint
+                color = if (followDevice && headingState.value != null) c.accentPrimary else c.textHint
             )
+            Text("● <10k  ● <25k  ● ≥25k", style = t.caption, color = c.textHint)
         }
     }
+}
+
+/**
+ * 设备方位角（0 = 正北，顺时针）。
+ *
+ * 用 `TYPE_ROTATION_VECTOR`：它已经把加速度计、磁力计、陀螺仪融合成绝对方位，
+ * 平放和手持都能用（纯陀螺仪积分会漂，不适合这里）。没有这个传感器的机器
+ * 返回的 State 一直是 null，界面自动退回"北向上"。
+ *
+ * 返回 State 而不是 Float：传感器是 16 Hz，用 State 可以让读取方在 draw 阶段
+ * 只重绘、不重组。
+ */
+@Composable
+private fun rememberDeviceHeading(): State<Float?> {
+    val ctx = LocalContext.current
+    val orientation = LocalConfiguration.current.orientation
+    val state = remember { mutableStateOf<Float?>(null) }
+
+    DisposableEffect(ctx, orientation) {
+        val sm = ctx.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        val sensor = sm?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        if (sm == null || sensor == null) {
+            onDispose { }
+        } else {
+            val listener = object : SensorEventListener {
+                private val rot = FloatArray(9)
+                private val ori = FloatArray(3)
+
+                override fun onSensorChanged(event: SensorEvent) {
+                    SensorManager.getRotationMatrixFromVector(rot, event.values)
+                    SensorManager.getOrientation(rot, ori)
+                    var deg = Math.toDegrees(ori[0].toDouble()).toFloat()
+                    // 横屏时屏幕的"上边"是设备的侧边，方位要补 90°
+                    if (orientation == Configuration.ORIENTATION_LANDSCAPE) { deg += 90f }
+                    deg %= 360f
+                    if (deg < 0) { deg += 360f }
+                    state.value = deg
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+            }
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            onDispose { sm.unregisterListener(listener) }
+        }
+    }
+    return state
+}
+
+/**
+ * 飞机图标：机头朝上（-y），[s] 是半翼展。
+ *
+ * 用轮廓而不是实心三角：雷达上同时有几十架时，三角看起来像噪声，
+ * 而"翅膀 + 尾翼"的形状一眼就能看出朝向。
+ */
+private fun aircraftPath(s: Float): Path = Path().apply {
+    moveTo(0f, -s * 1.15f)                  // 机头
+    lineTo(s * 0.24f, -s * 0.10f)
+    lineTo(s * 1.00f, s * 0.30f)            // 右翼前缘
+    lineTo(s * 1.00f, s * 0.52f)            // 右翼后缘
+    lineTo(s * 0.24f, s * 0.30f)
+    lineTo(s * 0.22f, s * 0.72f)            // 右尾
+    lineTo(s * 0.50f, s * 0.92f)
+    lineTo(s * 0.50f, s * 1.02f)
+    lineTo(0f, s * 0.86f)
+    lineTo(-s * 0.50f, s * 1.02f)
+    lineTo(-s * 0.50f, s * 0.92f)
+    lineTo(-s * 0.22f, s * 0.72f)
+    lineTo(-s * 0.24f, s * 0.30f)
+    lineTo(-s * 1.00f, s * 0.52f)
+    lineTo(-s * 1.00f, s * 0.30f)
+    lineTo(-s * 0.24f, -s * 0.10f)
+    close()
 }
 
 private fun altitudeColor(altFt: Int?): Color = when {

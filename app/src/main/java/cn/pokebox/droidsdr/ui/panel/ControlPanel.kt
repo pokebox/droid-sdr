@@ -47,6 +47,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +66,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -153,9 +156,17 @@ fun FrequencyHeader(
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    val adsbMode = state.adsbMode
     val vfo = state.selectedVfo
-    val hz = vfo?.freqHz ?: state.view.centerHz
+    // ADS-B 不是一条通道：它占满整个 2 MSPS 带宽，所有 VFO 都在带外。
+    // 此时顶部必须显示 1090 MHz，否则"顶部 433.7 / 频谱 1089–1091M"自相矛盾。
+    val hz = if (adsbMode) SdrController.ADSB_FREQ_HZ else (vfo?.freqHz ?: state.view.centerHz)
     val parts = FreqFormat.forDisplay(hz)
+    val freqColor = when {
+        adsbMode -> c.accentPrimary
+        vfo != null -> vfoColorOf(vfo.slot, vfo.colorIndex)
+        else -> c.textPrimary
+    }
 
     // 粒度属于通道，不是全局：多通道时一路广播(100k)、一路对讲(12.5k) 是常态
     val stepHz = vfo?.stepHz ?: 1_000L
@@ -172,14 +183,14 @@ fun FrequencyHeader(
             Row(verticalAlignment = Alignment.Bottom) {
                 Text(
                     text = parts.major,
-                    color = if (vfo != null) vfoColorOf(vfo.slot, vfo.colorIndex) else c.textPrimary,
+                    color = freqColor,
                     fontSize = 26.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
                 Text(
                     text = "." + parts.minor,
-                    color = if (vfo != null) vfoColorOf(vfo.slot, vfo.colorIndex) else c.textPrimary,
+                    color = freqColor,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -191,21 +202,26 @@ fun FrequencyHeader(
                     style = t.caption,
                     modifier = Modifier.padding(bottom = 4.dp)
                 )
-                if (vfo != null) {
+                val modeLabel = if (adsbMode) "ADS-B" else vfo?.mode?.label
+                if (modeLabel != null) {
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = vfo.mode.label,
-                        color = c.textSecondary,
+                        text = modeLabel,
+                        color = if (adsbMode) c.accentPrimary else c.textSecondary,
                         style = t.caption,
                         modifier = Modifier.padding(bottom = 4.dp)
                     )
                 }
             }
             Text(
-                text = buildString {
-                    append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
-                    append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
-                    append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
+                text = if (adsbMode) {
+                    "全带宽 ${FreqFormat.bandwidth(state.sampleRateHz)} · ADS-B 解调中 · 音频通道已暂停"
+                } else {
+                    buildString {
+                        append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
+                        append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
+                        append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
+                    }
                 },
                 color = c.textTertiary,
                 style = t.caption,
@@ -214,20 +230,34 @@ fun FrequencyHeader(
             )
         }
 
-        // 步进选择（写入当前通道）
-        StepSelector(stepHz) { vfo?.let { v -> controller.setVfoStep(v.id, it) } }
-        Spacer(Modifier.width(6.dp))
-        StepButton("−") { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
-        Spacer(Modifier.width(4.dp))
-        StepButton("+") { vfo?.let { controller.stepVfo(it.id, stepHz) } }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clickable { editing = true },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+        if (adsbMode) {
+            // 这里的频率不是"调谐目标"，步进/直接输入都没有意义，换成退出入口
+            TextButton(onClick = { controller.setAdsbEnabled(false) }) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = null,
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("退出 ADS-B", style = t.caption, color = c.textSecondary)
+            }
+        } else {
+            // 步进选择（写入当前通道）
+            StepSelector(stepHz) { vfo?.let { v -> controller.setVfoStep(v.id, it) } }
+            Spacer(Modifier.width(6.dp))
+            StepButton("−") { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
+            Spacer(Modifier.width(4.dp))
+            StepButton("+") { vfo?.let { controller.stepVfo(it.id, stepHz) } }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clickable { editing = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+            }
         }
         trailing?.invoke()
     }
@@ -327,13 +357,29 @@ fun VfoStrip(
     modifier: Modifier = Modifier
 ) {
     val c = SdrTheme.colors
+    val t = SdrTheme.type
     Row(
         modifier = modifier
             .fillMaxWidth()
+            // 通道多了要能滑：原来是一行固定 Row，第 3 个通道就把「+」挤出屏幕、
+            // 末尾的通道还会被压扁（Row 会均分超出部分）。
+            // 横向滚动里子项拿到无限宽度，chip 保持自身尺寸，最右边始终能划到「+」。
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
+        if (state.adsbMode) {
+            // ADS-B 占满整个 2 MSPS 带宽，通道的调谐点都在带外，留着 chip 只会让人以为
+            // "还能听"。这里直接换成一句说明，退出 ADS-B 后通道原样回来。
+            Text(
+                text = "ADS-B 占用 1089–1091 MHz 全带宽，音频通道已暂停",
+                style = t.caption,
+                color = c.textHint,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
+            )
+            return@Row
+        }
         state.vfos.forEach { v ->
             VfoChip(
                 vfo = v,
@@ -428,15 +474,23 @@ private fun VfoChip(
             color = if (selected) c.textSecondary else c.textTertiary,
             fontSize = 10.sp
         )
-        // 锁图标**常驻**（只改透明度）：按条件插入/移除会让 chip 宽度变化，
+        // 锁图标**常驻**：按条件插入/移除会让 chip 宽度变化，
         // 解锁的瞬间整条通道条跟着挪，和面板的跳动是同一类问题。
+        // 两种状态都装在 13dp 的盒子里，尺寸恒定。
         Spacer(Modifier.width(2.dp))
-        Icon(
-            Icons.Default.Lock,
-            contentDescription = if (editing) "已解锁" else "已锁定",
-            tint = if (editing) color.copy(alpha = 0.9f) else c.textHint,
-            modifier = Modifier.size(11.dp)
-        )
+        // 激活（可编辑）时不显示锁，但盒子仍占 13dp ——
+        // 按条件插入/移除会让 chip 宽度变化，整条通道条跟着抖一下。
+        // 未激活显示闭合锁，状态一眼就能看出来，也不用再纠结"开锁图标像不像"。
+        Box(modifier = Modifier.size(13.dp), contentAlignment = Alignment.Center) {
+            if (!editing) {
+                Icon(
+                    Icons.Default.Lock,
+                    contentDescription = "已锁定",
+                    tint = c.textHint,
+                    modifier = Modifier.size(13.dp)
+                )
+            }
+        }
         Box(
             modifier = Modifier
                 .size(24.dp)
