@@ -1055,6 +1055,37 @@ Java_cn_pokebox_droidsdr_core_SdrNative_recordedFrames(JNIEnv*, jobject) {
     return (jlong)sdr::Engine::get().recordedFrames();
 }
 
+// ---------------------------------------------------------------- ADS-B
+
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_adsbStart(JNIEnv*, jobject) {
+    sdr::Engine::get().setAdsbEnabled(true);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_adsbStop(JNIEnv*, jobject) {
+    sdr::Engine::get().setAdsbEnabled(false);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_adsbActive(JNIEnv*, jobject) {
+    return sdr::Engine::get().adsbEnabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+/** 取走这一批解出的报文，每行 `<hex>,<rssi×10>,<是否纠错>`；没有则返回空串。 */
+JNIEXPORT jstring JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_adsbDrain(JNIEnv* env, jobject) {
+    std::string out;
+    sdr::Engine::get().adsbDrain(out);
+    return env->NewStringUTF(out.c_str());
+}
+
+JNIEXPORT jstring JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_adsbStats(JNIEnv* env, jobject) {
+    return env->NewStringUTF(sdr::Engine::get().adsbStatsJson().c_str());
+}
+
 JNIEXPORT jstring JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_statusJson(JNIEnv* env, jobject) {
     auto& e = sdr::Engine::get();

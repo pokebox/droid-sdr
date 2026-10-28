@@ -262,147 +262,6 @@ fun ControlSidePanel(
             ) { controller.setTuningMode(it) }
         }
 
-        PanelSection("显示") {
-            // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
-            // 原来是 11sp + textTertiary，和说明同级、且 4.24:1 不达 AA，
-            // 正是"标题与说明分不出来"那类问题的第 4 次复现。
-            Text("FFT 点数", style = t.controlLabel, color = c.textPrimary)
-            // 7 档（1024…65536）在 411dp 上排不下，用横向滚动：等宽会把 65536 压成 "655…"
-            ChipScrollRow(
-                options = FFT_SIZES,
-                current = state.display.fftSize,
-                labelOf = { it.toString() }
-            ) { controller.setFftSize(it) }
-            Text(
-                "点数越高频率分辨率越细，代价是单帧更慢；SDR++ 默认 65536。",
-                style = t.hint,
-                color = c.textHint
-            )
-
-            Spacer(Modifier.height(8.dp))
-            // 标题与说明拆开：原来写成"FFT 刷新率（决定瀑布时间跨度）"，
-            // 说明被塞进标题的括号里，又变回"标题和说明长在一起"。
-            Text("FFT 刷新率", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
-                options = listOf(10, 20, 30, 60),
-                current = state.display.fftRateHz,
-                labelOf = { "$it fps" },
-                hint = "决定瀑布的时间跨度"
-            ) { controller.setFftRate(it) }
-
-            Spacer(Modifier.height(8.dp))
-            Text("FFT 窗", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
-                options = FftWindow.entries.toList(),
-                current = FftWindow.fromId(state.display.fftWindow),
-                labelOf = { it.label },
-                hint = "矩形最锐但旁瓣高；Nuttall 旁瓣最低（SDR++ 默认）"
-            ) { controller.setFftWindow(it.id) }
-
-            Spacer(Modifier.height(8.dp))
-            ToggleLine(
-                title = "FFT Hold",
-                subtitle = "逐 bin 记住历史最大值并缓慢回落，看间歇信号用",
-                checked = state.display.fftHold
-            ) { controller.setFftHold(it) }
-            if (state.display.fftHold) {
-                ValueSlider(
-                    title = "回落速度",
-                    value = state.display.fftHoldSpeed.toFloat(),
-                    range = 1f..1000f,
-                    step = 1f,
-                    label = "${state.display.fftHoldSpeed}",
-                    hint = "数值越大掉得越快",
-                    onChange = { controller.setFftHoldSpeed(it.toInt()) }
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            ToggleLine(
-                title = "FFT 平滑",
-                subtitle = "压噪声抖动；弱信号会有一点滞后",
-                checked = state.display.fftSmoothing
-            ) { controller.setFftSmoothing(it) }
-            if (state.display.fftSmoothing) {
-                ValueSlider(
-                    title = "平滑速度",
-                    value = state.display.fftSmoothingSpeed.toFloat(),
-                    range = 1f..1000f,
-                    step = 1f,
-                    label = "${state.display.fftSmoothingSpeed}",
-                    hint = "数值越大越跟手，越小越平滑",
-                    onChange = { controller.setFftSmoothingSpeed(it.toInt()) }
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            ToggleLine(
-                title = "自动量程",
-                subtitle = "按噪声底自适应，换增益后瀑布不会变成一片纯色",
-                checked = state.display.autoRange
-            ) { controller.setAutoRange(it) }
-
-            if (!state.display.autoRange) {
-                // SDR++ 右侧是两个独立滑块（Max / Min），不是"一个跨度"。
-                // 跨度模式下用户没法把噪声底单独抬起来看弱信号。
-                ValueSlider(
-                    title = "上限 Max",
-                    value = state.display.maxDb,
-                    range = -160f..0f,
-                    step = 1f,
-                    label = "${state.display.maxDb.toInt()} dB",
-                    hint = "至少比下限高 10 dB",
-                    onChange = { controller.setDisplayMax(it) }
-                )
-                Spacer(Modifier.height(12.dp))
-                ValueSlider(
-                    title = "下限 Min",
-                    value = state.display.minDb,
-                    range = -160f..0f,
-                    step = 1f,
-                    label = "${state.display.minDb.toInt()} dB",
-                    hint = "至少比上限低 10 dB",
-                    onChange = { controller.setDisplayMin(it) }
-                )
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Text("瀑布色图", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
-                options = ColormapStyle.entries.toList(),
-                current = prefs.colormap,
-                labelOf = { it.label }
-            ) { onPrefsChange(prefs.copy(colormap = it)) }
-
-            Spacer(Modifier.height(8.dp))
-            // 对应 SDR++ Frequency Manager 的 "Bookmark display mode"
-            Text("频谱上的书签", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
-                options = listOf(0, 1, 2),
-                current = state.display.bookmarkMode,
-                labelOf = { when (it) { 0 -> "关"; 1 -> "顶部"; else -> "底部" } },
-                hint = "点书签竖线跳转（频率/模式/带宽一起还原）"
-            ) { controller.setBookmarkMode(it) }
-
-            Spacer(Modifier.height(8.dp))
-            Text("频率刻度单位", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
-                options = listOf(0, 1, 2, 3),
-                current = state.display.freqUnit,
-                labelOf = { when (it) { 0 -> "自动"; 1 -> "Hz"; 2 -> "kHz"; else -> "MHz" } },
-                hint = "自动＝跨度大用 MHz、小用 kHz（与上游一致）"
-            ) { controller.setFreqUnit(it) }
-
-            Spacer(Modifier.height(6.dp))
-            ToggleLine(
-                title = "瀑布时间刻度",
-                subtitle = "左侧标出绝对时间（时:分:秒），随瀑布一起滚",
-                checked = state.display.waterfallTimeAxis
-            ) { controller.setWaterfallTimeAxis(it) }
-        }
-
-        ScannerSection(state, controller)
-
         BandPlanSection(onBandsReload)
 
         PanelSection("关于") {
@@ -410,6 +269,12 @@ fun ControlSidePanel(
             Text(
                 "解调与信号处理来自 SDR++ 上游 dsp（FM/AM/SSB/CW/BroadcastFM、FIR、多相重采样、AGC、去加重），" +
                     "界面用 Android 原生控件重写。",
+                style = t.hint,
+                color = c.textHint
+            )
+            Text(
+                "ADS-B 解调与 CPR 解码移植自 dump1090（BSD-3-Clause，Salvatore Sanfilippo）。" +
+                    "完整许可见仓库根目录 NOTICE。",
                 style = t.hint,
                 color = c.textHint
             )
@@ -546,7 +411,7 @@ private fun errorText(err: ConnectionError?): String = when (err) {
 }
 
 @Composable
-private fun OutlineAction(text: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+internal fun OutlineAction(text: String, color: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -584,7 +449,7 @@ private fun RateChooser(rates: List<Int>, current: Int, enabled: Boolean, onSele
  * 换行则会把 Auto 和 28M 读成两组。滚动保持单一序列，也不丢字。
  */
 @Composable
-private fun <T> ChipScrollRow(
+internal fun <T> ChipScrollRow(
     options: List<T>,
     current: T,
     labelOf: (T) -> String,
@@ -618,7 +483,7 @@ private fun <T> ChipScrollRow(
  * 判断放在组件内部而不是让每个调用点传 flag：少一个出错点，调用点也不会各写一套。
  */
 @Composable
-private fun <T> ChipRow(
+internal fun <T> ChipRow(
     options: List<T>,
     current: T,
     labelOf: (T) -> String,
@@ -726,7 +591,7 @@ internal fun Chip(
 }
 
 @Composable
-private fun ToggleLine(
+internal fun ToggleLine(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -762,133 +627,4 @@ private fun ToggleLine(
 @Composable
 private fun DrawerFooter() {
     TextButton(onClick = {}) { Text("") }
-}
-
-/**
- * 扫描器。
- *
- * 逐项对应上游 `misc_modules/scanner`：Start/Stop/Interval/Passband Ratio/Tuning Time/
- * Linger Time/Level，外加状态显示（Idle / Scanning / Receiving / Tuning）。
- *
- * 与上游同样的约束：**只在可见跨度内扫**。上游是从 waterfall 的 FFT 里取数据，
- * 可见带外根本没有数据；这里也在一开始就把区间夹进视图，并在 UI 上写明。
- */
-@Composable
-private fun ScannerSection(state: SdrUiState, controller: SdrController) {
-    val c = SdrTheme.colors
-    val t = SdrTheme.type
-    val scan = state.scan
-    val sc = state.scanner
-    val connected = state.connection == ConnectionState.Connected
-    val vStart = state.view.startHz
-    val vEnd = state.view.endHz
-
-    PanelSection("扫描器") {
-        val status = when {
-            !scan.running -> "空闲"
-            scan.tuning -> "调谐中 · ${FreqFormat.compact(scan.currentHz, 4)}"
-            scan.receiving -> "停留 · ${FreqFormat.compact(scan.currentHz, 4)}（已命中 ${scan.hits} 次）"
-            else -> "扫描中 · ${FreqFormat.compact(scan.currentHz, 4)}"
-        }
-        Text(
-            status,
-            style = t.controlValue,
-            color = when {
-                !scan.running -> c.textSecondary
-                scan.receiving -> c.success
-                else -> c.accentPrimary
-            }
-        )
-        Text(
-            "只在当前可见跨度内扫描（上游也是从可见频谱取数据）。" +
-                "扫到信号就停下，电平跌破门限超过「停留」时间才继续。",
-            style = t.hint,
-            color = c.textHint
-        )
-
-        Spacer(Modifier.height(8.dp))
-        val s0 = if (sc.startHz in vStart..vEnd) sc.startHz else vStart
-        val e0 = if (sc.endHz in vStart..vEnd) sc.endHz else vEnd
-        ValueSlider(
-            title = "起始",
-            value = s0.toFloat(),
-            range = vStart.toFloat()..vEnd.toFloat(),
-            step = 100_000f,
-            label = FreqFormat.compact(s0, 4),
-            enabled = !scan.running,
-            disabledHint = "扫描中不能改",
-            onChange = { controller.setScanStart(it.toLong()) }
-        )
-        Spacer(Modifier.height(12.dp))
-        ValueSlider(
-            title = "结束",
-            value = e0.toFloat(),
-            range = vStart.toFloat()..vEnd.toFloat(),
-            step = 100_000f,
-            label = FreqFormat.compact(e0, 4),
-            enabled = !scan.running,
-            disabledHint = "扫描中不能改",
-            onChange = { controller.setScanEnd(it.toLong()) }
-        )
-
-        Spacer(Modifier.height(8.dp))
-        Text("步进", style = t.controlLabel, color = c.textPrimary)
-        ChipScrollRow(
-            options = SCAN_STEPS,
-            current = sc.stepHz,
-            labelOf = { stepLabel(it) },
-            enabled = !scan.running
-        ) { controller.setScanStep(it) }
-
-        Spacer(Modifier.height(8.dp))
-        ValueSlider(
-            title = "通带比",
-            value = sc.passbandPercent.toFloat(),
-            range = 1f..100f,
-            step = 1f,
-            label = "${sc.passbandPercent} %",
-            hint = "测电平时取「通道带宽 × 这个百分比」",
-            onChange = { controller.setScanPassband(it.toInt()) }
-        )
-        Spacer(Modifier.height(12.dp))
-        ValueSlider(
-            title = "调谐等待",
-            value = sc.tuningMs.toFloat(),
-            range = 100f..3_000f,
-            step = 50f,
-            label = "${sc.tuningMs} ms",
-            hint = "改频后等多久再测",
-            onChange = { controller.setScanTuning(it.toInt()) }
-        )
-        Spacer(Modifier.height(12.dp))
-        ValueSlider(
-            title = "停留",
-            value = sc.lingerMs.toFloat(),
-            range = 100f..10_000f,
-            step = 100f,
-            label = "${sc.lingerMs} ms",
-            hint = "信号消失后还停多久",
-            onChange = { controller.setScanLinger(it.toInt()) }
-        )
-        Spacer(Modifier.height(12.dp))
-        ValueSlider(
-            title = "门限",
-            value = sc.levelDb,
-            range = -150f..0f,
-            step = 1f,
-            label = "${sc.levelDb.toInt()} dBFS",
-            hint = "绝对电平，不是信噪比；比噪声底高 6–10 dB 一般够用",
-            onChange = { controller.setScanLevel(it) }
-        )
-
-        Spacer(Modifier.height(10.dp))
-        if (scan.running) {
-            OutlineAction("停止扫描", c.danger) { controller.stopScan() }
-        } else {
-            OutlineAction("开始扫描", c.accentPrimary) { controller.startScan() }
-        }
-        if (!connected) {
-            Text("未连接，开始扫描不会生效", style = t.hint, color = c.textHint)
-        }
-    }
 }

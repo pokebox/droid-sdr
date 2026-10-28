@@ -1,0 +1,65 @@
+droidSDR — third-party notices
+==============================
+
+ADS-B / Mode S demodulation and decoding
+----------------------------------------
+The ADS-B demodulator (`app/src/main/cpp/adsb_demod.cpp`) and the message
+decoder (`app/src/main/java/cn/pokebox/droidsdr/core/AdsbDecoder.kt`) are
+ported from / closely follow:
+
+    dump1090
+    Copyright (c) 2012-present, Salvatore Sanfilippo <antirez@gmail.com>
+    All rights reserved.
+    https://github.com/antirez/dump1090
+    SPDX-License-Identifier: BSD-3-Clause
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+Specifically, the following parts are derived from dump1090:
+
+  * `modes_checksum_table[]` — bit-indexed CRC-24 contribution table.
+  * `detectModeS()` — preamble relation test, bit decision, SNR gate.
+  * `applyPhaseCorrection()` — phase enhancement, original algorithm by
+    Oliver Jowett.
+  * `fixBitErrors()` — syndrome-table single/double bit correction.
+  * `cprNLFunction()` / `cprNFunction()` — the 1090-WP-9-14 latitude zone
+    table.
+  * `decodeCPR()` / `decodeCPRSurface()` — airborne and surface CPR.
+  * Field layouts for DF17/18 (identification, airborne/surface position,
+    airborne velocity, aircraft status).
+
+Modifications relative to dump1090: the code is restructured as a C++ class,
+the input is float IQ from a HackRF (decimated to 2 MSPS internally instead
+of assuming the radio is already at 2 MSPS), the output is a text queue
+consumed over JNI instead of stdout/SBS/TCP, and only DF11/17/18 are
+reported to the application layer.
+
+
+Other components
+----------------
+SDR++ DSP (`app/src/main/cpp/sdrpp/`) — see the upstream project for its
+license. VOLK kernels are replaced by scalar stubs in `sdrpp/volk/volk.h`.

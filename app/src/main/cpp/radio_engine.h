@@ -238,6 +238,28 @@ public:
     int64_t recordedFrames() const { return _recFrames.load(); }
     std::string recordPath();
 
+    // ---------------------------------------------------------------- ADS-B
+    /**
+     * 打开/关闭 ADS-B（1090 MHz 扩展 squitter）解调支路。
+     *
+     * 支路吃的是**未抽取的原始 IQ**：ADS-B 是 1 Mbit/s 的 PPM，抽取到 1 MSPS 以下
+     * 每比特不足一个样本，怎么插值都解不出来。所以它和 Decimation 设置无关
+     * （用户开了抽取也不影响解码，只是白耗一点 CPU）。
+     *
+     * 采样率建议 2 MSPS（HackRF 档位里有），此时每比特正好 2 个样本。
+     */
+    void setAdsbEnabled(bool on);
+    bool adsbEnabled() const { return _adsbOn.load(); }
+
+    /**
+     * 取走待处理报文，每行 `<hex>,<rssi 十分之一 dB>,<是否纠错>`。
+     * 返回字节数；0 表示没有新报文。
+     */
+    int adsbDrain(std::string& out);
+
+    /** 解调统计（JSON），界面 1 Hz 轮询用。 */
+    std::string adsbStatsJson();
+
     /**
      * 当前显示窗口。通道落在这之外时不动声音——用户把频谱拖走了，
      * 看不见的通道不该还在响。
@@ -333,6 +355,9 @@ private:
     uint32_t _fftReadSeq = 0;
 
     std::atomic<int> _audioUnderruns{0};
+
+    /** ADS-B 支路开关。默认关：不是所有用户都在 1090 MHz 上。 */
+    std::atomic<bool> _adsbOn{false};
 
     std::mutex _recMtx;
     std::atomic<bool> _recActive{false};

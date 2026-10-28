@@ -28,6 +28,7 @@
 
 #include "rds/rds.h"
 #include "rds/rds_demod.h"
+#include "adsb_demod.h"
 
 #define TAG "sdr-engine"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -665,6 +666,8 @@ struct Engine::Vfo {
 
 struct Engine::Impl {
     Fft fft;
+    /** ADS-B 解调支路。自带上限缓冲与报文队列，见 adsb_demod.h。 */
+    AdsbDemod adsb;
     /**
      * IQ 预处理（与上游 `IQFrontEnd` 的 preproc 链同序）：抽取 → 直流抑制。
      *
@@ -774,6 +777,9 @@ void Engine::setSampleRate(double sr) {
     _sampleRate.store(sr);
     const double eff = sr / (double)std::max(1, _decimRatio.load());
     _effSr.store(eff);
+    // ADS-B 的取样网格跟着硬件采样率走，换档必须重配（否则 spu 还是旧的，
+    // 前导码窗口全部错位，一条都解不出）。
+    if (_adsbOn.load() && _impl) { _impl->adsb.configure(sr); }
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (!v->rx) { continue; }
@@ -943,6 +949,7 @@ void Engine::stop() {
 void Engine::workerLoop() {
     auto& q = *_impl;
     std::vector<float> block((size_t)FEED_BLOCK * 2, 0.0f);
+    uint32_t _adsbTicks = 0;
     while (true) {
         int n = 0;
         {
@@ -965,6 +972,20 @@ void Engine::workerLoop() {
         // 录制吃**原始**全带宽 IQ（不抽取、不去直流）：录下来的文件才能原样发回去，
         // 也不会因为改了抽取比就让老文件与新文件的采样率对不上。
         writeRecord(iqRaw, n);
+
+        // ADS-B 同样吃原始 IQ：1 Mbit/s 的 PPM 抽取后每比特不足一个样本。
+        // 放在抽取之前，与 Decimation 设置解耦。
+        if (_adsbOn.load()) {
+            _impl->adsb.process(reinterpret_cast<const float*>(iqRaw), n);
+            // 每秒打一次解调统计：候选数（前导码命中）为 0 说明根本没信号，
+            // 有候选但 decoded 为 0 才是解调/校验的问题。现场排查只能靠这一行。
+            if ((++_adsbTicks % 600) == 0) {
+                const auto s = _impl->adsb.stats();
+                LOGI("adsb: cand=%llu dec=%llu phase=%llu noise=%.1fdB peak=%.1fdB",
+                     (unsigned long long)s.candidates, (unsigned long long)s.decoded,
+                     (unsigned long long)s.phaseFixed, s.noiseDb, s.peakDb);
+            }
+        }
 
         // 抽取 → 直流抑制（与上游 preproc 链同序），之后的 FFT 与 VFO 都用有效采样率
         int dn = n;
@@ -2075,6 +2096,41 @@ void Engine::stopRecord() {
         fclose(f);
         LOGI("record stop: %llu frames", (unsigned long long)frames);
     }
+}
+
+void Engine::setAdsbEnabled(bool on) {
+    if (!_impl) { return; }
+    if (on) {
+        // configure() 会按当前硬件采样率重算 samplesPerUs 并清空历史样本，
+        // 所以每次打开都重新配一次，不用关心之前跑过什么。
+        _impl->adsb.configure(_sampleRate.load());
+    }
+    _adsbOn.store(on);
+    LOGI("adsb %s (sr=%.0f)", on ? "on" : "off", _sampleRate.load());
+}
+
+int Engine::adsbDrain(std::string& out) {
+    if (!_impl) { return 0; }
+    return _impl->adsb.drain(out);
+}
+
+std::string Engine::adsbStatsJson() {
+    if (!_impl) { return "{}"; }
+    const auto s = _impl->adsb.stats();
+    char buf[320];
+    std::snprintf(buf, sizeof(buf),
+                  "{\"on\":%s,\"blocks\":%llu,\"samples\":%llu,\"candidates\":%llu,"
+                  "\"decoded\":%llu,\"corrected\":%llu,\"badCrc\":%llu,"
+                  "\"noiseDb\":%.1f,\"peakDb\":%.1f,\"rateOk\":%s}",
+                  _adsbOn.load() ? "true" : "false",
+                  (unsigned long long)s.blocks,
+                  (unsigned long long)s.samples,
+                  (unsigned long long)s.candidates,
+                  (unsigned long long)s.decoded,
+                  (unsigned long long)s.corrected,
+                  (unsigned long long)s.badCrc,
+                  s.noiseDb, s.peakDb, s.rateOk ? "true" : "false");
+    return std::string(buf);
 }
 
 void Engine::writeRecord(const float (*iq)[2], int count) {

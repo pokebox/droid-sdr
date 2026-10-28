@@ -224,6 +224,28 @@ object SdrNative {
     external fun recordStop()
     external fun recordedFrames(): Long
 
+    // ---------------- ADS-B（1090 MHz）----------------
+
+    /**
+     * 打开/关闭 ADS-B 解调支路。
+     *
+     * 支路吃的是**未抽取的原始 IQ**（1 Mbit/s 的 PPM 抽取后每比特不足一个样本），
+     * 所以与 [setDecimation] 无关。建议先把中心频率设到 1090 MHz、采样率设 2 MSPS，
+     * 见 `SdrController.enterAdsbMode()`。
+     */
+    external fun adsbStart(): Boolean
+    external fun adsbStop()
+    external fun adsbActive(): Boolean
+
+    /**
+     * 取走这一批解出的报文，每行 `<hex>,<rssi×10>,<是否纠错>`。
+     * 没有新报文时返回空串（不是 null）。
+     */
+    external fun adsbDrain(): String
+
+    /** 解调统计 JSON（候选数/解码数/纠错数/噪声底）。 */
+    external fun adsbStats(): String
+
     /** 运行时状态 JSON，1Hz 轮询用。 */
     external fun statusJson(): String
 }

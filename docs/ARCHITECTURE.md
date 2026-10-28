@@ -271,3 +271,96 @@ g++ -std=c++17 -O2 -I . -I sdrpp ../../tools/dsp_selftest.cpp radio_engine.cpp -
 ```
 
 2026-10-22 实测全部通过（NFM 1kHz 单音、AM 1kHz 包络、FFT 峰值 bin 误差 ≤2、双通道混音、WAV 头正确）。
+
+---
+
+## 11. ADS-B（1090 MHz 飞机数据）解码
+
+### 11.1 核心实现来自 dump1090（BSD-3-Clause）
+
+**不是自己发明的算法。** 解调器（`app/src/main/cpp/adsb_demod.cpp`）是
+[antirez/dump1090](https://github.com/antirez/dump1090)（2964 stars / 1453 forks）的
+C++ 移植，报文解析（`core/AdsbDecoder.kt`）对应它的 `decodeCPR` 与字段表。
+完整版权与许可见仓库根目录的 `NOTICE`。
+
+选它而不是 flightaware 分支，是因为它是 star 最多的一支，且用 BSD-3 而不是 GPL-2
+—— 移植进闭源/自有项目没有传染性约束，只需保留声明。
+
+对应关系：
+
+| 本工程 | dump1090.c |
+|--------|-----------|
+| `detectPreamble()` | `detectModeS()` 的前导码判据 |
+| `demodBits()` | `detectModeS()` 的比特判决（含 `delta<256` 沿用逻辑） |
+| `applyPhaseCorrection()` | `applyPhaseCorrection()`（Oliver Jowett 的相位增强） |
+| `kCrcTable[]` / `syndromeOf()` | `modes_checksum_table[]` / `modesChecksum()` |
+| `fixBitErrors()` | `fixBitErrors()`（5778 项 syndrome 表） |
+| `cprNL()` | `cprNLFunction()`（1090-WP-9-14 表） |
+| `decodeSurfaceCpr()` | `decodeCPRSurface()` |
+
+自己的部分只有三处工程化改动：
+
+1. 输入是 HackRF 的 float IQ（上游假设 RTL-SDR 已给 8 位 IQ）。
+2. 输出是文本队列，由 JNI 每 100 ms 批量拉走（上游走 stdout/SBS/TCP）。
+3. 只上报 DF11/17/18（DF4/5/20/21 的 parity 含 ICAO，上游靠 `bruteForceAP` 猜，
+   我们不做，避免误码凭空造飞机）。
+
+### 11.2 分工：解调在 C++，语义在 Kotlin
+
+```
+workerLoop ──► adsb_demod.cpp ──► "hex,rssi,corrected\n" 队列
+                                        │ JNI（10 Hz 批量拉）
+                                        ▼
+                              AdsbDecoder.kt（DF/TC/CPR）
+                                        │
+                                        ▼
+                              AdsbEngine.kt（按 ICAO 聚合）
+                                        │ StateFlow（2.5 Hz）
+                                        ▼
+                                  AdsbPanel（列表 + 雷达）
+```
+
+支路取的是**未抽取的原始 IQ**，挂在 `writeRecord()` 之后、抽取之前：
+1 Mbit/s 的 PPM 抽取到 1 MSPS 以下每比特不足一个样本。
+
+### 11.3 为什么必须 2 MSPS
+
+dump1090 的整条链按「1 个样本 = 0.5 µs」写死：前导码 4 个脉冲固定落在样本
+0/2/7/9，每个比特固定 2 个样本，信噪比门限 `delta < 10*255` 也是按这个尺度定的。
+
+实测把 4 MSPS 做 2:1 抽取（无论平均还是取峰值）都不行：0.5 µs 的脉冲在 4 MSPS 下
+会占 3 个样本，抽取后前导码成对出现，`m[1] < m[2]` 直接不成立。
+
+所以：
+
+- **采样率不是 2 MSPS 时不会解出任何东西**，`stats.rateOk` 为 false，界面明确提示
+  去改采样率 —— 这种情况和"信号弱"表现完全一样，不提示的话用户会一直调天线。
+- 进入 ADS-B 模式会自动设 2 MSPS / 1090 MHz / LNA 40 / VGA 40 / AMP 开 / 抽取 1。
+
+### 11.4 验证
+
+主机侧合成信号自测（不需要手机和电台）：
+
+```
+cd app/src/main/cpp
+g++ -std=c++17 -O3 -fno-math-errno -I . ../../../../tools/adsb_selftest.cpp adsb_demod.cpp -o /tmp/adsb_selftest
+/tmp/adsb_selftest
+```
+
+覆盖：CRC-24 对 4 条真实报文、无噪声/加噪、PPM 反相、半样本相位偏移 + 10% 幅度抖动、
+DF11 短报文、单比特纠错、吞吐。2026-10-28 全部通过，2 MSPS 下约 **60 倍实时**
+（手机按慢 3~5 倍估算仍有 12~20 倍余量）。
+
+报文语义在 `app/src/test/.../AdsbDecoderTest.kt`，用 mode-s.org 的公开真实报文核对：
+呼号 `KLM1023`、位置 `52.2572 / 3.91937`、高度 `38000 ft`、地速 `159 kt / 182.88°`。
+
+### 11.5 已知边界
+
+- **Q=0 的气压高度不显示**：那是 Gillham 码（100 ft 步进），dump1090 自己也是 TODO，
+  我们返回 null 而不是猜值。
+- **地面位置需要参考点**：地面 CPR 是 90° 网格，必须知道接收机大概位置才能解
+  （dump1090 用空中目标的位置当参考，我们用接收机坐标）。没有定位权限时地面目标
+  只显示呼号/高度，不显示位置。
+- **地面速度不换算**：TC 5-8 的 movement 是分段的非线性码表，收益低，暂不显示。
+- **不缓存 ICAO 地址**：dump1090 用地址白名单去接受 syndrome 非 0 的 DF11，
+  我们只接受余数 < 80 的，会漏掉少量 DF11（不影响 DF17/18 的位置与速度）。

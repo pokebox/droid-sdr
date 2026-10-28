@@ -33,6 +33,7 @@ set_target_properties(usb-1.0 PROPERTIES IMPORTED_LOCATION "${USB_LIB}")
 add_library(sdrhost SHARED
         sdr_host.cpp
         radio_engine.cpp
+        adsb_demod.cpp
         rds/rds.cpp)
 
 # sdrpp/ 是 include 根（<dsp/...> 与 <volk/volk.h> 都从这里解析）

@@ -14,6 +14,14 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!--
+        定位只用于 ADS-B 页面：把解出来的经纬度换算成"距我多少公里、在哪个方位"，
+        并让单帧 CPR 能本地解码。位置不出设备、不写盘、不参与任何联网请求。
+        没有授权时功能照常，只是不显示距离与雷达图。
+    -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+
+    <!--
         列出自定义目录里的录制文件需要读音频权限：
         Android 11+ 的 scoped storage 下，没有它时 SAF 的 children 查询会被按调用者
         可见性过滤成空（能写进去、列不出来）。只读音频，不碰图片视频。

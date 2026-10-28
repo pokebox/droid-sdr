@@ -1785,6 +1785,71 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---------------------------------------------------------------- ADS-B
+
+    /**
+     * ADS-B（1090 MHz 飞机数据）的解调与聚合。
+     *
+     * 与频谱/音频完全独立：native 侧是一条单独的支路，吃的是未抽取的原始 IQ，
+     * 所以开不开解码都不影响听声音。
+     */
+    val adsb = AdsbEngine()
+
+    /**
+     * 一键切到 ADS-B 模式并开始解码。
+     *
+     * 这几个参数不是随手定的：
+     * - **2 MSPS**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本，解调最稳；
+     *   更高采样率没有收益（只会让每比特样本变多、CPU 变高），更低则解不出来。
+     * - **抽取必须 1**：抽取到 1 MSPS 以下每比特不足一个样本。
+     * - **LNA 40 / VGA 40 / AMP 开**：1090 MHz 的应答信号到地面只有 -80 ~ -95 dBm，
+     *   增益不开满连前导码都看不到。
+     *
+     * 通道会被静音 —— 解码时不需要听中心频率上的噪声。
+     */
+    fun enterAdsbMode() {
+        if (_uiState.value.connection != ConnectionState.Connected) {
+            toast("请先连接 SDR 设备")
+            return
+        }
+        val st = _uiState.value
+        _uiState.value = st.copy(
+            source = st.source.copy(
+                sampleRateHz = ADSB_SAMPLE_RATE,
+                decimation = 1,
+                lnaGainDb = 40,
+                vgaGainDb = 40,
+                ampEnabled = true
+            ),
+            hwCenterHz = ADSB_FREQ_HZ,
+            view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
+            vfos = st.vfos.map { it.copy(muted = true) }
+        )
+        persist()
+        if (SdrNative.available) {
+            viewModelScope.launch(Dispatchers.IO) {
+                // 顺序同 connect()：先采样率再抽取，最后才搬中心频率
+                runCatching {
+                    SdrNative.setSampleRate(ADSB_SAMPLE_RATE)
+                    SdrNative.setDecimation(1)
+                    SdrNative.setLnaGain(40)
+                    SdrNative.setVgaGain(40)
+                    SdrNative.setAmpEnable(true)
+                    SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
+                }
+                _uiState.value.vfos.forEach {
+                    runCatching { SdrNative.vfoSetMuted(it.id, true) }
+                }
+            }
+        }
+        adsb.start()
+    }
+
+    /** 解码开关（关掉只停解调支路，不动频谱与音频）。 */
+    fun setAdsbEnabled(on: Boolean) {
+        if (on) enterAdsbMode() else adsb.stop()
+    }
+
     // ---------------------------------------------------------------- 信号源
 
     fun setSampleRate(hz: Int) {
@@ -2437,6 +2502,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun disconnect() {
         runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
+        // 解码支路挂在引擎的 worker 线程上，设备关了之后不会再喂数据；
+        // 但轮询协程和状态得一起停，否则界面还在"解码中"却一条报文都不来。
+        adsb.stop()
+        adsb.clear()
         val cur = _uiState.value
         _uiState.value = cur.copy(
             connection = ConnectionState.Disconnected,
@@ -2792,6 +2861,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         runCatching { if (SdrNative.available) SdrNative.pttStop() }
         renderJob?.cancel()
         levelJob?.cancel()
+        // ADS-B 的轮询协程有自己的 scope，必须显式关，否则 ViewModel 清了它还在跑
+        adsb.close()
         recorders.values.forEach { runCatching { it.stop() } }
         recorders.clear()
         audio.stop()
@@ -2809,6 +2880,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         /** 同时解码的 VFO 上限。 */
         const val MAX_VFOS = 6
+
+        /** ADS-B 载波频率（1090 MHz，全球统一）。 */
+        const val ADSB_FREQ_HZ = 1_090_000_000L
+
+        /**
+         * ADS-B 解码用的采样率。
+         *
+         * 1 Mbit/s 的 PPM 每比特正好 2 个样本，是解调器最舒服的点；
+         * 2.4 MSPS 也能解（自测覆盖了），但 HackRF 的档位表里没有这一档。
+         */
+        const val ADSB_SAMPLE_RATE = 2_000_000
 
         /** 重新调谐硬件时，目标信号相对带宽中心的偏移比例（避开 DC 尖峰）。 */
         const val DC_AVOID_RATIO = 0.25f
