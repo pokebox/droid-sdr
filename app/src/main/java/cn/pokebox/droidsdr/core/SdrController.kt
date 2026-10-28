@@ -857,6 +857,23 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 文件名里的频率在改名之后就没了，所以参数必须有独立载体——
      * 发射要按录制时的频率和采样率走，跟当前瀑布图看哪儿无关。
      */
+    /**
+     * 把同名 `.json` 也复制到 SAF 目录，成功后删掉私有目录那份，避免留下孤儿参数。
+     *
+     * 失败不影响录制本身：主体文件已经在自定义目录里，只是这次没有参数，
+     * 下次发射还能靠文件名兜底（见 [RecordingFiles.freqFromName]）。
+     */
+    private fun publishSidecar(ctx: android.content.Context, tree: android.net.Uri, name: String) {
+        val src = sidecarOf(name)
+        if (!src.exists()) return
+        runCatching {
+            val uri = RecordStorage.copyInto(
+                ctx, tree, RecordingFiles.sidecarName(name), src.length()
+            ) { src.inputStream() }
+            if (uri != null) src.delete() else Log.w("SdrController", "sidecar publish failed: $name")
+        }
+    }
+
     private fun writeSidecar(wavName: String, freqHz: Long, sampleRate: Int) {
         runCatching {
             sidecarOf(wavName).writeText(
@@ -876,8 +893,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 ?.map { f ->
                     // 优先读 sidecar（改名后仍然有效），没有再退回文件名解析
                     val hz = readSidecarFreq(f.name)
-                        ?: Regex("""^iq_(\d+)k_""").find(f.name)
-                            ?.groupValues?.getOrNull(1)?.toLongOrNull()?.times(1000)
+                        ?: RecordingFiles.freqFromName(f.name)
                     TxFile(f.name, f.length(), hz, f.lastModified())
                 }
                 .orEmpty()
@@ -1187,7 +1203,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val freq = st.tx.selectedFreqHz ?: st.tx.files.firstOrNull { it.name == name }?.freqHz
         if (freq == null) {
             _uiState.value = st.copy(
-                tx = st.tx.copy(error = "这个录音查不到录制频率（缺同名 .json 且文件名被改过）")
+                tx = st.tx.copy(
+                    error = "查不到录制频率：旁边没有同名 .json，文件名里也没有 iq_<频率>k_ 前缀"
+                )
             )
             return
         }
@@ -1274,7 +1292,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 频率要读 sidecar（小文件），顺手在 IO 上读掉：等到按发射那一刻才发现没有，
         // 用户已经点了第二次，还得回去确认"到底哪个文件缺参数"
         viewModelScope.launch(Dispatchers.IO) {
+            // 自定义目录里的文件常常没有 .json（早期版本 publish 只搬主体文件），
+            // 这时按文件名里的 iq_<频率>k_ 兜底，别让用户以为文件坏了
             val hz = RecordingFiles.sidecarFreq(app, file)
+                ?: RecordingFiles.freqFromName(file.name)
             withContext(Dispatchers.Main) {
                 val cur = _uiState.value.tx
                 if (cur.selected == file.name) {
@@ -1365,6 +1386,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val hz = RecordingFiles.sidecarFreq(app, ext)
+                ?: RecordingFiles.freqFromName(ext.name)
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     tx = _uiState.value.tx.copy(
@@ -2472,7 +2494,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     val bytes = f.length()
                     val uri = RecordStorage.publish(app, f, tree)
                     val dest = uri?.toString() ?: staged
-                    if (uri != null) RecordIndex.record(app, tree, uri, f.name, bytes)
+                    if (uri != null) {
+                        RecordIndex.record(app, tree, uri, f.name, bytes)
+                        // 参数文件必须跟着走：只搬主体的话，文件到了自定义目录就永远没有 .json，
+                        // 发射时查不到频率——这是"录到自定义目录后提示找不到频率"的根因。
+                        publishSidecar(app, tree, f.name)
+                    }
                     withContext(Dispatchers.Main) {
                         _uiState.value = _uiState.value.copy(
                             recording = RecordingState(

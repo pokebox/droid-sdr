@@ -124,6 +124,18 @@ object RecordingFiles {
     /** 文件名的类型前缀决定一切；不匹配任何模式的名字按音频处理（不会出现在列表里）。 */
     fun kindOf(name: String): Kind = if (name.startsWith("iq_")) Kind.IQ else Kind.AUDIO
 
+    /**
+     * 从文件名反解录制频率：`iq_103400k_16000k_20261028_120000.wav` → 103400000。
+     *
+     * 这是 sidecar 之外**第二道来源**。自定义目录里的文件经常没有 .json：
+     * 早期版本的 IQ 录制只把主体文件 publish 过去，参数留在私有目录，
+     * 结果文件到了 SAF 目录就"查不到频率"，用户重命名也救不回来。
+     * 名字里既然有频率，就该拿它兜底。
+     */
+    fun freqFromName(name: String): Long? =
+        Regex("""^iq_(\d+)k_""").find(name)
+            ?.groupValues?.getOrNull(1)?.toLongOrNull()?.times(1000L)
+
     /** 同名参数文件：去掉扩展名 + `.json`。 */
     fun sidecarName(name: String): String {
         val dot = name.lastIndexOf('.')
