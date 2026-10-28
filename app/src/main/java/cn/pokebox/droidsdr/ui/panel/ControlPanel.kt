@@ -88,6 +88,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -321,6 +322,8 @@ private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
 fun VfoStrip(
     state: SdrUiState,
     controller: SdrController,
+    /** 20fps 的实时电平（vfoId → dBFS）；为空时回落到 state 里的 200ms 快照。 */
+    levels: Map<Int, Float> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val c = SdrTheme.colors
@@ -336,6 +339,7 @@ fun VfoStrip(
                 vfo = v,
                 selected = v.id == state.selectedVfoId,
                 editing = v.id == state.editingVfoId,
+                liveDb = levels[v.id] ?: v.levelDb,
                 onClick = { controller.toggleEditingVfo(v.id) },
                 onRemove = { controller.removeVfo(v.id) }
             )
@@ -362,6 +366,8 @@ private fun VfoChip(
     vfo: VfoState,
     /** 面板里显示的是它（不一定可编辑）。 */
     selected: Boolean,
+    /** 20fps 的实时电平：状态点要跟着声音动，不能用 200ms 的快照。 */
+    liveDb: Float = vfo.levelDb,
     /** 它是当前"解锁可改"的那一个。 */
     editing: Boolean,
     onClick: () -> Unit,
@@ -398,12 +404,12 @@ private fun VfoChip(
         // 所以**不看 selected**——未选中的通道照样要有。
         val rfSqOn = vfo.rfSquelchDb > -119f
         val rfSqClosed = rfSqOn && vfo.rfLevelDb < vfo.rfSquelchDb
-        val audible = !vfo.muted && !rfSqClosed && vfo.levelDb > -80f
+        val audible = !vfo.muted && !rfSqClosed && liveDb > -80f
         if (audible || vfo.recording) {
             Spacer(Modifier.width(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (audible) {
-                    AudioDot(vfo.levelDb)
+                    AudioDot(liveDb)
                 }
                 if (vfo.recording) {
                     Box(
@@ -554,7 +560,7 @@ fun VfoPanel(
             Spacer(Modifier.height(8.dp))
             LevelBar(label = "通道电平", db = vfo.rawLevelDb, muted = false)
             Spacer(Modifier.height(6.dp))
-            LevelBar(label = "输出电平", db = vfo.levelDb, muted = vfo.muted)
+            LiveLevelBar(label = "输出电平", controller = controller, vfo = vfo, muted = vfo.muted)
             // 静音 ≠ 静噪：静音只关扬声器，解调与录制照常，所以能"静音 + 后台录音"
             // 整行可点：开关本体在手机上太小，手指容易点到旁边的文字上
             Row(
@@ -970,6 +976,23 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
             Text(subtitle, style = SdrTheme.type.hint, color = SdrTheme.colors.textHint)
         }
     }
+}
+
+/**
+ * 只在电平流更新时重组的那一条电平条。
+ *
+ * 关键是**让 flow 的 collect 发生在这一层**：放到 VfoPanel 里就会每次电平变化
+ * 把整个面板（几十个滑块、模式表、开关）重组一遍，20fps 下是纯浪费。
+ */
+@Composable
+private fun LiveLevelBar(
+    label: String,
+    controller: SdrController,
+    vfo: VfoState,
+    muted: Boolean
+) {
+    val levels by controller.levels.collectAsState()
+    LevelBar(label = label, db = levels[vfo.id] ?: vfo.levelDb, muted = muted)
 }
 
 @Composable

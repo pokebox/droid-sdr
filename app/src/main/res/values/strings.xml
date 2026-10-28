@@ -102,4 +102,5 @@
     <string name="status_dropped">Dropped</string>
     <string name="status_cpu">CPU</string>
     <string name="status_battery_saver">Battery saver limits sample rate</string>
+    <string name="notif_channel_rx">接收状态</string>
 </resources>

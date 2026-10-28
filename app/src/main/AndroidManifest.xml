@@ -53,6 +53,16 @@
                 android:resource="@xml/usb_device_filter" />
         </activity>
 
+        <!--
+            接收期间的前台服务：避免息屏后被 ROM 回收，并持有 PARTIAL_WAKE_LOCK
+            保证解调/写入线程不被降频打断。type 必须是 mediaPlayback（Android 14 起强制）。
+        -->
+        <service
+            android:name=".SdrService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:stopWithTask="true" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

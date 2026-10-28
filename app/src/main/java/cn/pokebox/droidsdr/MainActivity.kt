@@ -1,8 +1,14 @@
 package cn.pokebox.droidsdr
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import cn.pokebox.droidsdr.core.SdrController
@@ -17,8 +23,24 @@ import cn.pokebox.droidsdr.ui.SdrApp
  */
 class MainActivity : ComponentActivity() {
 
+    /** Android 13+ 前台服务的通知要用户授权，没授权时服务能跑但通知栏看不到状态。 */
+    private val notifPerm = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* 拒绝也能用，只是没有常驻通知 */ }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // 只要应用在前台就不息屏（窗口标志只在应用可见时生效，
+        // 切到后台会自动失效，不需要自己管生命周期）。
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPerm.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         // 边到边：频谱需要延伸到状态栏与导航栏下方，靠 inset padding 而不是留白
         WindowCompat.setDecorFitsSystemWindows(window, false)

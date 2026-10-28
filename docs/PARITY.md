@@ -807,3 +807,56 @@ onValueChange = { local = v; onChange(v) }                    // 拖动改的是
 | 通道条读数 103.400 MHz | (194,1710)-(405,1787) | 相同 | 相同 |
 
 三次 dump 逐字段相等，通道条 chip 也没有变宽。同轮复查：锁定态拖频谱 `vfo0` 103400000 → 103400000。
+
+---
+
+## 23. 后台不被杀 + 息屏不断流（droidSDR 独有）
+
+两个现象同一批解决：切后台被 ROM 回收、息屏后声音一段一段。它们都不是"代码不高效"，
+而是**进程优先级与 CPU 调度**的问题——普通 cached 进程在息屏后既可能被回收，也可能被限频。
+
+| 手段 | 作用 | 实测证据 |
+|---|---|---|
+| 前台服务 `foregroundServiceType="mediaPlayback"` | 进程提到用户可见级别 | `dumpsys activity services`：`isForeground=true foregroundId=1001 types=0x00000002`（0x2 = MEDIA_PLAYBACK） |
+| `PARTIAL_WAKE_LOCK`（不设超时，断开时释放） | 息屏后 CPU 不降频，AudioTrack 写线程不断流 | `dumpsys power`：`PARTIAL_WAKE_LOCK 'droidSDR:rx'` 持有 |
+| `FLAG_KEEP_SCREEN_ON` | 应用可见时不息屏，切后台自动失效 | `dumpsys power`：`SCREEN_BRIGHT_WAKE_LOCK 'WindowManager/displayId:0' ... ws=WorkSource{10564 cn.pokebox.droidsdr}` |
+| `stopWithTask="true"` + `onCleared()` 撤服务 | 从最近任务划掉 = 彻底停，不留假通知 | — |
+
+生命周期绑在"连接"上：连上启动、断开停止；`START_NOT_STICKY`——进程真被收掉时 native 引擎与
+USB 句柄都没了，重启一个空服务只会让通知栏说谎。
+
+**真机验证（11:45–11:49，96.1 MHz NFM，一加 12）**
+
+| 场景 | 结果 |
+|---|---|
+| 后台 2 分钟（微信在前台） | 服务仍 `isForeground=true`；`aframes` 持续增长；`AudioPlayer` 断流告警 0 条 |
+| 熄屏 90 秒（`mWakefulness=Dozing`） | 4.68 秒内 `aframes` 涨 192,737（≈41.2 kHz）**连续无停顿**；断流告警 0 条 |
+
+## 24. 电平刷新 5fps → 25fps
+
+现象：声音已经出来，电平条要等一拍才动，明显滞后。
+
+根因是轮询周期：
+
+```kotlin
+while (isActive) {
+    delay(200)     // ← 电平、RDS、TX 状态全挤在这一拍，只有 5fps
+    ...
+}
+```
+
+直接改成 20fps 会把 `uiState` 每 50ms copy 一次 —— 侧栏、几十个滑块、模式表全跟着重组，
+20fps 下纯属浪费，还会拖慢触摸。
+
+拆成快慢两档，电平走独立数据流：
+
+| | 周期 | 内容 | 谁重组 |
+|---|---|---|---|
+| 快档 | 40ms（≈25fps） | 只推 `levels: StateFlow<Map<Int, Float>>` | 只有通道条 chip 的圆点与「输出电平」那一条 |
+| 慢档 | 160ms | RDS / 发射进度 / 录制时长等 `uiState` 字段 | 面板照旧 |
+
+- `collect` 放在 `LiveVfoStrip` / `LiveLevelBar` 这两层，不放在 `SdrApp`，否则整棵树跟着重组。
+- 取 40ms 而不是 50ms：`delay(50)` 加循环体耗时实际约 51–52ms，折算只有 19.x fps，**卡在 20fps 门槛下面**。
+- 断开时清空电平表，免得电平条停在最后一帧、看着像还有信号。
+
+**实测**（临时计数日志，每 2 秒结算）：`24.40 / 24.32 / 24.31 / 24.13 / 24.25 次/秒` —— 稳定在 24 以上。

@@ -204,7 +204,7 @@ private fun PhoneLayout(
             )
 
             Divider(color = SdrTheme.colors.borderSubtle)
-            VfoStrip(state = state, controller = controller)
+            LiveVfoStrip(state = state, controller = controller)
             Divider(color = SdrTheme.colors.borderSubtle)
 
             SdrTabRow(tab = tab, onTabChange = onTabChange)
@@ -359,7 +359,7 @@ private fun WideLayout(
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
             Divider(color = SdrTheme.colors.borderSubtle)
-            VfoStrip(state = state, controller = controller)
+            LiveVfoStrip(state = state, controller = controller)
         }
 
     }
@@ -515,4 +515,16 @@ private fun PanelSlide(visible: Boolean, content: @Composable () -> Unit) {
     ) {
         content()
     }
+}
+
+/**
+ * 通道条 + 20fps 电平。
+ *
+ * 电平流的 collect 必须落在这一层：放到 [SdrApp] 里订阅，20fps 会把整个界面
+ * （频谱、面板、抽屉）一起重组。这一层之下只有几个 32dp 的小 chip，代价可忽略。
+ */
+@Composable
+private fun LiveVfoStrip(state: SdrUiState, controller: SdrController) {
+    val levels by controller.levels.collectAsStateWithLifecycle()
+    VfoStrip(state = state, controller = controller, levels = levels)
 }

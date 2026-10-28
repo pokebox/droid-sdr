@@ -94,6 +94,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var lineBuffer = ByteArray(4096)
     private var renderJob: Job? = null
     private var levelJob: Job? = null
+
+    /**
+     * 通道电平（vfoId → dBFS），**独立于 uiState**。
+     *
+     * 电平要 20fps 才跟得上声音，但 uiState 每次 copy 会让整个面板重组；
+     * 20fps 把侧栏、滑块、模式表全刷一遍纯属浪费。所以电平单独走一条流，
+     * 只有电平条/状态点那几个小控件 collect 它。
+     */
+    private val _levels = MutableStateFlow<Map<Int, Float>>(emptyMap())
+    val levels: StateFlow<Map<Int, Float>> = _levels.asStateFlow()
     private var saveJob: Job? = null
 
     /**
@@ -270,10 +280,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private fun startLevelPolling() {
         levelJob?.cancel()
         levelJob = viewModelScope.launch {
-            // RDS 的组是每秒几个来的，200ms 轮一次没必要：每 3 拍（≈600ms）读一次
+            // 快档 40ms（≈25fps）只推电平；慢档每 4 拍（≈160ms）才动 uiState。
+            // 原来两者都是 200ms，所以"声音已经出来、电平条还得等下一拍"——最直观的滞后来源。
+            // 取 40 而不是 50：delay(50) 加循环体耗时的实际周期约 51-52ms，
+            // 折算下来只有 19.x fps，正好卡在"至少 20fps"的门槛下面。
+            var slowTick = 0
             var rdsTick = 0
             while (isActive) {
-                delay(200)
+                delay(40)
+                publishLevels()
+                if (slowTick++ % 4 != 0) continue
+
                 val pollRds = (rdsTick++ % 3 == 0)
                 // 发射是 native 线程跑的，运行状态靠轮询同步回来
                 val txNow = runCatching { SdrNative.txRunning() }.getOrDefault(false)
@@ -691,6 +708,25 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         } else {
             st.copy(editingVfoId = id, selectedVfoId = id)
         }
+    }
+
+    /**
+     * 推一次电平（20fps）。只读 native 的电平 getter，不碰 uiState。
+     *
+     * 连着的时候才推；断开时清空，免得电平条停在最后一帧的数值上——
+     * 那个数字看着像"还有信号"，比空着更误导。
+     */
+    private fun publishLevels() {
+        val st = _uiState.value
+        if (st.connection != ConnectionState.Connected || !SdrNative.available || st.vfos.isEmpty()) {
+            if (_levels.value.isNotEmpty()) _levels.value = emptyMap()
+            return
+        }
+        val m = HashMap<Int, Float>(st.vfos.size * 2)
+        for (v in st.vfos) {
+            m[v.id] = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
+        }
+        _levels.value = m
     }
 
     /** 轻提示。锁定态下被拦住的操作用它告诉用户为什么没反应。 */
@@ -2353,10 +2389,32 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             refreshTxFiles()
 
             audio.start()
+            // 前台服务：保住进程不被回收 + 持唤醒锁防止息屏后断流。
+            // 文本给通知栏看，用户切出去也能知道在收哪里。
+            startRxService()
+        }
+    }
+
+    /** 启动/刷新接收前台服务。断开时由 [disconnect] 停掉。 */
+    private fun startRxService() {
+        val st = _uiState.value
+        val vfo = st.selectedVfo
+        val text = if (vfo == null) {
+            "正在接收"
+        } else {
+            "${FreqFormat.compact(vfo.freqHz, 3)} ${vfo.mode.label} · 后台持续接收"
+        }
+        runCatching {
+            cn.pokebox.droidsdr.SdrService.start(
+                getApplication(),
+                getApplication<Application>().getString(cn.pokebox.droidsdr.R.string.app_name),
+                text
+            )
         }
     }
 
     fun disconnect() {
+        runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
         val cur = _uiState.value
         _uiState.value = cur.copy(
             connection = ConnectionState.Disconnected,
@@ -2700,6 +2758,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        // 界面没了就把前台服务一起撤掉：不然通知栏还挂着"正在接收"，
+        // 音频也还在响，而用户已经从最近任务里划掉了，会以为没关掉。
+        runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
         stopMic()
         runCatching { if (SdrNative.available) SdrNative.pttStop() }
         renderJob?.cancel()
