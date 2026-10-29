@@ -556,8 +556,17 @@ fun VfoPanel(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("按频段自动选模式", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    // 有推荐就一并说清用哪个模式；没有推荐就只报频段，不额外解释。
+                    val recMode = BandPlan.modeFor(vfo.freqHz)
+                    val bandName = BandPlan.nameFor(vfo.freqHz)
                     Text(
-                        BandPlan.nameFor(vfo.freqHz)?.let { "当前 $it 频段" } ?: "当前频段无推荐",
+                        when {
+                            bandName != null && recMode != null ->
+                                "当前 $bandName，推荐使用 ${recMode.label} 解调"
+                            bandName != null -> "当前 $bandName 频段"
+                            recMode != null -> "推荐使用 ${recMode.label} 解调"
+                            else -> "当前频段无推荐"
+                        },
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )

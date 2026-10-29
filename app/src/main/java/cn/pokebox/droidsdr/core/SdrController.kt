@@ -533,10 +533,23 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return _uiState.value.vfos.firstOrNull { it.id == id }?.freqHz != vfo.freqHz
     }
 
-    /** 手势结束：清掉拖动累加器，下次从当前位置重新起算。 */
+    /**
+     * 手势结束：清掉拖动累加器，并按最终频率对齐一次解调模式。
+     *
+     * 拖动过程中 `tuneVfoByFraction` 传的是 `autoMode = false` —— 每帧重建解调链
+     * （重分配缓冲、重设滤波器）代价太高，手感会卡。所以"按频段自动选模式"放在
+     * 松手这一下补：用户看到的最终频率与模式始终是一致的。
+     */
     fun endTuneGesture() {
+        val id = dragVfoId
         dragVfoId = -1
         dragAccumHz = 0.0
+        if (id <= 0) return
+        val st = _uiState.value
+        if (!st.autoBandPlan) return
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val rec = BandPlan.modeFor(vfo.freqHz) ?: return
+        if (vfo.mode != rec) setVfoMode(id, rec)
     }
 
     /** 设置某条通道的调谐粒度（会顺带把当前频率对齐到新网格）。 */
