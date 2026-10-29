@@ -308,13 +308,19 @@ fun SpectrumWaterfall(
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 }
                             } else if (tuningId > 0) {
-                                controller.tuneVfoByFraction(tuningId, dx / width)
-                                pressed.first().consume()
-                                val now = System.currentTimeMillis()
-                                if (now - lastHaptic > 40L) {
-                                    lastHaptic = now
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                // 只在频率真的跨过一步时震：控制器会吸附到步进网格，
+                                // 100 kHz 档下小幅拖动会连续几十个事件都落在同一格里。
+                                if (controller.tuneVfoByFraction(tuningId, dx / width)) {
+                                    val now = System.currentTimeMillis()
+                                    // 12 ms ≈ 一帧：快速拖动时指针事件本来就按帧来，
+                                    // 再叠一个 40 ms 的闸门会吞掉大半反馈，手感变成"跟不上"。
+                                    // 留这一点间隔只是防同一帧里多次调用振动接口。
+                                    if (now - lastHaptic > 12L) {
+                                        lastHaptic = now
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                 }
+                                pressed.first().consume()
                             }
                         }
 

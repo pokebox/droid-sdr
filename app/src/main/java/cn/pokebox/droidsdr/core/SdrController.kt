@@ -509,9 +509,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 用"起点 + 累计位移"算绝对目标：直接对每个事件的增量吸附会四舍五入回原频率，
      * 小幅度拖动就再也拖不动了。
      */
-    fun tuneVfoByFraction(id: Int, fraction: Float) {
+    /**
+     * 按屏幕比例拖动通道调频。
+     *
+     * 返回**频率是否真的变了** —— 拖动过程中吸附到步进网格（100 kHz 档下小幅拖动
+     * 根本跨不过一格），UI 靠这个返回值决定要不要给触觉反馈，
+     * 否则会变成"手指还在同一格里蹭，手机已经在哒哒哒地震"。
+     */
+    fun tuneVfoByFraction(id: Int, fraction: Float): Boolean {
         val st = _uiState.value
-        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return false
         if (dragVfoId != id) {
             dragVfoId = id
             dragBaseHz = vfo.freqHz
@@ -520,8 +527,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         dragAccumHz += st.view.spanHz.toDouble() * fraction
         val raw = (dragBaseHz + dragAccumHz).toLong()
         val target = snapToStep(raw, vfo.stepHz)
-        if (target == vfo.freqHz) return
+        if (target == vfo.freqHz) return false
         setVfoFreq(id, target, snap = false, autoMode = false)
+        // 再读一次实际值：setVfoFreq 可能因为锁定/夹紧而没有真正改
+        return _uiState.value.vfos.firstOrNull { it.id == id }?.freqHz != vfo.freqHz
     }
 
     /** 手势结束：清掉拖动累加器，下次从当前位置重新起算。 */
@@ -2539,6 +2548,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 connectionError = null,
                 vfos = vfos,
                 selectedVfoId = sel?.id ?: -1,
+                // 连上就选中第一条通道：不给默认选中，用户还得先点一下才能调，
+                // 而频谱上已经画着它的标记线了，容易以为调不动。
+                editingVfoId = sel?.id ?: -1,
                 hwCenterHz = hwCenter,
                 // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
                 // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
