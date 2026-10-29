@@ -65,6 +65,9 @@ import cn.pokebox.droidsdr.ui.chart.SpectrumWaterfall
 import cn.pokebox.droidsdr.ui.drawer.ControlSidePanel
 import cn.pokebox.droidsdr.ui.drawer.UiPrefs
 import cn.pokebox.droidsdr.ui.panel.BookmarkPanel
+import androidx.compose.runtime.saveable.rememberSaveable
+import cn.pokebox.droidsdr.ui.panel.AdsbMapOverlay
+import cn.pokebox.droidsdr.ui.panel.LocalOpenAdsbMap
 import cn.pokebox.droidsdr.ui.panel.AdsbPanel
 import cn.pokebox.droidsdr.ui.panel.FftPanel
 import cn.pokebox.droidsdr.ui.panel.FrequencyHeader
@@ -113,6 +116,8 @@ fun SdrApp(controller: SdrController) {
 
     var panelOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
+    var showAdsbMap by rememberSaveable { mutableStateOf(false) }
+    val adsbState by controller.adsb.state.collectAsStateWithLifecycle()
 
     val wide = useWideLayout()
 
@@ -134,6 +139,10 @@ fun SdrApp(controller: SdrController) {
 
     SdrTheme(darkTheme = prefs.darkTheme, tablet = wide) {
         Surface(modifier = Modifier.fillMaxSize(), color = SdrTheme.colors.bgBase) {
+            Box(modifier = Modifier.fillMaxSize()) {
+            // 地图是覆盖层而不是 Dialog：Dialog 的 window 在这版 Android 上
+            // 拿不到整屏高度，底部列表会被裁掉一截。
+            CompositionLocalProvider(LocalOpenAdsbMap provides { showAdsbMap = true }) {
             if (wide) {
                 WideLayout(
                     state = state,
@@ -160,6 +169,11 @@ fun SdrApp(controller: SdrController) {
                     panelOpen = panelOpen,
                     onPanelOpenChange = { panelOpen = it }
                 )
+            }
+            }
+            if (showAdsbMap) {
+                AdsbMapOverlay(adsbState) { showAdsbMap = false }
+            }
             }
         }
     }

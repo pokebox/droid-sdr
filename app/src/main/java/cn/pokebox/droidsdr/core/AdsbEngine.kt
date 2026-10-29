@@ -55,6 +55,12 @@ class AdsbEngine {
         private const val LOCAL_MAX_KM = 500.0
 
         private const val POLL_MS = 100L
+
+        /** 每条轨迹最多保留的点数。40 个点按 1 Hz 位置更新约覆盖 40 秒。 */
+        const val TRAIL_MAX = 40
+
+        /** 轨迹抽稀阈值（度）：约 80 m，低于它认为飞机没动。 */
+        private const val TRAIL_MIN_DEG = 0.0007
     }
 
     // ---------------------------------------------------------------- 开关
@@ -209,14 +215,20 @@ class AdsbEngine {
                 if (rLat != null && rLon != null) {
                     val p = AdsbDecoder.decodeSurfaceCpr(cpr, rLat, rLon)
                     if (p != null) {
-                        out = out.copy(lat = p.lat, lon = p.lon, lastPositionMs = nowMs)
+                        out = out.copy(
+                            lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
+                            trail = appendTrail(out.trail, p)
+                        )
                     }
                 }
             } else {
                 if (cpr.odd) cprOdd[u.icao] = cpr else cprEven[u.icao] = cpr
                 val pos = resolvePosition(u.icao, cpr)
                 if (pos != null) {
-                    out = out.copy(lat = pos.lat, lon = pos.lon, lastPositionMs = nowMs)
+                    out = out.copy(
+                        lat = pos.lat, lon = pos.lon, lastPositionMs = nowMs,
+                        trail = appendTrail(out.trail, pos)
+                    )
                 }
             }
         }
@@ -241,6 +253,24 @@ class AdsbEngine {
         val even = cprEven[icao] ?: return null
         val odd = cprOdd[icao] ?: return null
         return AdsbDecoder.decodeGlobalCpr(even, odd, cpr.odd)
+    }
+
+    /**
+     * 往轨迹里追加一个点。
+     *
+     * 位移小于 [TRAIL_MIN_DEG]（约 80 m）就不记：同一个位置报文会被反复解出，
+     * 每个点都存会让轨迹变成一团毛刺，而且很快把容量占满。
+     */
+    private fun appendTrail(trail: List<LatLon>, p: LatLon): List<LatLon> {
+        val last = trail.lastOrNull()
+        if (last != null &&
+            kotlin.math.abs(last.lat - p.lat) < TRAIL_MIN_DEG &&
+            kotlin.math.abs(last.lon - p.lon) < TRAIL_MIN_DEG
+        ) {
+            return trail
+        }
+        val next = trail + p
+        return if (next.size > TRAIL_MAX) next.subList(next.size - TRAIL_MAX, next.size) else next
     }
 
     private fun prune(nowMs: Long) {

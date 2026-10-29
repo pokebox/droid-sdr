@@ -79,7 +79,14 @@ data class Aircraft(
     /** 与接收机的距离（km）。没有接收机位置时为 null。 */
     val distanceKm: Double? = null,
     /** 相对正北的方位角（度）。 */
-    val bearingDeg: Float? = null
+    val bearingDeg: Float? = null,
+    /**
+     * 历史位置，按时间从旧到新，最多 [AdsbEngine.TRAIL_MAX] 个点。
+     *
+     * 只在地图上用来画航迹。抽稀规则见 AdsbEngine.appendTrail()：位移小于
+     * 阈值不记，否则同一点被反复解出来时会画出毛刺。
+     */
+    val trail: List<LatLon> = emptyList()
 ) {
     /** 有没有可用于地图/雷达的坐标。 */
     val hasPosition: Boolean get() = lat != null && lon != null

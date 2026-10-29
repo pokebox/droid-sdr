@@ -98,6 +98,7 @@ fun AdsbPanel(
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ctx = LocalContext.current
+    val openAdsbMap = LocalOpenAdsbMap.current
 
     var hasLocation by remember {
         mutableStateOf(
@@ -198,6 +199,7 @@ fun AdsbPanel(
         if (receiverReady) {
             RadarView(
                 adsb = adsb,
+                onClick = openAdsbMap,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(150.dp)
@@ -207,6 +209,7 @@ fun AdsbPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(onClickLabel = "打开地图", onClick = openAdsbMap)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -441,9 +444,17 @@ private fun DetailRow(label: String, value: String) {
  *
  * 支持两种朝向：**跟随手机**（屏幕上边 = 手机指向的方位）与**北向上**。
  * 前者看"我面前这架飞机在哪"，后者看"全局态势"，各有用途，所以做成可切。
+ *
+ * 点击雷达打开全屏地图 —— 地图就是这张图的放大版，做成同一个入口比在
+ * 状态条另放一个地图图标更符合直觉。注意右上角的朝向按钮要留在最上层，
+ * 否则点它会连带打开地图。
  */
 @Composable
-private fun RadarView(adsb: AdsbState, modifier: Modifier = Modifier) {
+private fun RadarView(
+    adsb: AdsbState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ringColor = c.borderSubtle
@@ -457,7 +468,12 @@ private fun RadarView(adsb: AdsbState, modifier: Modifier = Modifier) {
     val plane = remember { aircraftPath(1f) }
 
     Column(modifier = modifier) {
-        Box(modifier = Modifier.fillMaxWidth().height(112.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .clickable(onClickLabel = "打开地图", onClick = onClick)
+        ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // 在 draw 里读 heading：传感器 16 Hz 更新时只触发重绘，不会重组整个面板
                 val follow = followDevice && headingState.value != null
@@ -610,32 +626,6 @@ private fun rememberDeviceHeading(): State<Float?> {
         }
     }
     return state
-}
-
-/**
- * 飞机图标：机头朝上（-y），[s] 是半翼展。
- *
- * 用轮廓而不是实心三角：雷达上同时有几十架时，三角看起来像噪声，
- * 而"翅膀 + 尾翼"的形状一眼就能看出朝向。
- */
-private fun aircraftPath(s: Float): Path = Path().apply {
-    moveTo(0f, -s * 1.15f)                  // 机头
-    lineTo(s * 0.24f, -s * 0.10f)
-    lineTo(s * 1.00f, s * 0.30f)            // 右翼前缘
-    lineTo(s * 1.00f, s * 0.52f)            // 右翼后缘
-    lineTo(s * 0.24f, s * 0.30f)
-    lineTo(s * 0.22f, s * 0.72f)            // 右尾
-    lineTo(s * 0.50f, s * 0.92f)
-    lineTo(s * 0.50f, s * 1.02f)
-    lineTo(0f, s * 0.86f)
-    lineTo(-s * 0.50f, s * 1.02f)
-    lineTo(-s * 0.50f, s * 0.92f)
-    lineTo(-s * 0.22f, s * 0.72f)
-    lineTo(-s * 0.24f, s * 0.30f)
-    lineTo(-s * 1.00f, s * 0.52f)
-    lineTo(-s * 1.00f, s * 0.30f)
-    lineTo(-s * 0.24f, -s * 0.10f)
-    close()
 }
 
 private fun altitudeColor(altFt: Int?): Color = when {
