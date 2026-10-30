@@ -1,11 +1,16 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import android.content.Context
 import android.os.Bundle
+import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.viewinterop.AndroidView
@@ -18,6 +23,7 @@ import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import kotlin.math.hypot
 
 /**
  * 高德 3D 地图容器。
@@ -32,20 +38,35 @@ fun AmapContainer(
     modifier: Modifier = Modifier,
     initialCenter: LatLon? = null,
     initialZoom: Float = AMAP_DEFAULT_ZOOM,
+    /** 轻点地图（按屏幕坐标回调）。传入后高德收不到这次点击，POI 不会被选中。 */
+    onMapTap: ((Float, Float) -> Unit)? = null,
     onMapReady: (AMap) -> Unit = {}
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     // MapView 要在 factory 里创建、在别处使用，用 State 兜一下引用。
     // 只写一次，不会引起额外重组。
     val holder = remember { mutableStateOf<MapView?>(null) }
+    // factory 只跑一次，回调要用最新的
+    val tap = rememberUpdatedState(onMapTap)
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            MapView(ctx).also { mv ->
-                mv.onCreate(Bundle())
-                holder.value = mv
-            }
+            // MapView 自己重写了 dispatchTouchEvent，挂在它身上的 OnTouchListener 根本不会被调用，
+            // 所以必须在外面包一层，由外层决定这一次触摸给不给地图（见 [TapGateLayout]）。
+            val mv = MapView(ctx)
+            mv.onCreate(Bundle())
+            holder.value = mv
+            TapGateLayout(ctx) { x, y -> tap.value?.invoke(x, y) }
+                .also {
+                    it.addView(
+                        mv,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
         }
     )
 
@@ -63,6 +84,9 @@ fun AmapContainer(
             // 飞机和距离圆会随位置漂移。旋转保留 —— 仿射矩阵能正确处理 bearing。
             isTiltGesturesEnabled = false
         }
+        // 关掉高德自己的 POI 回调：真正的拦截在 setOnTouchListener 里（吞掉轻点的 UP），
+        // 这里只是断掉 SDK 内部的 POI 点击链路，避免以后有人接监听器时又被弹窗。
+        map.setTouchPoiEnable(false)
         if (initialCenter != null) {
             map.moveCamera(
                 CameraUpdateFactory.newCameraPosition(
@@ -103,3 +127,118 @@ fun AmapContainer(
  * 地图页默认要看到 100 km 量级，取 8。
  */
 const val AMAP_DEFAULT_ZOOM = 8f
+
+/**
+ * 触摸闸门：把"轻点"从高德手里拿走，其余手势原样转交。
+ *
+ * 三条踩过的坑：
+ * - 不能在 Compose 层拦：AndroidView 之上只要有 Compose 节点接收指针事件，地图就完全
+ *   收不到，拖动直接失效（实测）。
+ * - 不能挂在 MapView 的 OnTouchListener 上：MapView 重写了 dispatchTouchEvent，
+ *   挂在它身上的监听器根本不会被调用（实测点击照旧落标记）。
+ * - 不能只吞 UP：高德选中 POI（落那个红色标记）发生在 DOWN，UP 时已经晚了。
+ *
+ * 所以包一层 ViewGroup 在 dispatchTouchEvent 里先扣住 DOWN：判定是拖动或多指，
+ * 就把 DOWN 连同当前事件补发给地图；判定是轻点，就自己处理，地图全程不知道有这一下。
+ * 补发用的是原始事件对象（坐标与时间戳不变），平移量和手指完全一致。
+ *
+ * 代价：双击缩放由高德自己识别，它收不到这两下，这里补一个 zoomIn。
+ */
+private class TapGateLayout(
+    context: Context,
+    private val onTap: (Float, Float) -> Unit
+) : FrameLayout(context) {
+
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val doubleTapSlop = ViewConfiguration.get(context).scaledDoubleTapSlop
+    private val doubleTapTimeout = ViewConfiguration.getDoubleTapTimeout().toLong()
+    private val longPressTimeout = ViewConfiguration.getLongPressTimeout().toLong()
+
+    private var pending: MotionEvent? = null
+    private var replaying = false
+    private var injecting = false
+    private var downAt = 0L
+    private var lastTapAt = 0L
+    private var lastTapX = 0f
+    private var lastTapY = 0f
+
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean {
+        // 补发给自己时走正常流程，否则递归
+        if (injecting) return super.dispatchTouchEvent(e)
+
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pending?.recycle()
+                pending = MotionEvent.obtain(e)
+                downAt = e.eventTime
+                replaying = false
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> beginReplay(e)
+
+            MotionEvent.ACTION_MOVE -> {
+                val down = pending
+                if (!replaying && down != null &&
+                    hypot(e.x - down.x, e.y - down.y) > slop
+                ) {
+                    beginReplay(e)
+                } else if (replaying) {
+                    inject(e)
+                }
+            }
+
+            MotionEvent.ACTION_UP -> {
+                if (replaying) inject(e) else handleTap(e)
+                end()
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                if (replaying) inject(e)
+                end()
+            }
+
+            else -> if (replaying) inject(e)
+        }
+        return true
+    }
+
+    private fun beginReplay(e: MotionEvent) {
+        val down = pending ?: return
+        replaying = true
+        inject(down)
+        inject(e)
+    }
+
+    private fun inject(e: MotionEvent) {
+        injecting = true
+        val copy = MotionEvent.obtain(e)
+        try {
+            super.dispatchTouchEvent(copy)
+        } finally {
+            injecting = false
+            copy.recycle()
+        }
+    }
+
+    private fun handleTap(e: MotionEvent) {
+        if (e.eventTime - downAt >= longPressTimeout) return
+        val isDouble = e.eventTime - lastTapAt < doubleTapTimeout &&
+            hypot(e.x - lastTapX, e.y - lastTapY) < doubleTapSlop
+        if (isDouble) {
+            lastTapAt = 0L
+            val map = (getChildAt(0) as? MapView)?.map
+            runCatching { map?.animateCamera(CameraUpdateFactory.zoomIn()) }
+            return
+        }
+        lastTapAt = e.eventTime
+        lastTapX = e.x
+        lastTapY = e.y
+        onTap(e.x, e.y)
+    }
+
+    private fun end() {
+        pending?.recycle()
+        pending = null
+        replaying = false
+    }
+}

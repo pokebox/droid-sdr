@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -17,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -24,6 +26,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
@@ -57,8 +62,9 @@ private val MapHalo = Color(0xE6FFFFFF)
 private val MapRing = Color(0x8C000000)
 private val MapLabel = Color(0xDD1A1A1A)
 
-/** 距离圆的采样边数。32 边形在手机上已看不出棱角，48 边形纯属浪费。 */
-private const val RING_SEGMENTS = 32
+/** 距离圆的采样边数。48 边形在手机上仍看不出棱角；采样点同时用来挑标签锚点，
+ *  32 边形在只有一小段弧入屏时太稀疏，容易找不到能放牌子的位置。 */
+private const val RING_SEGMENTS = 48
 
 /**
  * 局域仿射投影器。
@@ -209,6 +215,13 @@ fun AmapAdsbMap(
     onPick: (String?) -> Unit,
     modifier: Modifier = Modifier,
     followHeading: Boolean = false,
+    /** 相机方位角变化回调，供地图外层画指北针。每帧相机变化都会回调一次。 */
+    onBearingChange: (Float) -> Unit = {},
+    /**
+     * 距离圈标签要避开的遮挡区（root 坐标系，由外层的浮层卡片给出）。
+     * 标签天然聚在屏幕上方，而提示卡也在那儿 —— 不避开就会出现"标签画了但被卡片盖住"。
+     */
+    labelExclusions: List<Rect> = emptyList(),
     onMapReady: (AMap) -> Unit = {}
 ) {
     val c = SdrTheme.colors
@@ -217,6 +230,11 @@ fun AmapAdsbMap(
     var amap by remember { mutableStateOf<AMap?>(null) }
     // 相机每动一次 +1。Canvas 在绘制阶段读它，于是只重绘、不重组。
     var cameraTick by remember { mutableIntStateOf(0) }
+
+    // 本组件在 root 中的原点：把外层给的 root 坐标遮挡区换算到 Canvas 坐标
+    var boxOrigin by remember { mutableStateOf(Offset.Zero) }
+    // 选中飞机的信息卡是内部浮层，自己量
+    var infoCardRect by remember { mutableStateOf<Rect?>(null) }
 
     val plane = remember { aircraftPath(1f) }
     val textMeasurer = rememberTextMeasurer()
@@ -267,7 +285,8 @@ fun AmapAdsbMap(
             val cam = runCatching { map.cameraPosition }.getOrNull() ?: return@collect
             // zoom<=0 说明拿到的是未初始化的相机，照它下发会把地图缩到最小级别
             if (cam.zoom <= 0f) return@collect
-            // 箭头角度 = bearing - heading，令其朝上（heading-up）即 bearing = heading
+            // 要让手机朝向朝上（heading-up），屏幕上方对应的方位就等于手机方位，
+            // 即 bearing = 方位。箭头随之在屏幕上朝上（见 screenRotationDeg）。
             val desired = (target + declinationDeg + 360f) % 360f
             if (abs(angleDelta(desired, cam.bearing)) < 0.8f) return@collect
             runCatching {
@@ -303,7 +322,10 @@ fun AmapAdsbMap(
     // 上一帧有效的投影矩阵。投影偶发失效时用它兜底，见 Canvas 里的注释。
     val projCache = remember { arrayOfNulls<LocalProjector>(1) }
 
-    Box(modifier) {
+    // 相机监听器只注册一次，闭包里要拿最新的回调，否则重组的回调会丢
+    val onBearing = rememberUpdatedState(onBearingChange)
+
+    Box(modifier.onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
         AmapContainer(
             modifier = Modifier.fillMaxSize(),
             // 没定位权限时不能落到高德的默认点（那是北京），退而用第一个有位置的目标
@@ -311,22 +333,37 @@ fun AmapAdsbMap(
                 LatLon(it.lat!!, it.lon!!)
             },
             initialZoom = AMAP_DEFAULT_ZOOM,
+            // 点击走这里而不是 OnMapClickListener：高德收不到这次 UP，POI 不会被选中
+            onMapTap = { px, py ->
+                val map = amap
+                if (map != null) {
+                    val latLng = runCatching {
+                        map.projection.fromScreenLocation(
+                            android.graphics.Point(px.toInt(), py.toInt())
+                        )
+                    }.getOrNull()
+                    if (latLng != null) {
+                        onPick(nearestAircraft(map, adsb, latLng, pickRadiusPx))
+                    }
+                }
+            },
             onMapReady = { map ->
                 amap = map
+                // 首帧先把现有 bearing 报上去，指北针才不会在第一次拖动前停在 0°
+                onBearing.value(runCatching { map.cameraPosition.bearing }.getOrDefault(0f))
                 map.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
                     override fun onCameraChange(position: CameraPosition?) {
                         cameraTick++
+                        position?.let { onBearing.value(it.bearing) }
                     }
 
                     override fun onCameraChangeFinish(position: CameraPosition?) {
                         cameraTick++
+                        position?.let { onBearing.value(it.bearing) }
                     }
                 })
-                map.setOnMapClickListener { latLng ->
-                    onPick(nearestAircraft(map, adsb, latLng, pickRadiusPx))
-                }
-                // 吞掉 POI 点击：高德默认会在点到地名/商店时弹出信息窗，
-                // 盖住地图还得手动关，而这个页面只关心飞机。
+                // 兜底：真正拦住 POI 点击的是 AmapContainer 里吞掉 UP 的触摸处理，
+                // 这里只保证万一有 POI 回调也不会被默认实现弹窗。
                 map.setOnPOIClickListener { _ -> }
                 onMapReady(map)
             }
@@ -360,7 +397,16 @@ fun AmapAdsbMap(
 
             // ---- 距离圆 ----
             if (me != null && meGcj != null) {
-                drawRings(projector, meGcj, me, textMeasurer, t.caption)
+                drawRings(
+                    projector, meGcj, me, textMeasurer, t.caption,
+                    // 外部浮层给的是 root 坐标，换算到本 Canvas；内部信息卡本来就是本坐标
+                    avoid = labelExclusions.map {
+                        Rect(
+                            it.left - boxOrigin.x, it.top - boxOrigin.y,
+                            it.right - boxOrigin.x, it.bottom - boxOrigin.y
+                        )
+                    } + listOfNotNull(infoCardRect)
+                )
             }
 
             // ---- 航迹（只画选中的那架）----
@@ -384,11 +430,8 @@ fun AmapAdsbMap(
             }
 
             // ---- 飞机 ----
-            // 地图可旋转，图标机头要跟着转。角度用 `bearing - track`：
-            // Compose 的 DrawTransform 在屏幕坐标系（y 轴向下）里，正角度是逆时针，
-            // 而 bearing / track 都是"顺时针为正"的地理角度 —— 两者符号相反，
-            // 所以是相减而不是相加。实测：bearing=45°、track=0 时图标朝左上
-            // （屏幕 -45°），与地图上南北向道路的走向一致。
+            // 地图可旋转，图标机头要跟着转，角度见 [screenRotationDeg]。
+            // 实测：bearing=45°、track=0 时图标朝左上，与南北向道路的走向一致。
             val bearing = runCatching { map.cameraPosition.bearing }.getOrDefault(0f)
             val planes = coords
             adsb.aircraft.forEach { a ->
@@ -401,7 +444,7 @@ fun AmapAdsbMap(
                 if (track != null) {
                     withTransform({
                         translate(o.x, o.y)
-                        rotate(bearing - track, Offset.Zero)
+                        rotate(screenRotationDeg(track, bearing), Offset.Zero)
                         scale(planePx, planePx, Offset.Zero)
                     }) {
                         drawPath(plane, MapHalo, style = Stroke(width = 0.9f))
@@ -464,6 +507,7 @@ fun AmapAdsbMap(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(10.dp)
+                    .onGloballyPositioned { infoCardRect = it.boundsInParent() }
             )
         }
     }
@@ -510,7 +554,8 @@ private fun DrawScope.drawRings(
     centerGcj: LatLon,
     me: LatLon,
     textMeasurer: TextMeasurer,
-    labelStyle: TextStyle
+    labelStyle: TextStyle,
+    avoid: List<Rect> = emptyList()
 ) {
     val cosLat = max(cos(Math.toRadians(me.lat)), 0.05)
     val centerScreen = projector.toScreen(centerGcj.lat, centerGcj.lon)
@@ -542,6 +587,8 @@ private fun DrawScope.drawRings(
     val labelStyle2 = labelStyle.copy(color = MapLabel, fontSize = labelStyle.fontSize * 0.85f)
 
     var r = step
+    // 已占用的位置：外层浮层 + 已经画下的标签牌。圆挤在一起时让后画的换锚点，避免压成一坨
+    val plates = ArrayList<Rect>(4 + avoid.size).apply { addAll(avoid) }
     // 多留半圈：最外圈常常正好压在最远角落上，卡死在 farKm 会把它漏掉
     while (r <= farKm + step * 0.5) {
         val dLat = r / 111.0
@@ -550,12 +597,18 @@ private fun DrawScope.drawRings(
         val rPx = projector.approxRadiusPx(dLat, dLon)
         if (circleHitsScreen(centerScreen, rPx, size.width, size.height)) {
             val path = Path()
+            // 采样点留下来选标签锚点：圆心或正北顶点滑出屏幕时，标签还能挂在
+            // 仍然可见的那段弧上（见 [pickLabelPlate]）
+            val xs = FloatArray(RING_SEGMENTS)
+            val ys = FloatArray(RING_SEGMENTS)
             for (i in 0 until RING_SEGMENTS) {
                 val brg = Math.toRadians(i * 360.0 / RING_SEGMENTS)
                 val o = projector.toScreen(
                     centerGcj.lat + dLat * cos(brg),
                     centerGcj.lon + dLon * sin(brg)
                 )
+                xs[i] = o.x
+                ys[i] = o.y
                 if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
             }
             path.close()
@@ -563,25 +616,85 @@ private fun DrawScope.drawRings(
             drawPath(path, MapHalo, style = Stroke(width = 2.5.dp.toPx()))
             drawPath(path, MapRing, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
 
-            // 标注挂在圆的正上方，圆心和顶点都在屏幕外时跳过
-            val top = projector.toScreen(centerGcj.lat + dLat, centerGcj.lon)
-            if (top.y > -40f && top.y < size.height + 40f && top.x > -80f && top.x < size.width + 80f) {
-                val label = if (r >= 1) "${r.toInt()} km" else "%.1f km".format(r)
-                val laid = textMeasurer.measure(label, labelStyle2)
-                val lx = top.x - laid.size.width / 2f
-                val ly = top.y - laid.size.height - 2.dp.toPx()
+            val label = if (r >= 1) "${r.toInt()} km" else "%.1f km".format(r)
+            val laid = textMeasurer.measure(label, labelStyle2)
+            val plate = pickLabelPlate(
+                xs, ys, size.width, size.height,
+                bw = laid.size.width + 6.dp.toPx(),
+                bh = laid.size.height + 2.dp.toPx(),
+                pad = 4.dp.toPx(),
+                avoid = plates
+            )
+            if (plate != null) {
+                plates += plate
                 // 文字底衬，避免压在地名上读不出来
                 drawRoundRect(
                     color = MapHalo,
-                    topLeft = Offset(lx - 3.dp.toPx(), ly - 1.dp.toPx()),
-                    size = Size(laid.size.width + 6.dp.toPx(), laid.size.height + 2.dp.toPx()),
+                    topLeft = plate.topLeft,
+                    size = plate.size,
                     cornerRadius = CornerRadius(3.dp.toPx())
                 )
-                drawText(laid, topLeft = Offset(lx, ly))
+                drawText(
+                    laid,
+                    topLeft = Offset(plate.left + 3.dp.toPx(), plate.top + 1.dp.toPx())
+                )
             }
         }
         r += step
     }
+}
+
+/**
+ * 给一个距离圈挑标签牌的落点。
+ *
+ * 早先标签固定挂在圆的**正北顶点**：圆心或这个顶点一滑出屏幕（拖动、放大），
+ * 标签就没了 —— 屏幕上明明还有圈，却分不清是多少公里。
+ * 现在改成在圆的屏幕采样点里挑锚点：优先"屏幕内最靠上"的点（整圈可见时与原来的
+ * 观感一致），牌子压在该点上方；上方放不下就翻到下方，横向越界就往里夹。
+ *
+ * 锚点本身必须在屏幕内：否则牌子会被夹到屏幕边缘，和圆完全对不上，比不标更误导。
+ *
+ * @param xs/ys 圆在屏幕上的采样点
+ * @param avoid 已经用掉的牌子位置，尽量不重叠
+ * @return 牌子矩形；没有一个锚点放得下时返回 null（通常只剩贴边的几个像素）
+ */
+internal fun pickLabelPlate(
+    xs: FloatArray,
+    ys: FloatArray,
+    w: Float,
+    h: Float,
+    bw: Float,
+    bh: Float,
+    pad: Float,
+    avoid: List<Rect> = emptyList()
+): Rect? {
+    fun plateAt(top: Float, ax: Float): Rect {
+        val maxLeft = w - pad - bw
+        val left = if (maxLeft < pad) pad else (ax - bw / 2f).coerceIn(pad, maxLeft)
+        return Rect(left, top, left + bw, top + bh)
+    }
+
+    var fallback: Rect? = null
+    // 按 y 从小到大：先试屏幕上方的点，和"标签挂在圈顶"的老观感一致
+    for (i in xs.indices.sortedBy { ys[it] }) {
+        val ax = xs[i]
+        val ay = ys[i]
+        if (ax < 0f || ax > w || ay < 0f || ay > h) continue
+
+        val above = ay - bh - 2f
+        if (above >= pad && above + bh <= h - pad) {
+            val rect = plateAt(above, ax)
+            if (fallback == null) fallback = rect
+            if (avoid.none { it.overlaps(rect) }) return rect
+        }
+        val below = ay + 2f
+        if (below >= pad && below + bh <= h - pad) {
+            val rect = plateAt(below, ax)
+            if (fallback == null) fallback = rect
+            if (avoid.none { it.overlaps(rect) }) return rect
+        }
+    }
+    return fallback
 }
 
 /** 圆（圆心 [c]，半径 [rPx]）是否与 [0,0]–[w,h] 的矩形相交。 */
@@ -669,9 +782,25 @@ private fun headingArrow(s: Float): Path = Path().apply {
 }
 
 /**
+ * 地理方位 → 屏幕旋转角（`rotate` 的入参）。
+ *
+ * `bearing` 的语义是"屏幕正上方对应的地理方位"，所以一个方位为 [headingDeg]
+ * 的目标，相对屏幕上方转过的是 `headingDeg - bearingDeg`。Compose 的 `rotate`
+ * 正角度在屏幕坐标系（y 轴向下）里表现为**顺时针** —— 与方位角同向，因此相减即可。
+ *
+ * 对照（bearing=0，北朝上）：方位 90°（东）→ +90，箭头朝右；
+ * bearing=90（东朝上）时方位 0°（北）→ -90，箭头朝左。
+ *
+ * 抽成独立函数是为了能单测：这里符号错一次，叠加层整体镜像，而"跟随朝向"
+ * 模式下 bearing ≈ heading 恰好把误差抵消成 0°，真机上极易被误判成"正常"。
+ */
+internal fun screenRotationDeg(headingDeg: Float, bearingDeg: Float): Float =
+    angleDelta(headingDeg, bearingDeg)
+
+/**
  * "我"：朝向箭头 + 文字。
  *
- * 箭头指向手机朝向（罗盘方位角），跟着地图一起转 —— 角度同样用 `bearing - heading`，
+ * 箭头指向手机朝向（罗盘方位角），跟着地图一起转 —— 角度用 [screenRotationDeg]，
  * 与飞机图标一套公式。没有罗盘传感器时画成圆点：那种情况下画个朝上的箭头会
  * 被误读成"手机正朝北"。
  */
@@ -687,10 +816,9 @@ private fun DrawScope.drawMe(
     if (headingDeg != null) {
         withTransform({
             translate(o.x, o.y)
-            // heading 与 trackDeg 同语义（0=北、顺时针），所以和飞机一样用减。
-            // 实测（一加 12，bearing=0）：陀螺仪 6.99°（北偏东）时箭头朝右上约 3.3°，
-            // 270.45°（朝西）时朝左 —— 与真北一致。
-            rotate(bearing - headingDeg, Offset.Zero)
+            // heading 与 trackDeg 同语义（0=北、顺时针），所以和飞机一样直接换算。
+            // 实测（一加 12，bearing=0）：方位 90°（朝东）时箭头朝右，270° 时朝左。
+            rotate(screenRotationDeg(headingDeg, bearing), Offset.Zero)
             scale(sizePx, sizePx, Offset.Zero)
         }) {
             drawPath(arrow, MapHalo, style = Stroke(width = 0.5f))

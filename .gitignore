@@ -28,6 +28,10 @@ app/src/main/jniLibs/
 # 用 tools/fetch_amap_sdk.sh 拉取
 app/libs/
 
+# tools/build_native.sh 的中间产物：third_party 源码 + 各 ABI 的 .so/.h
+# 由脚本从 WSL 侧拷回，体积大且可重建，不入库
+android_build/
+
 # 主机侧测试工具的可执行文件
 tools/*.exe
 

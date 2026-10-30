@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr.ui.panel
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,7 +39,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +56,7 @@ import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -75,6 +82,11 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
     var followHeading by remember { mutableStateOf(false) }
     // 相机搬运要直接操作 AMap，所以把地图实例提到这一层。
     var amap by remember { mutableStateOf<com.amap.api.maps.AMap?>(null) }
+    // 地图当前方位角（屏幕正上方对应的地理方位）。
+    // 指北针在绘制阶段读它 —— 拖动地图时只重绘那根针，不重组整页。
+    val mapBearing = remember { mutableStateOf(0f) }
+    // "还没有带位置的目标"提示卡的实际位置（root 坐标），用来让距离圈标签躲开它
+    var noTargetCardRect by remember { mutableStateOf<Rect?>(null) }
 
     val me = remember(data.receiverLat, data.receiverLon) {
         val lat = data.receiverLat
@@ -160,6 +172,12 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                         onPick = { icao -> selectedIcao = if (selectedIcao == icao) null else icao },
                         modifier = Modifier.fillMaxSize(),
                         followHeading = followHeading,
+                        onBearingChange = { mapBearing.value = it },
+                        labelExclusions = if (data.withPosition == 0) {
+                            listOfNotNull(noTargetCardRect)
+                        } else {
+                            emptyList()
+                        },
                         onMapReady = { amap = it }
                     )
 
@@ -175,7 +193,11 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                         ) {
                             Surface(
                                 color = Color(0xF2FFFFFF),
-                                shape = RoundedCornerShape(8.dp)
+                                shape = RoundedCornerShape(8.dp),
+                                // 卡片会盖住上方的距离圈标签：把它的实际位置量出来交给地图避让
+                                modifier = Modifier.onGloballyPositioned {
+                                    noTargetCardRect = it.boundsInRoot()
+                                }
                             ) {
                                 Text(
                                     "还没有带位置的目标。\n等奇偶位置报文配对成功，或授予定位权限后单帧即可定位。",
@@ -195,6 +217,25 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // 指北针：针始终指向地图北方，按一下把地图转回北朝上。
+                        // 点击会关掉「朝向」—— 跟随模式每帧都会把 bearing 改回手机方位，
+                        // 不关的话这次复位立刻被覆盖，按钮等于没反应。
+                        NorthButton(bearing = { mapBearing.value }) {
+                            followHeading = false
+                            val m = amap ?: return@NorthButton
+                            val cam = runCatching { m.cameraPosition }.getOrNull()
+                                ?: return@NorthButton
+                            // 已经朝北就不下发，免得点一下画面白抖一次
+                            if (abs(cam.bearing) < 0.5f) return@NorthButton
+                            runCatching {
+                                m.animateCamera(
+                                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
+                                        CameraPosition.Builder(cam).bearing(0f).build()
+                                    )
+                                )
+                            }
+                        }
+
                         // 朝向开关：开启后地图随手机转，屏幕上方始终是手机朝向
                         Box(
                             modifier = Modifier
@@ -288,6 +329,54 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
  * PhoneLayout / TabContent，为一个回调改四处签名不划算。
  */
 val LocalOpenAdsbMap = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * 指北针按钮。
+ *
+ * 针始终指向**地图北方**：`bearing` 是屏幕正上方对应的地理方位，正北的屏幕角
+ * 就是 `screenRotationDeg(0, bearing)`（与飞机、"我"的箭头共用一个函数）——
+ * bearing=0 时朝上，bearing=90（东朝上）时朝左。
+ *
+ * 角度在绘制阶段从 [bearing] 读，相机每动一帧只重绘这根针。
+ * 北半针实心、南半针淡出：不给方向做注释，靠形状区分哪头是北。
+ */
+@Composable
+private fun NorthButton(bearing: () -> Float, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(c.bgSurface.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+            .clickable(onClickLabel = "把地图转回北朝上", onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(20.dp)) {
+            rotate(screenRotationDeg(0f, bearing())) {
+                val r = size.minDimension / 2f
+                val halfW = r * 0.36f
+                // 南半针先画，北半针盖在上层，交界处不会露出底色的缝
+                drawPath(
+                    Path().apply {
+                        moveTo(center.x, center.y + r * 0.74f)
+                        lineTo(center.x + halfW, center.y)
+                        lineTo(center.x - halfW, center.y)
+                        close()
+                    },
+                    c.textSecondary.copy(alpha = 0.45f)
+                )
+                drawPath(
+                    Path().apply {
+                        moveTo(center.x, center.y - r)
+                        lineTo(center.x + halfW, center.y)
+                        lineTo(center.x - halfW, center.y)
+                        close()
+                    },
+                    c.accentPrimary
+                )
+            }
+        }
+    }
+}
 
 /** 底部列表项。 */
 @Composable
