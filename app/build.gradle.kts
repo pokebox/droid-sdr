@@ -16,6 +16,16 @@ val keystoreProps = Properties().apply {
     }
 }
 
+// 高德地图 Key 放在 local.properties（本机配置，不入库），经 BuildConfig 注入。
+// 缺失时留空 —— 地图底图出不来，但构建与其余功能不受影响。
+val localPropsFile = rootProject.file("local.properties")
+val localProps = Properties().apply {
+    if (localPropsFile.exists()) {
+        FileInputStream(localPropsFile).use { load(it) }
+    }
+}
+val amapKey: String = localProps.getProperty("amap.key")?.trim().orEmpty()
+
 android {
     namespace = "cn.pokebox.droidsdr"
     compileSdk = 35
@@ -31,6 +41,11 @@ android {
             // 依赖 kit 只提供 arm64-v8a，其余 ABI 构建必然失败
             abiFilters += "arm64-v8a"
         }
+
+        buildConfigField("String", "AMAP_KEY", "\"$amapKey\"")
+
+        // 高德 SDK 从 AndroidManifest 的 meta-data 读 Key，这里把占位符替换成实际值。
+        manifestPlaceholders["amapApiKey"] = amapKey
     }
 
     signingConfigs {
@@ -80,6 +95,8 @@ android {
 
     buildFeatures {
         compose = true
+        // AGP 8 起 BuildConfig 默认关闭，需要显式打开才能用 buildConfigField
+        buildConfig = true
     }
 
     packaging {
@@ -111,6 +128,9 @@ android {
 }
 
 dependencies {
+    // 高德 2D 地图 SDK：纯 Java，0.62 MB。jar 不进仓库，用 tools/fetch_amap_sdk.sh 获取。
+    implementation(files("libs/amap3dmap-11.3.100.jar"))
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")

@@ -24,6 +24,10 @@ local.properties
 # 预编译的 native 依赖由 tools/build_native.sh 拷入，不入库
 app/src/main/jniLibs/
 
+# 第三方 SDK 二进制不入库（专有许可，且体积大）
+# 用 tools/fetch_amap_sdk.sh 拉取
+app/libs/
+
 # 主机侧测试工具的可执行文件
 tools/*.exe
 

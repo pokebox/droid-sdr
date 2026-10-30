@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 高德地图 SDK 用它判断网络类型以选择瓦片通道 -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -80,6 +82,15 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+
+        <!--
+            高德 Key 由 local.properties 的 amap.key 经 manifestPlaceholders 注入，
+            Key 本身不入库。没配 Key 时这里是空串，地图只出空白底图，不崩溃。
+            Key 与包名 + 签名 SHA1 绑定，写进 APK 也无法被别的应用冒用。
+        -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="${amapApiKey}" />
     </application>
 
 </manifest>

@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import cn.pokebox.droidsdr.BuildConfig
 import android.Manifest
 import android.content.Context
 import android.content.res.Configuration
@@ -8,6 +9,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.content.pm.PackageManager
+import android.location.Location
 import android.location.LocationManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -154,7 +156,10 @@ fun AdsbPanel(
             Switch(
                 checked = adsb.enabled,
                 onCheckedChange = { on ->
-                    if (on && state.connection != ConnectionState.Connected) {
+                    // 与 enterAdsbMode 保持一致：debug 版允许无设备预览
+                    if (on && state.connection != ConnectionState.Connected &&
+                        !BuildConfig.DEBUG
+                    ) {
                         controller.toast("请先连接 SDR 设备")
                     } else {
                         controller.setAdsbEnabled(on)
@@ -593,7 +598,7 @@ private fun RadarView(
  * 只重绘、不重组。
  */
 @Composable
-private fun rememberDeviceHeading(): State<Float?> {
+internal fun rememberDeviceHeading(): State<Float?> {
     val ctx = LocalContext.current
     val orientation = LocalConfiguration.current.orientation
     val state = remember { mutableStateOf<Float?>(null) }
@@ -628,14 +633,14 @@ private fun rememberDeviceHeading(): State<Float?> {
     return state
 }
 
-private fun altitudeColor(altFt: Int?): Color = when {
+internal fun altitudeColor(altFt: Int?): Color = when {
     altFt == null -> Color(0xFF8B949E)
     altFt < 10_000 -> Color(0xFF7EE787)
     altFt < 25_000 -> Color(0xFFFFA657)
     else -> Color(0xFF58A6FF)
 }
 
-private fun formatAlt(ft: Int): String =
+internal fun formatAlt(ft: Int): String =
     if (ft >= 18_000) "FL${ft / 100}" else "$ft ft"
 
 /**
@@ -643,12 +648,25 @@ private fun formatAlt(ft: Int): String =
  *
  * 只用 lastKnown：ADS-B 页面开着的时间通常不长，为一次定位拉起 GPS 监听
  * 反而更费电；没有缓存位置时界面会提示"授予定位权限"，用户可以先去地图类应用定位。
+ *
+ * 选 provider 不能按固定顺序 —— 以前是"有 GPS 就用 GPS"，但 `getLastKnownLocation`
+ * 返回的是**缓存**，GPS 缓存可能是十分钟前在别处留下的，反而不如刚更新的网络位置。
+ * 现在两个都取，按 [Location.getAccuracy] 挑更准的；精度一并交给引擎，
+ * 地图上画成半透明精度圈。
  */
 private fun pushReceiverLocation(ctx: Context, engine: AdsbEngine) {
     val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
+    var best: Location? = null
     for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
         val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
-        engine.setReceiver(loc.latitude, loc.longitude)
-        return
+        // getAccuracy 在极少数机型上返回负数，当作"未知"，排到最后
+        val acc = if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else Float.MAX_VALUE
+        val bestAcc = best?.let { b ->
+            if (b.hasAccuracy() && b.accuracy > 0f) b.accuracy else Float.MAX_VALUE
+        } ?: Float.MAX_VALUE
+        if (acc < bestAcc) best = loc
     }
+    val loc = best ?: return
+    val acc = if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else null
+    engine.setReceiver(loc.latitude, loc.longitude, acc)
 }

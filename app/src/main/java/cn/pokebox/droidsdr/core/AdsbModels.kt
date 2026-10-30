@@ -137,6 +137,13 @@ data class AdsbState(
     /** 接收机自身位置，用来算距离/方位与雷达图。null = 没授权或还没定位。 */
     val receiverLat: Double? = null,
     val receiverLon: Double? = null,
+    /**
+     * 定位精度（米，68% 置信半径）。
+     *
+     * 网络定位常见 50–500 m，GPS 5–20 m。地图上按它画一个半透明圈 ——
+     * 否则用户会把"定位本来就在这里抖"当成应用把位置算错了。
+     */
+    val receiverAccuracyM: Float? = null,
     /** 最后一次错误（native 不可用、USB 没连等）。 */
     val error: String? = null
 ) {

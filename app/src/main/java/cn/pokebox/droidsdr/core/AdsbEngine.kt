@@ -56,8 +56,14 @@ class AdsbEngine {
 
         private const val POLL_MS = 100L
 
-        /** 每条轨迹最多保留的点数。40 个点按 1 Hz 位置更新约覆盖 40 秒。 */
-        const val TRAIL_MAX = 40
+        /**
+         * 每条轨迹最多保留的点数。
+         *
+         * 位置报文约 2.5 s 一次（甚至更快），720 点约覆盖 30 分钟 —— 目标是
+         * "一架飞机从进入接收到消失，轨迹是完整的一条"，而不是只留最后 100 秒。
+         * 内存代价：720 × 2 double ≈ 11 KB/架，几十架也在百 KB 量级。
+         */
+        const val TRAIL_MAX = 720
 
         /** 轨迹抽稀阈值（度）：约 80 m，低于它认为飞机没动。 */
         private const val TRAIL_MIN_DEG = 0.0007
@@ -114,10 +120,14 @@ class AdsbEngine {
     }
 
     /** 设置接收机位置（有定位权限时由 UI 传入）。 */
-    fun setReceiver(lat: Double?, lon: Double?) {
+    fun setReceiver(lat: Double?, lon: Double?, accuracyM: Float? = null) {
         receiverLat = lat
         receiverLon = lon
-        _state.value = _state.value.copy(receiverLat = lat, receiverLon = lon)
+        _state.value = _state.value.copy(
+            receiverLat = lat,
+            receiverLon = lon,
+            receiverAccuracyM = accuracyM
+        )
     }
 
     // ---------------------------------------------------------------- 轮询

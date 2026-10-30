@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.BuildConfig
 import android.app.Application
 import android.net.Uri
 import android.os.SystemClock
@@ -1860,7 +1861,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 通道会被静音 —— 解码时不需要听中心频率上的噪声。
      */
     fun enterAdsbMode() {
-        if (_uiState.value.connection != ConnectionState.Connected) {
+        // debug 版允许无设备进入：用来单独验证地图页的 UI 与绘制性能，
+        // 否则每次调地图都得插一台 HackRF。release 版保持原样。
+        if (_uiState.value.connection != ConnectionState.Connected && !BuildConfig.DEBUG) {
             toast("请先连接 SDR 设备")
             return
         }

@@ -1,0 +1,723 @@
+package cn.pokebox.droidsdr.ui.panel
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
+import com.amap.api.maps.AMap
+import com.amap.api.maps.Projection
+import com.amap.api.maps.model.CameraPosition
+import com.amap.api.maps.model.LatLng
+import cn.pokebox.droidsdr.core.AdsbState
+import cn.pokebox.droidsdr.core.Aircraft
+import cn.pokebox.droidsdr.core.ChinaCoord
+import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.ui.theme.SdrColors
+import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.sin
+
+/**
+ * 叠加层配色。
+ *
+ * 不能用主题色 —— 主题是深色底，而地图底图是浅色的：深色主题的 textHint 放在
+ * 米白色地图上几乎看不见，accentPrimary 这类亮蓝也会被路网颜色吃掉。
+ * 所以这里固定一套"任何底图上都能读"的颜色，全部带白色描边。
+ */
+private val MapInk = Color(0xFF1565C0)
+private val MapHalo = Color(0xE6FFFFFF)
+private val MapRing = Color(0x8C000000)
+private val MapLabel = Color(0xDD1A1A1A)
+
+/** 距离圆的采样边数。32 边形在手机上已看不出棱角，48 边形纯属浪费。 */
+private const val RING_SEGMENTS = 32
+
+/**
+ * 局域仿射投影器。
+ *
+ * 每帧只向 SDK 要三次坐标（屏幕中心、中心以东 100 px、中心以南 100 px），
+ * 解出"经纬度增量 → 屏幕增量"的 2×2 矩阵，之后所有点用两次乘法自己算。
+ *
+ * 为什么不用 `Projection.toScreenLocation` 逐点投影：那是跨 Java 边界的调用，
+ * 叠加层一帧要投影 200 多个点（圆环 32×N + 每架飞机 + 每条航迹点），
+ * 实测拖动时 90 分位帧耗时 250 ms、输入延迟 74 次 —— UI 线程直接被堵死。
+ *
+ * **为什么必须是完整矩阵而不是两个独立缩放**：地图可以旋转（bearing）。
+ * 早先的实现假设"屏幕向右 = 地理向东、屏幕向下 = 地理向南"，一旦旋转 90°，
+ * 向东的采样点落到了屏幕上方，`dLon` 趋近 0，反推出的比例变成天文数字，
+ * 于是所有叠加元素乱飞。用矩阵就没有这个假设 —— 采样给的是"屏幕方向在
+ * 地理上指向哪"，矩阵自然把旋转、以及经纬度方向缩放不一致都吸收进去。
+ *
+ * 精度：Web Mercator 在小范围内是线性的，本页视野最多几百公里，
+ * 仿射近似的偏差在 1 px 以内。倾斜（tilt）会让它失效，所以在
+ * [AmapContainer] 里把倾斜手势关掉了。
+ *
+ * 坐标：投影器工作在 GCJ-02 空间，调用方负责把 WGS-84 转过来。
+ */
+internal class LocalProjector(
+    private val lat0: Double,
+    private val lon0: Double,
+    private val x0: Float,
+    private val y0: Float,
+    /** 矩阵：屏幕 x = x0 + m11·Δlon + m12·Δlat */
+    private val m11: Double,
+    private val m12: Double,
+    /** 矩阵：屏幕 y = y0 + m21·Δlon + m22·Δlat */
+    private val m21: Double,
+    private val m22: Double
+) {
+    fun toScreen(lat: Double, lon: Double): Offset {
+        val dLon = lon - lon0
+        val dLat = lat - lat0
+        return Offset(
+            (x0 + m11 * dLon + m12 * dLat).toFloat(),
+            (y0 + m21 * dLon + m22 * dLat).toFloat()
+        )
+    }
+
+    /** 每度经度在屏幕上对应多少像素（取向量长度，含旋转）。 */
+    fun lonPxPerDeg(): Float = kotlin.math.hypot(m11, m21).toFloat()
+
+    /** 一个经/纬度跨度为 [latSpan]×[lonSpan] 的图形，在屏幕上大致的像素半径。 */
+    fun approxRadiusPx(latSpan: Double, lonSpan: Double): Float {
+        val ax = m11 * lonSpan
+        val ay = m21 * lonSpan
+        val bx = m12 * latSpan
+        val by = m22 * latSpan
+        return ((kotlin.math.hypot(ax, ay) + kotlin.math.hypot(bx, by)) / 2.0).toFloat()
+    }
+}
+
+/**
+ * 从 SDK 的投影反解仿射矩阵。
+ *
+ * 取中心点作为原点，再取"屏幕右移 100 px"和"屏幕下移 100 px"两处的经纬度 ——
+ * 这两个采样描述的是屏幕方向，不是地理方向，所以地图旋转后依然成立。
+ *
+ *   M · (Δlon, Δlat) = (Δx, Δy)
+ *   M · v1 = (100, 0)，M · v2 = (0, 100)
+ *   ⇒ M = 100 · [v1 v2]⁻¹
+ */
+/**
+ * 从两个屏幕方向采样解出仿射矩阵。
+ *
+ * [a1]/[b1] 是"屏幕右移 100 px"对应的经纬度增量，[a2]/[b2] 是"屏幕下移 100 px"
+ * 对应的增量。返回的矩阵把经纬度增量映射成屏幕增量：M · (Δlon, Δlat) = (Δx, Δy)。
+ * 两个采样共线时无解，返回 null。
+ *
+ * 退化判断用**两个向量的夹角**而不是 `det` 的绝对值：`det` 的量级随缩放变化很大
+ * （zoom 8 约 1e-6，zoom 18 约 1e-10），固定阈值会在高缩放下误判成退化，
+ * 一旦返回 null，整层叠加物（中心点、飞机、距离圆）都会消失。
+ * 这里把 det 归一化成 sin(夹角)，与缩放无关。
+ *
+ * 抽成独立函数是为了能单测 —— 地图旋转下这段数学是最容易错的地方。
+ */
+internal fun solveAffine(
+    a1: Double, b1: Double,
+    a2: Double, b2: Double
+): DoubleArray? {
+    val det = a1 * b2 - a2 * b1
+    val len1 = kotlin.math.hypot(a1, b1)
+    val len2 = kotlin.math.hypot(a2, b2)
+    // 任一采样退化成一个点，或两个方向几乎平行（夹角 < ~6°）时无解
+    if (len1 < 1e-12 || len2 < 1e-12) return null
+    if (abs(det) / (len1 * len2) < 0.1) return null
+    return doubleArrayOf(
+        100.0 * b2 / det,
+        -100.0 * a2 / det,
+        -100.0 * b1 / det,
+        100.0 * a1 / det
+    )
+}
+
+private fun makeProjector(proj: Projection, w: Float, h: Float): LocalProjector? {
+    if (w < 2f || h < 2f) return null
+    val cx = w / 2f
+    val cy = h / 2f
+
+    fun at(x: Float, y: Float): LatLng? = runCatching {
+        proj.fromScreenLocation(android.graphics.Point(x.toInt(), y.toInt()))
+    }.getOrNull()
+
+    val c = at(cx, cy) ?: return null
+    val right = at(cx + 100f, cy) ?: return null
+    val down = at(cx, cy + 100f) ?: return null
+
+    // v1: 屏幕右移 100px 对应的经纬度增量；v2: 屏幕下移 100px 对应的
+    val m = solveAffine(
+        right.longitude - c.longitude, right.latitude - c.latitude,
+        down.longitude - c.longitude, down.latitude - c.latitude
+    ) ?: return null
+
+    return LocalProjector(
+        lat0 = c.latitude,
+        lon0 = c.longitude,
+        x0 = cx,
+        y0 = cy,
+        m11 = m[0], m12 = m[1], m21 = m[2], m22 = m[3]
+    )
+}
+
+/**
+ * 高德底图 + ADS-B 叠加层。
+ *
+ * 分工：底图、平移缩放、点击全部交给高德 MapView；飞机、航迹、距离圆用 Compose
+ * Canvas 按投影自己画。这样做的取舍：
+ *
+ * - 不用 SDK 的 Marker/Polyline：几十架飞机 × 每条 40 个航迹点会变成上千个覆盖物，
+ *   SDK 每帧都要维护它们的布局，而 Canvas 只按当前视口算一遍就丢。
+ * - Canvas 不注册任何手势，触摸事件直接落到下面 MapView —— 不需要在两层之间
+ *   做手势仲裁，也就不会出现"拖地图变成点飞机"。
+ *
+ * 坐标：ADS-B 是 WGS-84，高德是 GCJ-02，所有点进来先过 [ChinaCoord]。
+ * 转换结果按数据刷新周期（2.5 s）缓存，不在绘制帧里算 —— 一次转换有 6 个
+ * 三角函数，每帧几百次就是卡顿的主因。
+ */
+@Composable
+fun AmapAdsbMap(
+    adsb: AdsbState,
+    me: LatLon?,
+    selectedIcao: String?,
+    onPick: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+    followHeading: Boolean = false,
+    onMapReady: (AMap) -> Unit = {}
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+
+    var amap by remember { mutableStateOf<AMap?>(null) }
+    // 相机每动一次 +1。Canvas 在绘制阶段读它，于是只重绘、不重组。
+    var cameraTick by remember { mutableIntStateOf(0) }
+
+    val plane = remember { aircraftPath(1f) }
+    val textMeasurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val planePx = with(density) { 8.dp.toPx() }
+    val pickRadiusPx = with(density) { 34.dp.toPx() }
+    val dotPx = with(density) { 2.5.dp.toPx() }
+    val mePx = with(density) { 9.dp.toPx() }
+    val meArrow = remember { headingArrow(1f) }
+
+    // 手机罗盘方位（0 = 磁北，顺时针为正，与航向 trackDeg 同语义）。
+    // 没有传感器时为 null，箭头退化成圆点。
+    val headingState = rememberDeviceHeading()
+
+    // 磁偏角：罗盘给的是磁北，地图和航班航向都是真北。中国境内偏 6–10°，
+    // 在街道级视野下就是一条街的偏差。用 WGS-84 坐标算即可，磁偏角对
+    // 坐标系差异不敏感。取不到位置时为 0。
+    val declinationDeg = remember(me) {
+        me?.let {
+            runCatching {
+                android.hardware.GeomagneticField(
+                    it.lat.toFloat(), it.lon.toFloat(), 0f, System.currentTimeMillis()
+                ).declination
+            }.getOrNull()
+        } ?: 0f
+    }
+
+    // 跟随模式下地图用的是平滑后的朝向，箭头必须用同一个值 —— 否则地图已经
+    // 平滑到 30°、箭头还画在 45°，看上去就是"箭头指偏了"，而且这个偏差
+    // 会随手机转动持续存在。
+    var smoothedHeading by remember { mutableStateOf<Float?>(null) }
+
+    // "跟随朝向"：地图随手机转，屏幕上方始终是手机朝向。
+    // 每 16 Hz 采样 + 指数平滑，否则手持抖动会让地图一直微微晃。
+    LaunchedEffect(followHeading, amap) {
+        val map = amap ?: return@LaunchedEffect
+        if (!followHeading) {
+            smoothedHeading = null
+            return@LaunchedEffect
+        }
+        var smooth: Float? = null
+        snapshotFlow { headingState.value }.collect { h ->
+            if (h == null) return@collect
+            val prev = smooth
+            val target = if (prev == null) h else prev + angleDelta(h, prev) * 0.22f
+            smooth = target
+            smoothedHeading = target
+            val cam = runCatching { map.cameraPosition }.getOrNull() ?: return@collect
+            // zoom<=0 说明拿到的是未初始化的相机，照它下发会把地图缩到最小级别
+            if (cam.zoom <= 0f) return@collect
+            // 箭头角度 = bearing - heading，令其朝上（heading-up）即 bearing = heading
+            val desired = (target + declinationDeg + 360f) % 360f
+            if (abs(angleDelta(desired, cam.bearing)) < 0.8f) return@collect
+            runCatching {
+                map.moveCamera(
+                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder(cam).bearing(desired).build()
+                    )
+                )
+            }
+        }
+    }
+
+    // ADSB 数据 2.5 s 才变一次，坐标转换跟着它走，不进绘制帧。
+    val coords = remember(adsb) {
+        val planes = HashMap<String, LatLon>(adsb.aircraft.size * 2)
+        adsb.aircraft.forEach { a ->
+            val lat = a.lat
+            val lon = a.lon
+            if (lat != null && lon != null) planes[a.icao] = ChinaCoord.wgs84ToGcj02(lat, lon)
+        }
+        planes
+    }
+
+    // 只有选中的飞机才画航迹，所以也只转换它的点（一条最多 720 点）。
+    // 早先给每架都转，几十架 × 720 点的三角函数会让数据刷新那一下明显卡顿。
+    val selectedTrail = remember(adsb, selectedIcao) {
+        val a = adsb.aircraft.firstOrNull { it.icao == selectedIcao }
+        a?.trail?.map { ChinaCoord.wgs84ToGcj02(it.lat, it.lon) } ?: emptyList()
+    }
+
+    val meGcj = remember(me) { me?.let { ChinaCoord.wgs84ToGcj02(it.lat, it.lon) } }
+
+    // 上一帧有效的投影矩阵。投影偶发失效时用它兜底，见 Canvas 里的注释。
+    val projCache = remember { arrayOfNulls<LocalProjector>(1) }
+
+    Box(modifier) {
+        AmapContainer(
+            modifier = Modifier.fillMaxSize(),
+            // 没定位权限时不能落到高德的默认点（那是北京），退而用第一个有位置的目标
+            initialCenter = me ?: adsb.aircraft.firstOrNull { it.hasPosition }?.let {
+                LatLon(it.lat!!, it.lon!!)
+            },
+            initialZoom = AMAP_DEFAULT_ZOOM,
+            onMapReady = { map ->
+                amap = map
+                map.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
+                    override fun onCameraChange(position: CameraPosition?) {
+                        cameraTick++
+                    }
+
+                    override fun onCameraChangeFinish(position: CameraPosition?) {
+                        cameraTick++
+                    }
+                })
+                map.setOnMapClickListener { latLng ->
+                    onPick(nearestAircraft(map, adsb, latLng, pickRadiusPx))
+                }
+                // 吞掉 POI 点击：高德默认会在点到地名/商店时弹出信息窗，
+                // 盖住地图还得手动关，而这个页面只关心飞机。
+                map.setOnPOIClickListener { _ -> }
+                onMapReady(map)
+            }
+        )
+
+        Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
+            val map = amap ?: return@Canvas
+            cameraTick // 建立对相机变化的依赖，拖动时只重绘、不重组
+            val proj = runCatching { map.projection }.getOrNull() ?: return@Canvas
+            // 投影偶尔会取不到有效值（地图初始化中、动画中的一帧）。这时沿用上一帧的
+            // 矩阵：位置可能偏一帧，但总比整层（中心点/飞机/圆）突然消失好。
+            // 用普通数组而不是 State，避免在绘制阶段写状态触发重组。
+            makeProjector(proj, size.width, size.height)?.let { projCache[0] = it }
+            val projector = projCache[0] ?: return@Canvas
+
+            val w = size.width
+            val h = size.height
+            fun onScreen(o: Offset, margin: Float = 80f): Boolean =
+                o.x > -margin && o.y > -margin && o.x < w + margin && o.y < h + margin
+
+            // ---- 定位精度圈 ----
+            // 画在距离圆下面。网络定位常在 50–500 m，肉眼看就是"人站在马路这边，
+            // 标记飘到马路对面"——把不确定范围画出来，用户才知道那是定位源的问题。
+            // 30 m 以内不画：GPS 已经够准，画出来只是噪声。
+            if (me != null && meGcj != null) {
+                val accM = adsb.receiverAccuracyM
+                if (accM != null && accM > 30f) {
+                    drawAccuracyRing(projector, meGcj, me, accM)
+                }
+            }
+
+            // ---- 距离圆 ----
+            if (me != null && meGcj != null) {
+                drawRings(projector, meGcj, me, textMeasurer, t.caption)
+            }
+
+            // ---- 航迹（只画选中的那架）----
+            if (selectedTrail.size >= 2) {
+                val path = Path()
+                var started = false
+                for (p in selectedTrail) {
+                    val o = projector.toScreen(p.lat, p.lon)
+                    if (!started) {
+                        path.moveTo(o.x, o.y)
+                        started = true
+                    } else {
+                        path.lineTo(o.x, o.y)
+                    }
+                }
+                if (started) {
+                    // 先白后彩：航迹会横穿路网，单色线在浅底上断断续续
+                    drawPath(path, MapHalo, style = Stroke(width = 3.dp.toPx()))
+                    drawPath(path, MapInk.copy(alpha = 0.85f), style = Stroke(width = 1.5.dp.toPx()))
+                }
+            }
+
+            // ---- 飞机 ----
+            // 地图可旋转，图标机头要跟着转。角度用 `bearing - track`：
+            // Compose 的 DrawTransform 在屏幕坐标系（y 轴向下）里，正角度是逆时针，
+            // 而 bearing / track 都是"顺时针为正"的地理角度 —— 两者符号相反，
+            // 所以是相减而不是相加。实测：bearing=45°、track=0 时图标朝左上
+            // （屏幕 -45°），与地图上南北向道路的走向一致。
+            val bearing = runCatching { map.cameraPosition.bearing }.getOrDefault(0f)
+            val planes = coords
+            adsb.aircraft.forEach { a ->
+                val g = planes[a.icao] ?: return@forEach
+                val o = projector.toScreen(g.lat, g.lon)
+                if (!onScreen(o)) return@forEach
+
+                val color = altitudeColor(a.altitudeFt)
+                val track = a.trackDeg
+                if (track != null) {
+                    withTransform({
+                        translate(o.x, o.y)
+                        rotate(bearing - track, Offset.Zero)
+                        scale(planePx, planePx, Offset.Zero)
+                    }) {
+                        drawPath(plane, MapHalo, style = Stroke(width = 0.9f))
+                        drawPath(plane, color)
+                    }
+                } else {
+                    // 没有航迹信息时必须画圆点：机头朝上的飞机形状会被读成"正在往北飞"
+                    drawCircle(MapHalo, dotPx + 1.2.dp.toPx(), o)
+                    drawCircle(color, dotPx, o)
+                }
+
+                if (a.icao == selectedIcao) {
+                    drawCircle(
+                        color = MapHalo,
+                        radius = planePx + 5.dp.toPx(),
+                        center = o,
+                        style = Stroke(width = 4.dp.toPx())
+                    )
+                    drawCircle(
+                        color = MapInk,
+                        radius = planePx + 5.dp.toPx(),
+                        center = o,
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
+                    drawBubble(o, a, planePx, textMeasurer, t.caption, c)
+                }
+            }
+
+            // ---- 我 ----
+            if (me != null && meGcj != null) {
+                val o = projector.toScreen(meGcj.lat, meGcj.lon)
+                if (onScreen(o, 0f)) {
+                    // 罗盘方位补上磁偏角，换成真北。跟随模式下取平滑值，
+                    // 与地图 bearing 用同一个数，箭头才会真正朝上。
+                    val arrowHeading = (if (followHeading) {
+                        smoothedHeading ?: headingState.value
+                    } else {
+                        headingState.value
+                    })?.let { (it + declinationDeg + 360f) % 360f }
+                    drawMe(
+                        o = o,
+                        arrow = meArrow,
+                        headingDeg = arrowHeading,
+                        bearing = bearing,
+                        sizePx = mePx,
+                        textMeasurer = textMeasurer,
+                        style = t.caption
+                    )
+                }
+            }
+        }
+
+        // 选中目标时在左上角浮出详情卡。放在 Canvas 之外，让它参与正常布局
+        // 与点击命中（Canvas 不消费手势，卡片要能点）。
+        val selected = adsb.aircraft.firstOrNull { it.icao == selectedIcao }
+        if (selected != null) {
+            AircraftInfoCard(
+                aircraft = selected,
+                onClose = { onPick(null) },
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp)
+            )
+        }
+    }
+}
+
+/** 找出点击处附近最近的一架飞机；超出 [radiusPx] 返回 null 表示"点空白处"。 */
+private fun nearestAircraft(
+    map: AMap,
+    adsb: AdsbState,
+    tapped: LatLng,
+    radiusPx: Float
+): String? {
+    val proj = runCatching { map.projection }.getOrNull() ?: return null
+    // 点击是低频操作，直接用 SDK 逐点投影即可（不像绘制帧那样有预算压力）
+    val t = runCatching { proj.toScreenLocation(tapped) }.getOrNull() ?: return null
+    var best: String? = null
+    var bestD = radiusPx
+    adsb.aircraft.forEach { a ->
+        val lat = a.lat ?: return@forEach
+        val lon = a.lon ?: return@forEach
+        val g = ChinaCoord.wgs84ToGcj02(lat, lon)
+        val p = runCatching { proj.toScreenLocation(LatLng(g.lat, g.lon)) }.getOrNull()
+            ?: return@forEach
+        val d = kotlin.math.hypot((p.x - t.x).toFloat(), (p.y - t.y).toFloat())
+        if (d < bestD) {
+            bestD = d
+            best = a.icao
+        }
+    }
+    return best
+}
+
+/**
+ * 以我为中心画同心距离圆。
+ *
+ * 圆用方位角采样再投影，而不是直接画正圆 —— 等距圆柱投影下高纬度的"等距圆"
+ * 在屏幕上不是正圆。采样点直接在 GCJ-02 空间按圆心偏移算：几十公里内
+ * GCJ 偏移量几乎不变，逐点转换的误差远小于 1 px，却省掉 32×N 次三角函数。
+ *
+ * 圆心移出屏幕后圆仍然要画 —— 圆可能还在屏幕上（人在视野外但视野里有圆）。
+ */
+private fun DrawScope.drawRings(
+    projector: LocalProjector,
+    centerGcj: LatLon,
+    me: LatLon,
+    textMeasurer: TextMeasurer,
+    labelStyle: TextStyle
+) {
+    val cosLat = max(cos(Math.toRadians(me.lat)), 0.05)
+    val centerScreen = projector.toScreen(centerGcj.lat, centerGcj.lon)
+
+    // 每像素对应多少公里：由"每度经度多少像素"反推
+    val pxPerDegLon = projector.lonPxPerDeg()
+    if (pxPerDegLon < 1f) return
+    val kmPerPx = (111.0 * cosLat) / pxPerDegLon
+    if (kmPerPx <= 0) return
+
+    // 间距按**短边**算：它决定视野里该有多少圈、最内圈从多远起画。
+    // 不能用对角线 —— 竖屏时长边是短边的 2.2 倍，按它算会让最内圈直接翻倍，
+    // 表现为"靠近中心的那圈不见了"。
+    val shortHalfKm = minOf(size.width, size.height) / 2f * kmPerPx
+    val step = niceRingStep(shortHalfKm / 2.5)
+    if (step <= 0) return
+
+    // 覆盖范围另算，按"圆心到最远屏幕角"，保证圆心偏到角落时外圈还在
+    val farPx = maxOf(
+        kotlin.math.hypot(centerScreen.x, centerScreen.y),
+        kotlin.math.hypot(size.width - centerScreen.x, centerScreen.y),
+        kotlin.math.hypot(centerScreen.x, size.height - centerScreen.y),
+        kotlin.math.hypot(size.width - centerScreen.x, size.height - centerScreen.y)
+    )
+    val farKm = farPx * kmPerPx
+    if (farKm <= 0) return
+
+    val dash = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 7.dp.toPx()))
+    val labelStyle2 = labelStyle.copy(color = MapLabel, fontSize = labelStyle.fontSize * 0.85f)
+
+    var r = step
+    // 多留半圈：最外圈常常正好压在最远角落上，卡死在 farKm 会把它漏掉
+    while (r <= farKm + step * 0.5) {
+        val dLat = r / 111.0
+        val dLon = dLat / cosLat
+        // 与屏幕相交判断：圆心可能在屏幕外，但圆仍穿过视口
+        val rPx = projector.approxRadiusPx(dLat, dLon)
+        if (circleHitsScreen(centerScreen, rPx, size.width, size.height)) {
+            val path = Path()
+            for (i in 0 until RING_SEGMENTS) {
+                val brg = Math.toRadians(i * 360.0 / RING_SEGMENTS)
+                val o = projector.toScreen(
+                    centerGcj.lat + dLat * cos(brg),
+                    centerGcj.lon + dLon * sin(brg)
+                )
+                if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
+            }
+            path.close()
+            // 白色描边 + 深色虚线：只在浅底上有虚线圈会糊，只在深底上没有描边会断
+            drawPath(path, MapHalo, style = Stroke(width = 2.5.dp.toPx()))
+            drawPath(path, MapRing, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
+
+            // 标注挂在圆的正上方，圆心和顶点都在屏幕外时跳过
+            val top = projector.toScreen(centerGcj.lat + dLat, centerGcj.lon)
+            if (top.y > -40f && top.y < size.height + 40f && top.x > -80f && top.x < size.width + 80f) {
+                val label = if (r >= 1) "${r.toInt()} km" else "%.1f km".format(r)
+                val laid = textMeasurer.measure(label, labelStyle2)
+                val lx = top.x - laid.size.width / 2f
+                val ly = top.y - laid.size.height - 2.dp.toPx()
+                // 文字底衬，避免压在地名上读不出来
+                drawRoundRect(
+                    color = MapHalo,
+                    topLeft = Offset(lx - 3.dp.toPx(), ly - 1.dp.toPx()),
+                    size = Size(laid.size.width + 6.dp.toPx(), laid.size.height + 2.dp.toPx()),
+                    cornerRadius = CornerRadius(3.dp.toPx())
+                )
+                drawText(laid, topLeft = Offset(lx, ly))
+            }
+        }
+        r += step
+    }
+}
+
+/** 圆（圆心 [c]，半径 [rPx]）是否与 [0,0]–[w,h] 的矩形相交。 */
+private fun circleHitsScreen(c: Offset, rPx: Float, w: Float, h: Float): Boolean {
+    val dx = maxOf(0f, maxOf(-c.x, c.x - w))
+    val dy = maxOf(0f, maxOf(-c.y, c.y - h))
+    return dx * dx + dy * dy <= rPx * rPx
+}
+
+/**
+ * 定位精度圈：把 [accuracyM] 画成一个半透明圆，表示"我"可能落在这个范围内。
+ *
+ * 半径按经度方向换算像素。精度圈只有几十米到几百米，投影的非线性在这个尺度上
+ * 可以忽略，不需要像距离圆那样做方位角采样。
+ */
+private fun DrawScope.drawAccuracyRing(
+    projector: LocalProjector,
+    centerGcj: LatLon,
+    me: LatLon,
+    accuracyM: Float
+) {
+    val cosLat = max(cos(Math.toRadians(me.lat)), 0.05)
+    val dLonDeg = accuracyM / (111320.0 * cosLat)
+    val rPx = (dLonDeg * projector.lonPxPerDeg()).toFloat()
+    if (rPx < 2f || rPx > 20000f) return
+    val o = projector.toScreen(centerGcj.lat, centerGcj.lon)
+    drawCircle(MapInk.copy(alpha = 0.12f), rPx, o)
+    drawCircle(MapInk.copy(alpha = 0.35f), rPx, o, style = Stroke(width = 1.dp.toPx()))
+}
+
+/** 取 1/2/5 × 10ⁿ 里最接近的值，圆环间距才不会出现 "37 km" 这种刻度。 */
+private fun niceRingStep(v: Double): Double {
+    if (v <= 0) return 1.0
+    var p = 1.0
+    while (p * 10 < v) p *= 10
+    while (p > v) p /= 10
+    val candidates = doubleArrayOf(1 * p, 2 * p, 5 * p, 10 * p)
+    for (x in candidates) if (x >= v) return x
+    return 10 * p
+}
+
+/** 选中飞机的数据气泡。贴近顶边时翻到飞机下方，避免被标题栏切掉。 */
+private fun DrawScope.drawBubble(
+    anchor: Offset,
+    a: Aircraft,
+    planePx: Float,
+    textMeasurer: TextMeasurer,
+    style: TextStyle,
+    c: SdrColors
+) {
+    val alt = a.altitudeFt?.let { if (it >= 18_000) "FL${it / 100}" else "$it ft" } ?: "高度 —"
+    val speed = a.groundSpeedKt?.let { "$it kt" } ?: ""
+    val line1 = a.callsign?.trim()?.takeIf { it.isNotEmpty() } ?: a.icao
+    val line2 = listOfNotNull(alt, speed.takeIf { it.isNotEmpty() }).joinToString(" · ")
+
+    val m1 = textMeasurer.measure(line1, style.copy(color = c.textPrimary))
+    val m2 = textMeasurer.measure(
+        line2,
+        style.copy(color = c.textSecondary, fontSize = style.fontSize * 0.85f)
+    )
+    val bw = maxOf(m1.size.width, m2.size.width).toFloat() + 16.dp.toPx()
+    val bh = (m1.size.height + m2.size.height).toFloat() + 10.dp.toPx()
+
+    val above = anchor.y - planePx - 10.dp.toPx() - bh > 0
+    val top = if (above) anchor.y - planePx - 10.dp.toPx() - bh else anchor.y + planePx + 10.dp.toPx()
+    val left = (anchor.x - bw / 2f).coerceIn(2f, size.width - bw - 2f)
+
+    drawRoundRect(
+        color = c.bgOverlay,
+        topLeft = Offset(left, top),
+        size = Size(bw, bh),
+        cornerRadius = CornerRadius(6.dp.toPx())
+    )
+    drawText(m1, topLeft = Offset(left + 8.dp.toPx(), top + 4.dp.toPx()))
+    drawText(m2, topLeft = Offset(left + 8.dp.toPx(), top + 4.dp.toPx() + m1.size.height))
+}
+
+/** "我"的朝向箭头：带尾凹的三角，机头朝 -y（正上方）。 */
+private fun headingArrow(s: Float): Path = Path().apply {
+    moveTo(0f, -s)
+    lineTo(s * 0.66f, s * 0.95f)
+    lineTo(0f, s * 0.48f)
+    lineTo(-s * 0.66f, s * 0.95f)
+    close()
+}
+
+/**
+ * "我"：朝向箭头 + 文字。
+ *
+ * 箭头指向手机朝向（罗盘方位角），跟着地图一起转 —— 角度同样用 `bearing - heading`，
+ * 与飞机图标一套公式。没有罗盘传感器时画成圆点：那种情况下画个朝上的箭头会
+ * 被误读成"手机正朝北"。
+ */
+private fun DrawScope.drawMe(
+    o: Offset,
+    arrow: Path,
+    headingDeg: Float?,
+    bearing: Float,
+    sizePx: Float,
+    textMeasurer: TextMeasurer,
+    style: TextStyle
+) {
+    if (headingDeg != null) {
+        withTransform({
+            translate(o.x, o.y)
+            // heading 与 trackDeg 同语义（0=北、顺时针），所以和飞机一样用减。
+            // 实测（一加 12，bearing=0）：陀螺仪 6.99°（北偏东）时箭头朝右上约 3.3°，
+            // 270.45°（朝西）时朝左 —— 与真北一致。
+            rotate(bearing - headingDeg, Offset.Zero)
+            scale(sizePx, sizePx, Offset.Zero)
+        }) {
+            drawPath(arrow, MapHalo, style = Stroke(width = 0.5f))
+            drawPath(arrow, MapInk)
+        }
+    } else {
+        drawCircle(MapHalo, sizePx * 0.42f, o)
+        drawCircle(MapInk, sizePx * 0.34f, o)
+    }
+
+    // 文字带白底，压在路网上也读得出来
+    val m = textMeasurer.measure("我", style.copy(color = MapInk))
+    val left = o.x - m.size.width / 2f
+    val top = o.y + sizePx * 1.15f
+    drawRoundRect(
+        color = MapHalo,
+        topLeft = Offset(left - 4.dp.toPx(), top - 1.dp.toPx()),
+        size = Size(m.size.width + 8.dp.toPx(), m.size.height + 2.dp.toPx()),
+        cornerRadius = CornerRadius(3.dp.toPx())
+    )
+    drawText(m, topLeft = Offset(left, top))
+}
+
+/** 两个角度之间的最短差值，落在 (-180, 180]。跨 0/360 时不会绕一整圈。 */
+private fun angleDelta(a: Float, b: Float): Float {
+    var d = (a - b) % 360f
+    if (d > 180f) d -= 360f
+    if (d < -180f) d += 360f
+    return d
+}
