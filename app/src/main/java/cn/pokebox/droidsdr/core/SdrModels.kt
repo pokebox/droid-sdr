@@ -723,6 +723,12 @@ data class SdrUiState(
     val selectedLevelDb: Float = -140f,
     /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */
     val autoBandPlan: Boolean = true,
+    /**
+     * 显示单位：false = 公制（m / km/h / m/s / km），true = 英制（ft / kt / ft-min / NM）。
+     *
+     * 只影响显示，不改任何计算：数据层永远是 ADS-B 原始单位。换算集中在 [Units]。
+     */
+    val imperialUnits: Boolean = false,
     /** 调谐模式（SDR++ 顶栏的 Center/Normal）。 */
     val tuningMode: TuningMode = TuningMode.NORMAL,
     /**

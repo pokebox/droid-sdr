@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextAlign
@@ -55,6 +57,7 @@ import com.amap.api.maps.model.CameraPosition
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,7 +73,12 @@ import kotlin.math.roundToInt
  * 点列表把目标挪进视野并在其上方弹数据气泡。
  */
 @Composable
-fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
+fun AdsbMapOverlay(
+    adsb: AdsbState,
+    imperial: Boolean,
+    onToggleUnits: () -> Unit,
+    onDismiss: () -> Unit
+) {
     BackHandler { onDismiss() }
     val c = SdrTheme.colors
     val t = SdrTheme.type
@@ -154,6 +162,20 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    // 显示单位：地图上直接能切，不用退出去再点一次。
+                    // 放顶栏是因为右下角那三个是"地图操作"，混进去反而更乱。
+                    Text(
+                        text = if (imperial) "英制" else "公制",
+                        style = t.caption,
+                        fontSize = 11.sp,
+                        color = c.accentPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(c.bgSurface)
+                            .clickable(onClickLabel = "切换显示单位", onClick = onToggleUnits)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Text("双指缩放 · 拖动平移", style = t.caption, color = c.textHint, fontSize = 9.sp)
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = "关闭地图", tint = c.textSecondary)
@@ -173,6 +195,7 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                         modifier = Modifier.fillMaxSize(),
                         followHeading = followHeading,
                         onBearingChange = { mapBearing.value = it },
+                        imperial = imperial,
                         labelExclusions = if (data.withPosition == 0) {
                             listOfNotNull(noTargetCardRect)
                         } else {
@@ -306,6 +329,7 @@ fun AdsbMapOverlay(adsb: AdsbState, onDismiss: () -> Unit) {
                             MapChip(
                                 a = a,
                                 selected = a.icao == selectedIcao,
+                                imperial = imperial,
                                 onClick = {
                                     selectedIcao = a.icao
                                     focusOn(a)
@@ -380,7 +404,7 @@ private fun NorthButton(bearing: () -> Float, onClick: () -> Unit) {
 
 /** 底部列表项。 */
 @Composable
-private fun MapChip(a: Aircraft, selected: Boolean, onClick: () -> Unit) {
+private fun MapChip(a: Aircraft, selected: Boolean, imperial: Boolean, onClick: () -> Unit) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val accent = altitudeColor(a.altitudeFt)
@@ -408,8 +432,14 @@ private fun MapChip(a: Aircraft, selected: Boolean, onClick: () -> Unit) {
         }
         Text(
             buildString {
-                append(a.altitudeFt?.let { if (it >= 18_000) "FL${it / 100}" else "${it}ft" } ?: "—")
-                a.distanceKm?.let { append(" · ${it.roundToInt()}km") }
+                if (!a.hasPosition) {
+                    // 只有地址没有坐标：地图上画不出来，这里必须说清楚，否则像是地图坏了
+                    append("无位置 · ")
+                    append(Units.altitude(a.altitudeFt, imperial))
+                } else {
+                    append(Units.altitude(a.altitudeFt, imperial))
+                    a.distanceKm?.let { append(" · ").append(Units.distance(it, imperial)) }
+                }
             },
             style = t.caption,
             fontSize = 10.sp,

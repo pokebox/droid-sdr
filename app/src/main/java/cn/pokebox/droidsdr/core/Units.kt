@@ -1,0 +1,109 @@
+package cn.pokebox.droidsdr.core
+
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * 单位显示。
+ *
+ * 只做"显示"这一层的换算：引擎与状态里永远是 ADS-B 原始单位
+ * （英尺 / 节 / 英尺每分钟 / 公里），这里按开关换成公制或英制。
+ *
+ * 为什么不在数据层换算：高度分档配色、距离圈间距、雷达比例尺都直接吃原始值，
+ * 一旦在数据层改单位，这些判定会跟着漂（比如 10000 ft 的分档变成 3048 m 之后
+ * 阈值对不上）。显示层换算是纯函数，切开关不重算、不丢精度。
+ *
+ * 英制用航空惯用的一套：ft / kt / ft/min / 海里（NM）。
+ */
+object Units {
+
+    private const val FT_TO_M = 0.3048
+    private const val KT_TO_KMH = 1.852
+    private const val FPM_TO_MS = 0.00508
+    const val KM_PER_NM = 1.852
+
+    /** 高度。入参是 ADS-B 原始英尺。 */
+    fun altitude(ft: Int?, imperial: Boolean): String = when {
+        ft == null -> "—"
+        imperial -> "$ft ft"
+        // 10 m 取整：ADS-B 高度本来就是 25 ft（≈7.6 m）一档，报到个位米是假精度
+        else -> "${(ft * FT_TO_M / 10.0).roundToInt() * 10} m"
+    }
+
+    /** 地速。入参是节。 */
+    fun speed(kt: Int?, imperial: Boolean): String = when {
+        kt == null -> "—"
+        imperial -> "$kt kt"
+        else -> "${(kt * KT_TO_KMH).roundToInt()} km/h"
+    }
+
+    /** 升降率。入参是英尺/分钟。0 显示"平飞"，非 0 带箭头。 */
+    fun verticalRate(fpm: Int?, imperial: Boolean): String {
+        if (fpm == null) return "—"
+        if (fpm == 0) return "平飞"
+        return "${arrowOf(fpm)} ${absText(fpm, imperial)}"
+    }
+
+    /**
+     * 升降率的极简形式：只有箭头和数值，不带单位。
+     *
+     * 列表行一行要塞高度/速度/航迹，再写 "ft/min" 就放不下了；详情卡里
+     * 用 [verticalRate] 给完整单位。箭头方向本身已经说明了含义。
+     */
+    fun verticalRateShort(fpm: Int, imperial: Boolean): String =
+        if (fpm == 0) "—" else "${arrowOf(fpm)}${absText(fpm, imperial)}"
+
+    private fun arrowOf(fpm: Int) = if (fpm > 0) "↑" else "↓"
+
+    private fun absText(fpm: Int, imperial: Boolean): String {
+        val v = abs(fpm)
+        return if (imperial) "$v ft/min" else "${"%.1f".format(v * FPM_TO_MS)} m/s"
+    }
+
+    /** 距离。入参是公里。 */
+    fun distance(km: Double?, imperial: Boolean): String {
+        if (km == null) return "—"
+        return if (imperial) {
+            val nm = km / KM_PER_NM
+            if (nm < 10) "${"%.1f".format(nm)} NM" else "${nm.roundToInt()} NM"
+        } else {
+            if (km < 10) "${"%.1f".format(km)} km" else "${km.roundToInt()} km"
+        }
+    }
+
+    /** 距离圈标签：整数值不显示小数，避免 "10.0 km"。 */
+    fun ringLabel(km: Double, imperial: Boolean): String {
+        val v = if (imperial) km / KM_PER_NM else km
+        val n = if (abs(v - v.roundToInt()) < 0.05) v.roundToInt().toString() else "%.1f".format(v)
+        return "$n ${if (imperial) "NM" else "km"}"
+    }
+
+    /**
+     * 距离圈间距：先在**显示单位**里取 1/2/5×10ⁿ 的整值，再换回公里。
+     *
+     * 反过来做（先按公里取整再换算）会出现 "1.1 NM / 2.7 NM / 5.4 NM" 这种刻度。
+     */
+    fun niceRingStep(km: Double, imperial: Boolean): Double {
+        val unit = if (imperial) KM_PER_NM else 1.0
+        val v = km / unit
+        if (v <= 0) return unit
+        var p = 1.0
+        while (p * 10 < v) p *= 10
+        while (p > v) p /= 10
+        val candidates = doubleArrayOf(1 * p, 2 * p, 5 * p, 10 * p)
+        val step = candidates.firstOrNull { it >= v } ?: (10 * p)
+        return step * unit
+    }
+
+    /**
+     * 雷达图高度图例的三档：文字标签 + 用来取颜色的代表高度（英尺）。
+     *
+     * 分档阈值与 [altitudeColor] 一致（10 000 / 25 000 ft），所以直接给代表值，
+     * 由界面用 altitudeColor() 取色，避免"图例颜色和地图颜色不一致"。
+     */
+    fun altitudeBands(imperial: Boolean): List<Pair<String, Int>> = if (imperial) {
+        listOf("<10k ft" to 0, "<25k ft" to 15_000, "≥25k ft" to 30_000)
+    } else {
+        listOf("<3,000 m" to 0, "<7,600 m" to 15_000, "≥7,600 m" to 30_000)
+    }
+}

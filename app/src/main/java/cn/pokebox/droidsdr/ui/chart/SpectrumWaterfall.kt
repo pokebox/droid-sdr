@@ -186,6 +186,18 @@ fun SpectrumWaterfall(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // ADS-B 模式下整段 2 MHz 都被解码器占用：拖动会解锁音频通道（出声）、
+                        // 或者把硬件中心搬离 1090 MHz，报文立刻解不出来。这里直接吞掉整个手势，
+                        // 连触觉反馈都不给 —— 让用户明确感到"这块现在不能动"。
+                        if (st.adsbMode) {
+                            var pressed = down.pressed
+                            while (pressed) {
+                                val ev = awaitPointerEvent()
+                                ev.changes.forEach { it.consume() }
+                                pressed = ev.changes.any { it.pressed }
+                            }
+                            return@awaitEachGesture
+                        }
                         val width = size.width.toFloat()
                         if (width <= 0f) return@awaitEachGesture
 
@@ -531,7 +543,9 @@ fun SpectrumWaterfall(
             )
 
             // VFO 标记：带宽阴影 + 竖线 + 标签
-            if (connected) {
+            // ADS-B 模式下不画：那些通道已经全部暂停（进入时 mute），画出来会让人以为
+            // "这里还能调"，而实际上下手一碰就断解码。
+            if (connected && !st.adsbMode) {
                 st.vfos.forEach { v ->
                     // 两条位置分开算：**参考线**在用户调谐的那个频率上（SSB 是载波/边沿），
                     // **通带矩形**按 reference 展开到一侧。SDR++ 的 lineMin 与 rectMin

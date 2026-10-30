@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -32,6 +33,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
@@ -39,10 +41,15 @@ import com.amap.api.maps.AMap
 import com.amap.api.maps.Projection
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
+import cn.pokebox.droidsdr.core.AircraftClass
+import cn.pokebox.droidsdr.core.AircraftTypes
+import cn.pokebox.droidsdr.core.Airline
 import cn.pokebox.droidsdr.core.AdsbState
+import cn.pokebox.droidsdr.core.FADE_START_MS
 import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrColors
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
@@ -61,6 +68,22 @@ private val MapInk = Color(0xFF1565C0)
 private val MapHalo = Color(0xE6FFFFFF)
 private val MapRing = Color(0x8C000000)
 private val MapLabel = Color(0xDD1A1A1A)
+
+/**
+ * 地图上的高度色。
+ *
+ * 不能用 [altitudeColor]（主题给深色界面用的亮绿/亮橙）：底图是浅色，浅绿正好和
+ * 绿地、路网糊在一起，远看只剩一团。这里换成同色系的深色版本，配合白色描边才立得住。
+ */
+private fun mapAltitudeColor(altFt: Int?): Color = when {
+    altFt == null -> Color(0xFF54606D)
+    altFt < 10_000 -> Color(0xFF1B7F3B)
+    altFt < 25_000 -> Color(0xFFB4560A)
+    else -> Color(0xFF0D47A1)
+}
+
+/** 机型未知的目标：红点。与高度色区分开 —— 那是"知道是什么，只是不知道高度"。 */
+private val UnknownDot = Color(0xFFE53935)
 
 /** 距离圆的采样边数。48 边形在手机上仍看不出棱角；采样点同时用来挑标签锚点，
  *  32 边形在只有一小段弧入屏时太稀疏，容易找不到能放牌子的位置。 */
@@ -215,6 +238,8 @@ fun AmapAdsbMap(
     onPick: (String?) -> Unit,
     modifier: Modifier = Modifier,
     followHeading: Boolean = false,
+    /** 显示单位：true = 英制（ft / kt / NM），false = 公制。只影响标签文字。 */
+    imperial: Boolean = false,
     /** 相机方位角变化回调，供地图外层画指北针。每帧相机变化都会回调一次。 */
     onBearingChange: (Float) -> Unit = {},
     /**
@@ -230,18 +255,35 @@ fun AmapAdsbMap(
     var amap by remember { mutableStateOf<AMap?>(null) }
     // 相机每动一次 +1。Canvas 在绘制阶段读它，于是只重绘、不重组。
     var cameraTick by remember { mutableIntStateOf(0) }
+    // 有目标在淡出时每 500 ms 触发一次重绘：透明度是时间的函数，不重绘就停在原地。
+    // 只在"确实有目标失联"时跑，正常收报文时这个循环第一次就退出了。
+    var fadeTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(adsb) {
+        while (true) {
+            val t = android.os.SystemClock.elapsedRealtime()
+            if (adsb.aircraft.none { t - it.lastSeenMs > FADE_START_MS }) break
+            fadeTick++
+            kotlinx.coroutines.delay(500)
+        }
+    }
 
     // 本组件在 root 中的原点：把外层给的 root 坐标遮挡区换算到 Canvas 坐标
     var boxOrigin by remember { mutableStateOf(Offset.Zero) }
     // 选中飞机的信息卡是内部浮层，自己量
     var infoCardRect by remember { mutableStateOf<Rect?>(null) }
 
-    val plane = remember { aircraftPath(1f) }
+    // 每个大类一份轮廓，避免每帧重建 Path
+    val glyphs = remember {
+        AircraftClass.values().associateWith { aircraftGlyph(it, 1f) }
+    }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val planePx = with(density) { 8.dp.toPx() }
+    // 半翼展 = planePx，所以图标整体约 2×planePx 宽。11.5dp 时约 60px，
+    // 翼下短舱、平尾这些细节才分得出来 —— 9dp 太小，特征会糊成一团
+    val planePx = with(density) { 11.5.dp.toPx() }
     val pickRadiusPx = with(density) { 34.dp.toPx() }
     val dotPx = with(density) { 2.5.dp.toPx() }
+    val unknownPx = with(density) { 3.4.dp.toPx() }
     val mePx = with(density) { 9.dp.toPx() }
     val meArrow = remember { headingArrow(1f) }
 
@@ -372,6 +414,7 @@ fun AmapAdsbMap(
         Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
             val map = amap ?: return@Canvas
             cameraTick // 建立对相机变化的依赖，拖动时只重绘、不重组
+            fadeTick   // 淡出节拍：透明度过时间会变，需要周期性重绘
             val proj = runCatching { map.projection }.getOrNull() ?: return@Canvas
             // 投影偶尔会取不到有效值（地图初始化中、动画中的一帧）。这时沿用上一帧的
             // 矩阵：位置可能偏一帧，但总比整层（中心点/飞机/圆）突然消失好。
@@ -399,6 +442,7 @@ fun AmapAdsbMap(
             if (me != null && meGcj != null) {
                 drawRings(
                     projector, meGcj, me, textMeasurer, t.caption,
+                    imperial = imperial,
                     // 外部浮层给的是 root 坐标，换算到本 Canvas；内部信息卡本来就是本坐标
                     avoid = labelExclusions.map {
                         Rect(
@@ -424,36 +468,67 @@ fun AmapAdsbMap(
                 }
                 if (started) {
                     // 先白后彩：航迹会横穿路网，单色线在浅底上断断续续
-                    drawPath(path, MapHalo, style = Stroke(width = 3.dp.toPx()))
-                    drawPath(path, MapInk.copy(alpha = 0.85f), style = Stroke(width = 1.5.dp.toPx()))
+                    val trailAlpha = aircraftFade(
+                        adsb.aircraft, selectedIcao, android.os.SystemClock.elapsedRealtime()
+                    )
+                    drawPath(path, MapHalo.copy(alpha = trailAlpha), style = Stroke(width = 3.dp.toPx()))
+                    drawPath(
+                        path, MapInk.copy(alpha = 0.75f * trailAlpha),
+                        style = Stroke(width = 1.5.dp.toPx())
+                    )
                 }
             }
 
             // ---- 飞机 ----
             // 地图可旋转，图标机头要跟着转，角度见 [screenRotationDeg]。
             // 实测：bearing=45°、track=0 时图标朝左上，与南北向道路的走向一致。
-            val bearing = runCatching { map.cameraPosition.bearing }.getOrDefault(0f)
+            val camera = runCatching { map.cameraPosition }.getOrNull()
+            val bearing = camera?.bearing ?: 0f
+            // 航司徽章只在放大到街区级时出现：缩得太远时几十个方块会把地图糊住
+            val showBadge = (camera?.zoom ?: 0f) >= 11f
             val planes = coords
+            // 引擎的 lastSeenMs 用的是 elapsedRealtime，这里必须同源：混用墙钟会让
+            // age 变成几十年，所有目标透明度直接归零（只看得见选中圈，看不到点）
+            val now = android.os.SystemClock.elapsedRealtime()
             adsb.aircraft.forEach { a ->
                 val g = planes[a.icao] ?: return@forEach
                 val o = projector.toScreen(g.lat, g.lon)
                 if (!onScreen(o)) return@forEach
 
-                val color = altitudeColor(a.altitudeFt)
+                // 失联目标按时间淡出，重新收到报文时 lastSeenMs 刷新、立刻恢复不透明
+                val alpha = a.fadeAlpha(now)
+                val color = mapAltitudeColor(a.altitudeFt)
                 val track = a.trackDeg
-                if (track != null) {
+                val cls = a.iconClass
+                val glyph = cls?.let { glyphs[it] }
+                if (cls == null) {
+                    // 机型未知：红点。宁可明确表示"不知道是什么"，也不假装成某种飞机。
+                    // 画得比"有型号没航迹"的圆点大一圈并带白边 —— 否则在密集地名里根本看不见。
+                    drawCircle(MapHalo.copy(alpha = alpha), unknownPx + 1.6.dp.toPx(), o)
+                    drawCircle(UnknownDot.copy(alpha = alpha), unknownPx, o)
+                } else if (track != null && glyph != null) {
                     withTransform({
                         translate(o.x, o.y)
                         rotate(screenRotationDeg(track, bearing), Offset.Zero)
                         scale(planePx, planePx, Offset.Zero)
                     }) {
-                        drawPath(plane, MapHalo, style = Stroke(width = 0.9f))
-                        drawPath(plane, color)
+                        // 整块剪影先描一圈白边，再用彩色填满：白边只露出外面一半，
+                        // 不会在机身和机翼的接缝处留下白缝（逐部件交替画才会有那种缝）
+                        drawPath(
+                            glyph, MapHalo.copy(alpha = alpha),
+                            style = Stroke(0.16f, join = StrokeJoin.Round)
+                        )
+                        drawPath(glyph, color.copy(alpha = alpha))
                     }
                 } else {
-                    // 没有航迹信息时必须画圆点：机头朝上的飞机形状会被读成"正在往北飞"
-                    drawCircle(MapHalo, dotPx + 1.2.dp.toPx(), o)
-                    drawCircle(color, dotPx, o)
+                    // 有型号但没航迹：画圆点。机头朝上的飞机形状会被读成"正在往北飞"
+                    drawCircle(MapHalo.copy(alpha = alpha), dotPx + 1.2.dp.toPx(), o)
+                    drawCircle(color.copy(alpha = alpha), dotPx, o)
+                }
+
+                val info = a.airlineInfo
+                if (showBadge && info != null) {
+                    drawAirlineBadge(o, info, planePx, textMeasurer, alpha)
                 }
 
                 if (a.icao == selectedIcao) {
@@ -469,7 +544,7 @@ fun AmapAdsbMap(
                         center = o,
                         style = Stroke(width = 1.5.dp.toPx())
                     )
-                    drawBubble(o, a, planePx, textMeasurer, t.caption, c)
+                    drawBubble(o, a, planePx, textMeasurer, t.caption, c, imperial)
                 }
             }
 
@@ -503,6 +578,7 @@ fun AmapAdsbMap(
         if (selected != null) {
             AircraftInfoCard(
                 aircraft = selected,
+                imperial = imperial,
                 onClose = { onPick(null) },
                 modifier = Modifier
                     .align(Alignment.TopStart)
@@ -512,6 +588,56 @@ fun AmapAdsbMap(
         }
     }
 }
+
+/**
+ * 航司徽章：图标左上角的小色块，里面是 IATA 二字码。
+ *
+ * 没有内嵌航司 logo（商标 + 体积都不划算），用品牌色 + 二字码代替 —— 一眼能认出
+ * 是哪家，也不依赖网络。字号按徽章高度定，保证在任何 dpi 下都塞得进去。
+ */
+private fun DrawScope.drawAirlineBadge(
+    anchor: Offset,
+    airline: Airline,
+    planePx: Float,
+    textMeasurer: TextMeasurer,
+    alpha: Float
+) {
+    val label = airline.iata
+    val fontPx = planePx * 0.52f
+    val laid = textMeasurer.measure(
+        label,
+        TextStyle(fontSize = fontPx.toSp(), color = Color.White, fontWeight = FontWeight.Bold)
+    )
+    val padX = planePx * 0.22f
+    val padY = planePx * 0.12f
+    val w = laid.size.width + padX * 2
+    val h = laid.size.height + padY * 2
+    val left = anchor.x + planePx * 0.55f
+    val top = anchor.y - planePx * 1.45f - h
+
+    val rect = androidx.compose.ui.geometry.Rect(left, top, left + w, top + h)
+    drawRoundRect(
+        color = Color(airline.color).copy(alpha = alpha),
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = CornerRadius(h * 0.25f)
+    )
+    drawRoundRect(
+        color = MapHalo.copy(alpha = alpha * 0.9f),
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = CornerRadius(h * 0.25f),
+        style = Stroke(width = planePx * 0.10f)
+    )
+    drawText(
+        laid,
+        topLeft = Offset(left + padX, top + padY)
+    )
+}
+
+/** 选中飞机当前的不透明度；找不到就返回 1，不影响未选中的航迹。 */
+private fun aircraftFade(list: List<Aircraft>, icao: String?, now: Long): Float =
+    list.firstOrNull { it.icao == icao }?.fadeAlpha(now) ?: 1f
 
 /** 找出点击处附近最近的一架飞机；超出 [radiusPx] 返回 null 表示"点空白处"。 */
 private fun nearestAircraft(
@@ -555,6 +681,7 @@ private fun DrawScope.drawRings(
     me: LatLon,
     textMeasurer: TextMeasurer,
     labelStyle: TextStyle,
+    imperial: Boolean,
     avoid: List<Rect> = emptyList()
 ) {
     val cosLat = max(cos(Math.toRadians(me.lat)), 0.05)
@@ -570,7 +697,7 @@ private fun DrawScope.drawRings(
     // 不能用对角线 —— 竖屏时长边是短边的 2.2 倍，按它算会让最内圈直接翻倍，
     // 表现为"靠近中心的那圈不见了"。
     val shortHalfKm = minOf(size.width, size.height) / 2f * kmPerPx
-    val step = niceRingStep(shortHalfKm / 2.5)
+    val step = Units.niceRingStep(shortHalfKm / 2.5, imperial)
     if (step <= 0) return
 
     // 覆盖范围另算，按"圆心到最远屏幕角"，保证圆心偏到角落时外圈还在
@@ -616,7 +743,7 @@ private fun DrawScope.drawRings(
             drawPath(path, MapHalo, style = Stroke(width = 2.5.dp.toPx()))
             drawPath(path, MapRing, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
 
-            val label = if (r >= 1) "${r.toInt()} km" else "%.1f km".format(r)
+            val label = Units.ringLabel(r, imperial)
             val laid = textMeasurer.measure(label, labelStyle2)
             val plate = pickLabelPlate(
                 xs, ys, size.width, size.height,
@@ -725,17 +852,6 @@ private fun DrawScope.drawAccuracyRing(
     drawCircle(MapInk.copy(alpha = 0.35f), rPx, o, style = Stroke(width = 1.dp.toPx()))
 }
 
-/** 取 1/2/5 × 10ⁿ 里最接近的值，圆环间距才不会出现 "37 km" 这种刻度。 */
-private fun niceRingStep(v: Double): Double {
-    if (v <= 0) return 1.0
-    var p = 1.0
-    while (p * 10 < v) p *= 10
-    while (p > v) p /= 10
-    val candidates = doubleArrayOf(1 * p, 2 * p, 5 * p, 10 * p)
-    for (x in candidates) if (x >= v) return x
-    return 10 * p
-}
-
 /** 选中飞机的数据气泡。贴近顶边时翻到飞机下方，避免被标题栏切掉。 */
 private fun DrawScope.drawBubble(
     anchor: Offset,
@@ -743,10 +859,11 @@ private fun DrawScope.drawBubble(
     planePx: Float,
     textMeasurer: TextMeasurer,
     style: TextStyle,
-    c: SdrColors
+    c: SdrColors,
+    imperial: Boolean
 ) {
-    val alt = a.altitudeFt?.let { if (it >= 18_000) "FL${it / 100}" else "$it ft" } ?: "高度 —"
-    val speed = a.groundSpeedKt?.let { "$it kt" } ?: ""
+    val alt = Units.altitude(a.altitudeFt, imperial)
+    val speed = a.groundSpeedKt?.let { Units.speed(it, imperial) } ?: ""
     val line1 = a.callsign?.trim()?.takeIf { it.isNotEmpty() } ?: a.icao
     val line2 = listOfNotNull(alt, speed.takeIf { it.isNotEmpty() }).joinToString(" · ")
 

@@ -203,6 +203,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
 
+    /** 显示单位：false = 公制，true = 英制（见 [Units]）。国内默认公制。 */
+    var imperialUnits: Boolean
+        get() = sp.getBoolean("imperialUnits", false)
+        set(v) = sp.edit().putBoolean("imperialUnits", v).apply()
+
     /** 调谐模式（SDR++ 的 centerTuning）。默认 Normal。 */
     var tuningMode: TuningMode
         get() = if (sp.getString("tuningMode", "normal") == "center") TuningMode.CENTER else TuningMode.NORMAL
@@ -331,6 +336,7 @@ class Settings(context: Context) {
         sp.putBoolean("autoRange", state.display.autoRange)
         sp.putFloat("rangeDb", state.display.rangeDb)
         sp.putBoolean("autoBandPlan", state.autoBandPlan)
+        sp.putBoolean("imperialUnits", state.imperialUnits)
         sp.putString("tuningMode", if (state.tuningMode == TuningMode.CENTER) "center" else "normal")
         sp.putString("recordTreeUri", state.recordTreeUri.orEmpty())
         sp.putString("recordTreeLabel", state.recordTreeLabel)
@@ -397,6 +403,7 @@ class Settings(context: Context) {
                 levelDb = scanLevelDb
             ),
             autoBandPlan = autoBandPlan,
+            imperialUnits = imperialUnits,
             tuningMode = tuningMode,
             bookmarks = bookmarks,
             bookmarkFolders = bookmarkFolders,

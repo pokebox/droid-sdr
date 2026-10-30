@@ -24,6 +24,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.Aircraft
+import cn.pokebox.droidsdr.core.AircraftTypes
+import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -40,6 +42,7 @@ import kotlin.math.roundToInt
 @Composable
 fun AircraftInfoCard(
     aircraft: Aircraft,
+    imperial: Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -48,7 +51,8 @@ fun AircraftInfoCard(
 
     Column(
         modifier = modifier
-            .width(232.dp)
+            // 比原来宽 20dp：机型/航司那两行经常二十多个字符，窄了会挤成三行
+            .width(252.dp)
             .background(c.bgOverlay.copy(alpha = 0.95f), RoundedCornerShape(10.dp))
             .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 10.dp)
     ) {
@@ -87,16 +91,16 @@ fun AircraftInfoCard(
         )
 
         Spacer(Modifier.height(6.dp))
-        CardRow("高度", aircraft.altitudeFt?.let { formatAlt(it) } ?: "—")
-        CardRow("地速", aircraft.groundSpeedKt?.let { "$it kt" } ?: "—")
+        // 航司来自呼号前缀，机型来自离线机型库（按 ICAO 地址查表）——
+        // 两者 ADS-B 报文里都没有现成字段，查不到就显示 "—"，不猜。
+        // 文案统一由 AircraftTypes 生成，主界面详情抽屉用的是同一份。
+        CardRow("航空公司", AircraftTypes.airlineLabel(aircraft))
+        CardRow("机型", AircraftTypes.typeLabel(aircraft))
+        CardRow("高度", Units.altitude(aircraft.altitudeFt, imperial))
+        CardRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
         CardRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
-        CardRow(
-            "垂直速率",
-            aircraft.verticalRateFpm?.let {
-                if (it == 0) "平飞" else "${if (it > 0) "↑" else "↓"} ${abs(it)} ft/min"
-            } ?: "—"
-        )
-        CardRow("距离", aircraft.distanceKm?.let { "%.1f km".format(it) } ?: "—")
+        CardRow("升降", Units.verticalRate(aircraft.verticalRateFpm, imperial))
+        CardRow("距离", Units.distance(aircraft.distanceKm, imperial))
         CardRow("方位", aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
         CardRow("应答机", aircraft.squawk ?: "—")
         CardRow(
@@ -117,7 +121,9 @@ fun AircraftInfoCard(
 private fun CardRow(label: String, value: String) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
-    Row(modifier = Modifier.fillMaxWidth().height(19.dp)) {
+    // 不定高、允许多行：机型全名（"A327 COMAC ARJ-21-700 Xiangfeng"）和航司全名都可能有
+    // 二三十个字符，截成省略号等于没写。换行多占一行比丢掉关键信息好。
+    Row(modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp)) {
         Text(
             text = label,
             style = t.caption,
@@ -130,7 +136,7 @@ private fun CardRow(label: String, value: String) {
             style = t.caption,
             color = c.textPrimary,
             fontSize = 11.sp,
-            maxLines = 1,
+            maxLines = 3,
             overflow = TextOverflow.Ellipsis
         )
     }

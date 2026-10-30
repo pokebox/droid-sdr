@@ -53,6 +53,12 @@ data class AdsbUpdate(
     val squawk: String? = null
 )
 
+/** 信号丢失后多久开始淡出（此前保持完全不透明）。 */
+const val FADE_START_MS = 10_000L
+
+/** 信号丢失后多久完全消失；与 AdsbEngine 的清理超时保持一致。 */
+const val FADE_END_MS = 60_000L
+
 /**
  * 一架飞机的当前状态。
  *
@@ -63,6 +69,10 @@ data class Aircraft(
     val icao: String,
     val callsign: String? = null,
     val category: String? = null,
+    /** 机型代码（B738 等），来自离线机型库；库里没有就是 null。 */
+    val typeCode: String? = null,
+    /** 机型全称（离线库里的英文写法，如 "BOEING 737-800"）。 */
+    val typeName: String? = null,
     val lat: Double? = null,
     val lon: Double? = null,
     val altitudeFt: Int? = null,
@@ -97,6 +107,31 @@ data class Aircraft(
 
     /** 显示用的标题：呼号优先，没有就退化成 ICAO 地址。 */
     val title: String get() = callsign?.takeIf { it.isNotBlank() } ?: icao
+
+    /** 航空公司中文名。呼号前三位是 ICAO 三字代码，表里没有就是 null。 */
+    val airline: String? get() = AircraftTypes.airlineOf(callsign)
+
+    /** 航司完整信息（名称 + 二字码 + 品牌色），地图上的航司徽章用它。 */
+    val airlineInfo: Airline? get() = AircraftTypes.airlineInfoOf(callsign)
+
+    /** 图标大类。机型未知时为 null —— 界面画红点。 */
+    val iconClass: AircraftClass? get() = AircraftTypes.classOf(typeCode)
+
+    /**
+     * 丢失信号后的不透明度：10 s 内保持 1，之后线性降到 60 s 时的 0。
+     * 再次收到报文时 lastSeenMs 被刷新，透明度立刻回到 1。
+     *
+     * **[nowMs] 必须和 [lastSeenMs] 同一个时钟**（都是 `SystemClock.elapsedRealtime()`）。
+     * 混用墙钟和单调时钟会让 age 变成几十年，整层目标透明度归零 —— 表现是"地图上
+     * 什么都看不见，只看得见选中圈"，极难从界面反推原因。
+     */
+    fun fadeAlpha(nowMs: Long): Float {
+        val age = nowMs - lastSeenMs
+        if (age < 0L) return 1f      // 时钟回拨/重启：当作刚收到，而不是判成过期
+        if (age <= FADE_START_MS) return 1f
+        val t = (age - FADE_START_MS).toFloat() / (FADE_END_MS - FADE_START_MS)
+        return (1f - t).coerceIn(0f, 1f)
+    }
 }
 
 /** native 侧解调统计。 */

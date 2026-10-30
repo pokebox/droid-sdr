@@ -48,8 +48,8 @@ class AdsbEngine {
     private var secondStartMs = 0L
 
     companion object {
-        /** 多久没消息就认为飞机已经离开覆盖范围。dump1090 也用 60 s。 */
-        private const val EXPIRE_MS = 60_000L
+        /** 多久没消息就认为飞机已经离开覆盖范围。dump1090 也用 60 s，界面按 FADE_END_MS 淡出。 */
+        private const val EXPIRE_MS = FADE_END_MS
 
         /** 本地解码的最大可信距离：超过它多半解出了镜像点。 */
         private const val LOCAL_MAX_KM = 500.0
@@ -194,8 +194,20 @@ class AdsbEngine {
             messages = 1,
             firstSeenMs = nowMs,
             lastSeenMs = nowMs,
-            rssiDb = frame.rssiDb
+            rssiDb = frame.rssiDb,
+            // 机型只在首次出现时查一次：结果由 ICAO 地址决定，之后不会再变；
+            // 查不到就一直是 null（界面画红点），不会因为后续报文突然换一个型号
+            typeCode = AircraftDb.lookup(frame.icao)?.code,
+            typeName = AircraftDb.lookup(frame.icao)?.name
         )
+
+        // 机型库是后台线程解析的：启动后最初几秒进来的目标首次查表会落空。
+        // 这里补一次查表，避免它们整个生命周期都停在红点状态。
+        if (a.typeCode == null) {
+            AircraftDb.lookup(frame.icao)?.let {
+                a = a.copy(typeCode = it.code, typeName = it.name)
+            }
+        }
 
         val update = AdsbDecoder.decode(frame, nowMs)
         if (update != null) {

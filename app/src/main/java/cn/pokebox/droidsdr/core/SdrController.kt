@@ -580,6 +580,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 单硬件架构下不这么做，用户就只能靠"把 VFO 拖到边缘再拖回来"来换频率。
      */
     fun panByFraction(fraction: Float) {
+        // ADS-B 模式下频谱窗口钉死在 1089–1091 MHz：平移会把 hwCenterHz 搬离 1090，
+        // 解码器收到的就不再是 1090 MHz 附近的 IQ，报文一条都解不出。
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         val delta = (st.view.spanHz * fraction).toLong()
         if (delta == 0L) return
@@ -614,6 +617,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 缩放。锚点频率在缩放过程中保持不动——这是"放大某根信号"的必要条件。
      */
     fun zoomBy(factor: Float, anchorHz: Long) {
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         val newSpan = clampSpan((st.view.spanHz / factor).toLong(), st.effectiveSampleRateHz)
         if (newSpan == st.view.spanHz) return
@@ -630,6 +634,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 显示窗口复位到整个硬件带宽（双击频率刻度）。 */
     fun resetZoom() {
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         _uiState.value = st.copy(
             view = ViewState(centerHz = st.hwCenterHz, spanHz = st.effectiveSampleRateHz.toLong())
@@ -639,7 +644,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** 直接下发硬件中心频率（节流 80ms：hackrf_set_freq 是同步 USB 传输）。 */
     private fun pushCenter(hz: Long) {
         if (!SdrNative.available) return
-        pendingCenter = hz
+        // 兜底夹紧：ADS-B 模式下硬件中心只有一个合法值 1090 MHz。
+        // 任何漏网的调谐路径都会在这里被拽回去 —— 否则解调器拿到的不是 1090 附近的 IQ，
+        // 现象就是"飞机突然一架都没有了"，而且从界面上完全看不出是频率被动过。
+        pendingCenter = if (_uiState.value.adsbMode) ADSB_FREQ_HZ else hz
         if (tuneJob?.isActive == true) return
         tuneJob = viewModelScope.launch(Dispatchers.IO) {
             while (pendingCenter > 0L) {
@@ -655,6 +663,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 新建 VFO。上限 6 条：每条都是一整套解调线程，再多手机撑不住。 */
     fun addVfo() {
+        // ADS-B 模式占满整个 2 MHz 带宽，新建通道只会得到一条无处安放的音频通道
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         if (st.connection != ConnectionState.Connected) return
         if (st.vfos.size >= MAX_VFOS) return
@@ -714,6 +724,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 新建、恢复快照）都走这里，所以这些入口之后立刻就能拖动。
      */
     fun selectVfo(id: Int) {
+        // ADS-B 模式没有"可操作的通道"：整段 2 MHz 归解码器。
+        // 选中 = 解锁，一解锁瀑布上的拖动就会把它唤醒（出声）并搬走硬件中心，解码立刻断。
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         if (st.vfos.none { it.id == id }) return
         _uiState.value = st.copy(selectedVfoId = id, editingVfoId = id)
@@ -724,6 +737,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 点已解锁的同一个 → 取消解锁（全部锁定），但面板仍显示它，方便对照参数。
      */
     fun toggleEditingVfo(id: Int) {
+        // ADS-B 模式下通道条只是"展示"，点它不能解锁 —— 解锁后的下一步通常就是拖动调频
+        if (_uiState.value.adsbMode) return
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
 
@@ -772,7 +787,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** 该通道当前是否可编辑。锁定态下所有参数改动都必须先过这一关。 */
-    fun canEdit(vfoId: Int): Boolean = _uiState.value.editingVfoId == vfoId
+    fun canEdit(vfoId: Int): Boolean {
+        // ADS-B 模式下一律不可编辑。这一条挡住了几乎所有改频率的入口
+        // （setVfoFreq / setVfoMode / setVfoBandwidth / setVfoVolume / tuneVfoByFraction…），
+        // 否则一碰瀑布图就会解锁通道、出声、并把硬件中心从 1090 MHz 搬走。
+        if (_uiState.value.adsbMode) return false
+        return _uiState.value.editingVfoId == vfoId
+    }
 
     fun setVfoMode(id: Int, mode: DemodMode) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
@@ -2072,6 +2093,19 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * 切换显示单位（公制 / 英制）。
+     *
+     * 只改显示：换算全部在 [Units] 里做，引擎侧的数据始终是 ADS-B 原始单位，
+     * 所以切换不会引起任何重新计算，也不会让高度分档、距离圈间距跳变。
+     */
+    fun setImperialUnits(on: Boolean) {
+        val st = _uiState.value
+        if (st.imperialUnits == on) return
+        _uiState.value = st.copy(imperialUnits = on)
+        persist()
+    }
+
     // ---- 显示：FFT 窗 / Hold / 平滑 / 手动量程（SDR++ Display 菜单）----
 
     fun setFftWindow(w: Int) {
@@ -2899,6 +2933,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 跳到书签。返回是否真的跳了（没有选中通道时为 false，界面据此提示）。 */
     fun recallBookmark(b: Bookmark): Boolean {
+        // ADS-B 模式下书签跳转就是"换频点"，同样会让解码失效，直接拒绝且不要弹
+        // "通道已锁定"这种会误导的提示。
+        if (_uiState.value.adsbMode) return false
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
         if (!canEdit(vfo.id)) {

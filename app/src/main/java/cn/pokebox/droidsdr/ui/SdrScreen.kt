@@ -172,7 +172,13 @@ fun SdrApp(controller: SdrController) {
             }
             }
             if (showAdsbMap) {
-                AdsbMapOverlay(adsbState) { showAdsbMap = false }
+                val imperial = state.imperialUnits
+                AdsbMapOverlay(
+                    adsb = adsbState,
+                    imperial = imperial,
+                    onToggleUnits = { controller.setImperialUnits(!imperial) },
+                    onDismiss = { showAdsbMap = false }
+                )
             }
             }
         }

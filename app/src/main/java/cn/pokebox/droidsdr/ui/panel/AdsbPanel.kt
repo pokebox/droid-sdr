@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,6 +50,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
@@ -65,14 +68,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.pokebox.droidsdr.core.Aircraft
+import cn.pokebox.droidsdr.core.AircraftClass
+import cn.pokebox.droidsdr.core.AircraftTypes
+import cn.pokebox.droidsdr.core.FADE_START_MS
 import cn.pokebox.droidsdr.core.AdsbEngine
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
+import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
@@ -145,7 +153,7 @@ fun AdsbPanel(
                         "${adsb.aircraft.size} 架 · ${adsb.framesPerSec} 帧/秒 · " +
                             "候选 ${adsb.candidatesPerSec}/秒 · 有位置 ${adsb.withPosition}"
                     } else {
-                        "开启后会把中心频率切到 1090 MHz、采样率 2 MSPS"
+                        "开启后切到 1090 MHz · 2 MSPS"
                     },
                     style = t.caption,
                     color = c.textHint,
@@ -202,14 +210,24 @@ fun AdsbPanel(
         // ---- 雷达图 ----
         val receiverReady = adsb.receiverLat != null && adsb.receiverLon != null
         if (receiverReady) {
-            RadarView(
-                adsb = adsb,
-                onClick = openAdsbMap,
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(150.dp)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-            )
+            ) {
+                // 圆形雷达用正方形最省地方：高度跟着宽度走（上限 280dp）。
+                // 之前写死 150dp，平板上一块 1000px 宽的屏只给雷达 150，圆圈缩成一个小点，
+                // 飞机全挤在中心分不开。
+                RadarView(
+                    adsb = adsb,
+                    imperial = state.imperialUnits,
+                    onUnitChange = { controller.setImperialUnits(it) },
+                    onClick = openAdsbMap,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(maxWidth.coerceAtMost(260.dp))
+                )
+            }
         } else {
             Row(
                 modifier = Modifier
@@ -254,6 +272,7 @@ fun AdsbPanel(
                     AircraftRow(
                         aircraft = a,
                         selected = a.icao == adsb.selectedIcao,
+                        imperial = state.imperialUnits,
                         onClick = { controller.adsb.select(a.icao) }
                     )
                     HorizontalDivider(color = c.borderSubtle)
@@ -265,7 +284,11 @@ fun AdsbPanel(
     // ---- 详情 ----
     val selected = adsb.selected
     if (selected != null) {
-        AircraftSheet(aircraft = selected, onDismiss = { controller.adsb.select(null) })
+        AircraftSheet(
+            aircraft = selected,
+            imperial = state.imperialUnits,
+            onDismiss = { controller.adsb.select(null) }
+        )
     }
 }
 
@@ -299,7 +322,12 @@ private fun EmptyHint(
 }
 
 @Composable
-private fun AircraftRow(aircraft: Aircraft, selected: Boolean, onClick: () -> Unit) {
+private fun AircraftRow(
+    aircraft: Aircraft,
+    selected: Boolean,
+    imperial: Boolean,
+    onClick: () -> Unit
+) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val bg = if (selected) c.bgSelected else Color.Transparent
@@ -334,11 +362,10 @@ private fun AircraftRow(aircraft: Aircraft, selected: Boolean, onClick: () -> Un
             }
             Text(
                 text = buildString {
-                    append(aircraft.altitudeFt?.let { formatAlt(it) } ?: "高度 —")
-                    aircraft.groundSpeedKt?.let { append(" · ${it} kt") }
+                    append(Units.altitude(aircraft.altitudeFt, imperial))
+                    aircraft.groundSpeedKt?.let { append(" · ").append(Units.speed(it, imperial)) }
                     aircraft.verticalRateFpm?.takeIf { it != 0 }?.let {
-                        append(if (it > 0) " ↑" else " ↓")
-                        append("${kotlin.math.abs(it)}")
+                        append(" ").append(Units.verticalRateShort(it, imperial))
                     }
                     aircraft.trackDeg?.let { append(" · ${it.roundToInt()}°") }
                 },
@@ -351,7 +378,7 @@ private fun AircraftRow(aircraft: Aircraft, selected: Boolean, onClick: () -> Un
 
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = aircraft.distanceKm?.let { "${it.roundToInt()} km" }
+                text = aircraft.distanceKm?.let { Units.distance(it, imperial) }
                     ?: if (aircraft.hasPosition) "有位置" else "—",
                 style = t.label,
                 color = if (aircraft.hasPosition) c.accentPrimary else c.textTertiary
@@ -368,7 +395,7 @@ private fun AircraftRow(aircraft: Aircraft, selected: Boolean, onClick: () -> Un
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AircraftSheet(aircraft: Aircraft, onDismiss: () -> Unit) {
+private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -> Unit) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -395,16 +422,15 @@ private fun AircraftSheet(aircraft: Aircraft, onDismiss: () -> Unit) {
             )
 
             Spacer(Modifier.height(16.dp))
-            DetailRow("高度", aircraft.altitudeFt?.let { formatAlt(it) } ?: "—")
-            DetailRow("地速", aircraft.groundSpeedKt?.let { "$it kt" } ?: "—")
+            // 和地图上的信息卡保持一致：航司、机型这两项 ADS-B 报文里没有，
+            // 是靠呼号前缀 + 离线机型库查出来的，主界面同样需要它们才知道"这是谁在飞"。
+            DetailRow("航空公司", AircraftTypes.airlineLabel(aircraft))
+            DetailRow("机型", AircraftTypes.typeLabel(aircraft))
+            DetailRow("高度", Units.altitude(aircraft.altitudeFt, imperial))
+            DetailRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
             DetailRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
-            DetailRow(
-                "垂直速率",
-                aircraft.verticalRateFpm?.let {
-                    if (it == 0) "平飞" else "${if (it > 0) "↑" else "↓"} ${kotlin.math.abs(it)} ft/min"
-                } ?: "—"
-            )
-            DetailRow("距离", aircraft.distanceKm?.let { "%.1f km".format(it) } ?: "—")
+            DetailRow("垂直速率", Units.verticalRate(aircraft.verticalRateFpm, imperial))
+            DetailRow("距离", Units.distance(aircraft.distanceKm, imperial))
             DetailRow("方位", aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
             DetailRow("应答机", aircraft.squawk ?: "—")
             DetailRow(
@@ -457,6 +483,8 @@ private fun DetailRow(label: String, value: String) {
 @Composable
 private fun RadarView(
     adsb: AdsbState,
+    imperial: Boolean,
+    onUnitChange: (Boolean) -> Unit,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -470,17 +498,30 @@ private fun RadarView(
     var followDevice by rememberSaveable { mutableStateOf(true) }
 
     val maxKm = max(adsb.maxDistanceKm ?: 20.0, 20.0)
-    val plane = remember { aircraftPath(1f) }
+    val radarGlyphs = remember { AircraftClass.values().associateWith { aircraftGlyph(it, 1f) } }
+    // 有目标失联时每 500 ms 重绘一次，否则淡出会在数据停更的那一刻冻住
+    var fadeTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(adsb) {
+        while (true) {
+            val t = android.os.SystemClock.elapsedRealtime()
+            if (adsb.aircraft.none { t - it.lastSeenMs > FADE_START_MS }) break
+            fadeTick++
+            kotlinx.coroutines.delay(500)
+        }
+    }
 
     Column(modifier = modifier) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(112.dp)
+                // 高度交给外层（调用处按宽度给了正方形）。原来写死 112dp，
+                // 平板上一块 1000px 宽的屏只分到 112，圆圈缩成一个小点。
+                .weight(1f)
                 .clickable(onClickLabel = "打开地图", onClick = onClick)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // 在 draw 里读 heading：传感器 16 Hz 更新时只触发重绘，不会重组整个面板
+                fadeTick   // 建立对淡出节拍的依赖
                 val follow = followDevice && headingState.value != null
                 val heading = if (follow) headingState.value ?: 0f else 0f
 
@@ -511,7 +552,11 @@ private fun RadarView(
                     }
                     drawPath(nPath, c.accentPrimary.copy(alpha = 0.75f))
 
-                    val planeSize = 6.dp.toPx()
+                    // 实心剪影把整个 2×planeSize 的方框填满，比之前的笔画版本视觉上重得多，
+                    // 所以尺寸压到 4.6dp（图标约 9dp 宽），在雷达圈里才不挤
+                    val planeSize = 4.6.dp.toPx()
+                    // 与引擎的 lastSeenMs 同源（elapsedRealtime），不能用墙钟
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
                     adsb.aircraft.forEach { a ->
                         val brg = a.bearingDeg ?: return@forEach
                         val d = a.distanceKm ?: return@forEach
@@ -520,21 +565,27 @@ private fun RadarView(
                         val x = cx + sin(rad).toFloat() * r
                         val y = cy - cos(rad).toFloat() * r
                         val color = altitudeColor(a.altitudeFt)
+                        val alpha = a.fadeAlpha(nowMs)
+                        val cls = a.iconClass
+                        val glyph = cls?.let { radarGlyphs[it] }
 
-                        // 有航迹才画飞机。没有航迹时**必须**画圆点：
-                        // 机头朝上的飞机形状会被读成"正在往北飞"，而实际上我们
-                        // 只是没收到速度报文（TC19），根本不知道它朝哪。
+                        // 三条规则，按信息量从少到多：
+                        // 机型未知 → 红点；有机型没航迹 → 圆点（朝上的机头会被读成"在往北飞"）；
+                        // 都有 → 按机型大类画轮廓。
                         val track = a.trackDeg
-                        if (track != null) {
+                        if (cls == null) {
+                            drawCircle(RadarUnknownDot.copy(alpha = alpha), 2.5.dp.toPx(), Offset(x, y))
+                        } else if (track != null && glyph != null) {
                             withTransform({
                                 translate(x, y)
                                 rotate(track, Offset.Zero)
                                 scale(planeSize, planeSize, Offset.Zero)
                             }) {
-                                drawPath(plane, color)
+                                // 雷达底色是深色，不需要白边，实心剪影直接填
+                                drawPath(glyph, color.copy(alpha = alpha))
                             }
                         } else {
-                            drawCircle(color, 2.5.dp.toPx(), Offset(x, y))
+                            drawCircle(color.copy(alpha = alpha), 2.5.dp.toPx(), Offset(x, y))
                         }
 
                         if (a.icao == adsb.selectedIcao) {
@@ -567,12 +618,14 @@ private fun RadarView(
             }
         }
 
+        // 原来三样（半径 / 姿态 / 图例）挤在同一行，窄屏上直接重叠成一坨。
+        // 现在拆两行：上行是"这一刻的尺度"，下行是"图例 + 显示单位"。
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("半径 %.0f km".format(maxKm), style = t.caption, color = c.textHint)
+            Text("半径 " + Units.ringLabel(maxKm, imperial), style = t.caption, color = c.textHint)
             Text(
                 text = when {
                     headingState.value == null -> "无姿态传感器 · 北向上"
@@ -582,7 +635,16 @@ private fun RadarView(
                 style = t.caption,
                 color = if (followDevice && headingState.value != null) c.accentPrimary else c.textHint
             )
-            Text("● <10k  ● <25k  ● ≥25k", style = t.caption, color = c.textHint)
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AltitudeLegend(imperial = imperial, modifier = Modifier.weight(1f, fill = false))
+            // 单位开关从这里往右挪了一格：原来紧贴 ADS-B 开关，拇指很容易点到旁边去
+            UnitToggle(imperial = imperial, onChange = onUnitChange)
         }
     }
 }
@@ -633,15 +695,81 @@ internal fun rememberDeviceHeading(): State<Float?> {
     return state
 }
 
+/** 机型未知目标的颜色：与高度色区分开，表示"不知道这是什么飞机"。 */
+private val RadarUnknownDot = Color(0xFFE53935)
+
+/**
+ * 高度配色图例。
+ *
+ * 原来只写 "● <10k ft  ● <25k ft  ● ≥25k ft"，圆点和文字都跟含义脱节：
+ * 用户不知道这三个颜色指的是**飞机高度**，也不知道颜色出现在哪儿。
+ * 现在前面加"高度"两个字，圆点直接用 [altitudeColor] 的真实颜色画出来。
+ */
+@Composable
+private fun AltitudeLegend(imperial: Boolean, modifier: Modifier = Modifier) {
+    val c = SdrTheme.colors
+    val bands = Units.altitudeBands(imperial)
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("高度", style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
+        bands.forEach { (label, altFt) ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(altitudeColor(altFt), RoundedCornerShape(3.dp))
+                )
+                Text(label, style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
+            }
+        }
+    }
+}
+
+/**
+ * 公制 / 英制切换。
+ *
+ * 做成左右两段的胶囊而不是 Switch：两个选项都要**看得见**，用户才知道点下去会变成什么。
+ * 只影响显示（换算全在 [Units] 里），不会重算任何数据、也不碰硬件参数。
+ */
+@Composable
+private fun UnitToggle(imperial: Boolean, onChange: (Boolean) -> Unit) {
+    val c = SdrTheme.colors
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(c.bgSunken)
+            .clickable { onChange(!imperial) }
+            .padding(2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        UnitSegment("公制", !imperial)
+        UnitSegment("英制", imperial)
+    }
+}
+
+@Composable
+private fun UnitSegment(text: String, active: Boolean) {
+    val c = SdrTheme.colors
+    Text(
+        text = text,
+        style = SdrTheme.type.hint,
+        color = if (active) c.textOnAccent else c.textSecondary,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) c.accentPrimary else Color.Transparent)
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    )
+}
+
 internal fun altitudeColor(altFt: Int?): Color = when {
     altFt == null -> Color(0xFF8B949E)
     altFt < 10_000 -> Color(0xFF7EE787)
     altFt < 25_000 -> Color(0xFFFFA657)
     else -> Color(0xFF58A6FF)
 }
-
-internal fun formatAlt(ft: Int): String =
-    if (ft >= 18_000) "FL${ft / 100}" else "$ft ft"
 
 /**
  * 把最近一次已知位置交给引擎。

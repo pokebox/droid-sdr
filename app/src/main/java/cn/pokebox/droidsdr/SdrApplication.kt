@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr
 
 import android.app.Application
+import cn.pokebox.droidsdr.core.AircraftDb
 import com.amap.api.maps.MapsInitializer
 
 /**
@@ -22,5 +23,13 @@ class SdrApplication : Application() {
             MapsInitializer.updatePrivacyShow(this, true, true)
             MapsInitializer.updatePrivacyAgree(this, true)
         }
+        // 离线机型库（assets/aircraft.bin，由 tools/build_aircraft_db.py 生成）。
+        // 放到后台线程解析：几十万条记录，主线程做会拖慢启动；解析完之前查表返回 null，
+        // 界面画红点，不会出错。
+        Thread {
+            runCatching { AircraftDb.init(this) }
+            // 机型库缺失时所有飞机都会画红点，启动时留一条日志便于对账
+            android.util.Log.i("AircraftDb", "loaded=${AircraftDb.available}")
+        }.apply { isDaemon = true; name = "aircraft-db" }.start()
     }
 }
