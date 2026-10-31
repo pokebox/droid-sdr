@@ -1,4 +1,4 @@
-package cn.pokebox.droidsdr.ui.panel
+package cn.pokebox.droidsdr.ui.map
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
@@ -37,18 +37,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import com.amap.api.maps.AMap
-import com.amap.api.maps.Projection
-import com.amap.api.maps.model.CameraPosition
-import com.amap.api.maps.model.LatLng
 import cn.pokebox.droidsdr.core.AircraftClass
 import cn.pokebox.droidsdr.core.AircraftTypes
 import cn.pokebox.droidsdr.core.Airline
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.FADE_START_MS
 import cn.pokebox.droidsdr.core.Aircraft
-import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.ui.panel.AircraftInfoCard
+import cn.pokebox.droidsdr.ui.panel.aircraftGlyph
+import cn.pokebox.droidsdr.ui.panel.rememberDeviceHeading
+import cn.pokebox.droidsdr.ui.map.LocalProjector
+import cn.pokebox.droidsdr.ui.map.solveAffine
 import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrColors
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -111,39 +111,6 @@ private const val RING_SEGMENTS = 48
  *
  * 坐标：投影器工作在 GCJ-02 空间，调用方负责把 WGS-84 转过来。
  */
-internal class LocalProjector(
-    private val lat0: Double,
-    private val lon0: Double,
-    private val x0: Float,
-    private val y0: Float,
-    /** 矩阵：屏幕 x = x0 + m11·Δlon + m12·Δlat */
-    private val m11: Double,
-    private val m12: Double,
-    /** 矩阵：屏幕 y = y0 + m21·Δlon + m22·Δlat */
-    private val m21: Double,
-    private val m22: Double
-) {
-    fun toScreen(lat: Double, lon: Double): Offset {
-        val dLon = lon - lon0
-        val dLat = lat - lat0
-        return Offset(
-            (x0 + m11 * dLon + m12 * dLat).toFloat(),
-            (y0 + m21 * dLon + m22 * dLat).toFloat()
-        )
-    }
-
-    /** 每度经度在屏幕上对应多少像素（取向量长度，含旋转）。 */
-    fun lonPxPerDeg(): Float = kotlin.math.hypot(m11, m21).toFloat()
-
-    /** 一个经/纬度跨度为 [latSpan]×[lonSpan] 的图形，在屏幕上大致的像素半径。 */
-    fun approxRadiusPx(latSpan: Double, lonSpan: Double): Float {
-        val ax = m11 * lonSpan
-        val ay = m21 * lonSpan
-        val bx = m12 * latSpan
-        val by = m22 * latSpan
-        return ((kotlin.math.hypot(ax, ay) + kotlin.math.hypot(bx, by)) / 2.0).toFloat()
-    }
-}
 
 /**
  * 从 SDK 的投影反解仿射矩阵。
@@ -169,51 +136,6 @@ internal class LocalProjector(
  *
  * 抽成独立函数是为了能单测 —— 地图旋转下这段数学是最容易错的地方。
  */
-internal fun solveAffine(
-    a1: Double, b1: Double,
-    a2: Double, b2: Double
-): DoubleArray? {
-    val det = a1 * b2 - a2 * b1
-    val len1 = kotlin.math.hypot(a1, b1)
-    val len2 = kotlin.math.hypot(a2, b2)
-    // 任一采样退化成一个点，或两个方向几乎平行（夹角 < ~6°）时无解
-    if (len1 < 1e-12 || len2 < 1e-12) return null
-    if (abs(det) / (len1 * len2) < 0.1) return null
-    return doubleArrayOf(
-        100.0 * b2 / det,
-        -100.0 * a2 / det,
-        -100.0 * b1 / det,
-        100.0 * a1 / det
-    )
-}
-
-private fun makeProjector(proj: Projection, w: Float, h: Float): LocalProjector? {
-    if (w < 2f || h < 2f) return null
-    val cx = w / 2f
-    val cy = h / 2f
-
-    fun at(x: Float, y: Float): LatLng? = runCatching {
-        proj.fromScreenLocation(android.graphics.Point(x.toInt(), y.toInt()))
-    }.getOrNull()
-
-    val c = at(cx, cy) ?: return null
-    val right = at(cx + 100f, cy) ?: return null
-    val down = at(cx, cy + 100f) ?: return null
-
-    // v1: 屏幕右移 100px 对应的经纬度增量；v2: 屏幕下移 100px 对应的
-    val m = solveAffine(
-        right.longitude - c.longitude, right.latitude - c.latitude,
-        down.longitude - c.longitude, down.latitude - c.latitude
-    ) ?: return null
-
-    return LocalProjector(
-        lat0 = c.latitude,
-        lon0 = c.longitude,
-        x0 = cx,
-        y0 = cy,
-        m11 = m[0], m12 = m[1], m21 = m[2], m22 = m[3]
-    )
-}
 
 /**
  * 高德底图 + ADS-B 叠加层。
@@ -226,12 +148,13 @@ private fun makeProjector(proj: Projection, w: Float, h: Float): LocalProjector?
  * - Canvas 不注册任何手势，触摸事件直接落到下面 MapView —— 不需要在两层之间
  *   做手势仲裁，也就不会出现"拖地图变成点飞机"。
  *
- * 坐标：ADS-B 是 WGS-84，高德是 GCJ-02，所有点进来先过 [ChinaCoord]。
+ * 坐标：ADS-B 是 WGS-84，底图坐标系由调用方通过 xform 转换后传入。
  * 转换结果按数据刷新周期（2.5 s）缓存，不在绘制帧里算 —— 一次转换有 6 个
  * 三角函数，每帧几百次就是卡顿的主因。
  */
 @Composable
-fun AmapAdsbMap(
+internal fun MapSurfaceCore(
+    container: MapContainer,
     adsb: AdsbState,
     me: LatLon?,
     selectedIcao: String?,
@@ -247,14 +170,16 @@ fun AmapAdsbMap(
      * 标签天然聚在屏幕上方，而提示卡也在那儿 —— 不避开就会出现"标签画了但被卡片盖住"。
      */
     labelExclusions: List<Rect> = emptyList(),
-    onMapReady: (AMap) -> Unit = {}
+    /** WGS-84 → 本底图坐标系。高德传 GCJ-02 转换，网格版恒等。 */
+    xform: (Double, Double) -> LatLon = { la, lo -> LatLon(la, lo) },
+    /** 底图就绪后交出控制句柄，供页面层做"回北/定位"这类相机操作。 */
+    onHandle: (MapHandle?) -> Unit = {}
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
 
-    var amap by remember { mutableStateOf<AMap?>(null) }
+    var handle by remember { mutableStateOf<MapHandle?>(null) }
     // 相机每动一次 +1。Canvas 在绘制阶段读它，于是只重绘、不重组。
-    var cameraTick by remember { mutableIntStateOf(0) }
     // 有目标在淡出时每 500 ms 触发一次重绘：透明度是时间的函数，不重绘就停在原地。
     // 只在"确实有目标失联"时跑，正常收报文时这个循环第一次就退出了。
     var fadeTick by remember { mutableIntStateOf(0) }
@@ -311,8 +236,8 @@ fun AmapAdsbMap(
 
     // "跟随朝向"：地图随手机转，屏幕上方始终是手机朝向。
     // 每 16 Hz 采样 + 指数平滑，否则手持抖动会让地图一直微微晃。
-    LaunchedEffect(followHeading, amap) {
-        val map = amap ?: return@LaunchedEffect
+    LaunchedEffect(followHeading, handle) {
+        val map = handle ?: return@LaunchedEffect
         if (!followHeading) {
             smoothedHeading = null
             return@LaunchedEffect
@@ -324,20 +249,10 @@ fun AmapAdsbMap(
             val target = if (prev == null) h else prev + angleDelta(h, prev) * 0.22f
             smooth = target
             smoothedHeading = target
-            val cam = runCatching { map.cameraPosition }.getOrNull() ?: return@collect
-            // zoom<=0 说明拿到的是未初始化的相机，照它下发会把地图缩到最小级别
-            if (cam.zoom <= 0f) return@collect
-            // 要让手机朝向朝上（heading-up），屏幕上方对应的方位就等于手机方位，
-            // 即 bearing = 方位。箭头随之在屏幕上朝上（见 screenRotationDeg）。
+            // 要让手机朝向朝上（heading-up），bearing 就等于手机方位
             val desired = (target + declinationDeg + 360f) % 360f
-            if (abs(angleDelta(desired, cam.bearing)) < 0.8f) return@collect
-            runCatching {
-                map.moveCamera(
-                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder(cam).bearing(desired).build()
-                    )
-                )
-            }
+            if (abs(angleDelta(desired, map.bearing)) < 0.8f) return@collect
+            map.rotateTo(desired)
         }
     }
 
@@ -347,7 +262,7 @@ fun AmapAdsbMap(
         adsb.aircraft.forEach { a ->
             val lat = a.lat
             val lon = a.lon
-            if (lat != null && lon != null) planes[a.icao] = ChinaCoord.wgs84ToGcj02(lat, lon)
+            if (lat != null && lon != null) planes[a.icao] = xform(lat, lon)
         }
         planes
     }
@@ -356,10 +271,10 @@ fun AmapAdsbMap(
     // 早先给每架都转，几十架 × 720 点的三角函数会让数据刷新那一下明显卡顿。
     val selectedTrail = remember(adsb, selectedIcao) {
         val a = adsb.aircraft.firstOrNull { it.icao == selectedIcao }
-        a?.trail?.map { ChinaCoord.wgs84ToGcj02(it.lat, it.lon) } ?: emptyList()
+        a?.trail?.map { xform(it.lat, it.lon) } ?: emptyList()
     }
 
-    val meGcj = remember(me) { me?.let { ChinaCoord.wgs84ToGcj02(it.lat, it.lon) } }
+    val meGcj = remember(me) { me?.let { xform(it.lat, it.lon) } }
 
     // 上一帧有效的投影矩阵。投影偶发失效时用它兜底，见 Canvas 里的注释。
     val projCache = remember { arrayOfNulls<LocalProjector>(1) }
@@ -368,58 +283,37 @@ fun AmapAdsbMap(
     val onBearing = rememberUpdatedState(onBearingChange)
 
     Box(modifier.onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
-        AmapContainer(
-            modifier = Modifier.fillMaxSize(),
-            // 没定位权限时不能落到高德的默认点（那是北京），退而用第一个有位置的目标
-            initialCenter = me ?: adsb.aircraft.firstOrNull { it.hasPosition }?.let {
+        // 底图由后端提供：高德是 MapView，网格版是自绘 Canvas。
+        // 叠加层只通过 MapHandle 与它交互。
+        container(
+            Modifier.fillMaxSize(),
+            // 没定位权限时不能落到地图默认点，退而用第一个有位置的目标
+            me ?: adsb.aircraft.firstOrNull { it.hasPosition }?.let {
                 LatLon(it.lat!!, it.lon!!)
             },
-            initialZoom = AMAP_DEFAULT_ZOOM,
-            // 点击走这里而不是 OnMapClickListener：高德收不到这次 UP，POI 不会被选中
-            onMapTap = { px, py ->
-                val map = amap
-                if (map != null) {
-                    val latLng = runCatching {
-                        map.projection.fromScreenLocation(
-                            android.graphics.Point(px.toInt(), py.toInt())
-                        )
-                    }.getOrNull()
-                    if (latLng != null) {
-                        onPick(nearestAircraft(map, adsb, latLng, pickRadiusPx))
-                    }
+            DEFAULT_MAP_ZOOM,
+            { px, py ->
+                handle?.let { h ->
+                    val ll = h.fromScreen(px, py)
+                    if (ll != null) onPick(nearestAircraft(h, adsb, ll, pickRadiusPx, xform))
                 }
             },
-            onMapReady = { map ->
-                amap = map
-                // 首帧先把现有 bearing 报上去，指北针才不会在第一次拖动前停在 0°
-                onBearing.value(runCatching { map.cameraPosition.bearing }.getOrDefault(0f))
-                map.setOnCameraChangeListener(object : AMap.OnCameraChangeListener {
-                    override fun onCameraChange(position: CameraPosition?) {
-                        cameraTick++
-                        position?.let { onBearing.value(it.bearing) }
-                    }
-
-                    override fun onCameraChangeFinish(position: CameraPosition?) {
-                        cameraTick++
-                        position?.let { onBearing.value(it.bearing) }
-                    }
-                })
-                // 兜底：真正拦住 POI 点击的是 AmapContainer 里吞掉 UP 的触摸处理，
-                // 这里只保证万一有 POI 回调也不会被默认实现弹窗。
-                map.setOnPOIClickListener { _ -> }
-                onMapReady(map)
+            { b -> onBearing.value(b) },
+            { h ->
+                handle = h
+                onBearing.value(h.bearing)
+                onHandle(h)
             }
         )
 
         Canvas(modifier = Modifier.fillMaxSize().clipToBounds()) {
-            val map = amap ?: return@Canvas
-            cameraTick // 建立对相机变化的依赖，拖动时只重绘、不重组
+            val mh = handle ?: return@Canvas
+            mh.cameraTick // 建立对相机变化的依赖，拖动时只重绘、不重组
             fadeTick   // 淡出节拍：透明度过时间会变，需要周期性重绘
-            val proj = runCatching { map.projection }.getOrNull() ?: return@Canvas
-            // 投影偶尔会取不到有效值（地图初始化中、动画中的一帧）。这时沿用上一帧的
-            // 矩阵：位置可能偏一帧，但总比整层（中心点/飞机/圆）突然消失好。
-            // 用普通数组而不是 State，避免在绘制阶段写状态触发重组。
-            makeProjector(proj, size.width, size.height)?.let { projCache[0] = it }
+            // 投影偶尔取不到（初始化中、动画中的一帧）。这时沿用上一帧的矩阵：
+            // 位置可能偏一帧，但总比整层（中心点/飞机/圆）突然消失好。
+            // 用普通数组而不是 State，避免绘制阶段写状态触发重组。
+            mh.projector(size.width, size.height)?.let { projCache[0] = it }
             val projector = projCache[0] ?: return@Canvas
 
             val w = size.width
@@ -482,10 +376,9 @@ fun AmapAdsbMap(
             // ---- 飞机 ----
             // 地图可旋转，图标机头要跟着转，角度见 [screenRotationDeg]。
             // 实测：bearing=45°、track=0 时图标朝左上，与南北向道路的走向一致。
-            val camera = runCatching { map.cameraPosition }.getOrNull()
-            val bearing = camera?.bearing ?: 0f
+            val bearing = mh.bearing
             // 航司徽章只在放大到街区级时出现：缩得太远时几十个方块会把地图糊住
-            val showBadge = (camera?.zoom ?: 0f) >= 11f
+            val showBadge = mh.zoom >= 11f
             val planes = coords
             // 引擎的 lastSeenMs 用的是 elapsedRealtime，这里必须同源：混用墙钟会让
             // age 变成几十年，所有目标透明度直接归零（只看得见选中圈，看不到点）
@@ -641,22 +534,21 @@ private fun aircraftFade(list: List<Aircraft>, icao: String?, now: Long): Float 
 
 /** 找出点击处附近最近的一架飞机；超出 [radiusPx] 返回 null 表示"点空白处"。 */
 private fun nearestAircraft(
-    map: AMap,
+    handle: MapHandle,
     adsb: AdsbState,
-    tapped: LatLng,
-    radiusPx: Float
+    tapped: LatLon,
+    radiusPx: Float,
+    xform: (Double, Double) -> LatLon
 ): String? {
-    val proj = runCatching { map.projection }.getOrNull() ?: return null
-    // 点击是低频操作，直接用 SDK 逐点投影即可（不像绘制帧那样有预算压力）
-    val t = runCatching { proj.toScreenLocation(tapped) }.getOrNull() ?: return null
+    val proj = handle.projector(1e4f, 1e4f) ?: return null
+    val t = proj.toScreen(tapped.lat, tapped.lon)
     var best: String? = null
     var bestD = radiusPx
     adsb.aircraft.forEach { a ->
         val lat = a.lat ?: return@forEach
         val lon = a.lon ?: return@forEach
-        val g = ChinaCoord.wgs84ToGcj02(lat, lon)
-        val p = runCatching { proj.toScreenLocation(LatLng(g.lat, g.lon)) }.getOrNull()
-            ?: return@forEach
+        val g = xform(lat, lon)
+        val p = proj.toScreen(g.lat, g.lon)
         val d = kotlin.math.hypot((p.x - t.x).toFloat(), (p.y - t.y).toFloat())
         if (d < bestD) {
             bestD = d
@@ -966,3 +858,6 @@ private fun angleDelta(a: Float, b: Float): Float {
     if (d < -180f) d += 360f
     return d
 }
+
+/** 初始缩放级别：够看到几十公里的范围，又不至于把机场挤成一团。 */
+private const val DEFAULT_MAP_ZOOM = 8f

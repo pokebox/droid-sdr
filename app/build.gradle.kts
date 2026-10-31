@@ -26,6 +26,21 @@ val localProps = Properties().apply {
 }
 val amapKey: String = localProps.getProperty("amap.key")?.trim().orEmpty()
 
+// ---- 地图后端选择 ----------------------------------------------------------
+//
+// 两个源码集提供同一个入口（AdsbMapOverlay / LocalOpenAdsbMap / MapRuntime）：
+//   src/amap/java  高德 3D 底图，需要 jar + key
+//   src/grid/java  自绘黑底 + 经纬网格，零依赖
+//
+// 默认按条件自动选：有 jar 且有 key 才编高德，否则回落网格。
+// 也可以用 -PwithAmap / -PwithoutAmap 强制指定（例如想验证网格版但手上已有 jar）。
+val amapJar = file("libs/amap3dmap-11.3.100.jar")
+val amapEnabled: Boolean = when {
+    project.hasProperty("withoutAmap") -> false
+    project.hasProperty("withAmap") -> true
+    else -> amapJar.exists() && amapKey.isNotEmpty()
+}
+
 android {
     namespace = "cn.pokebox.droidsdr"
     compileSdk = 35
@@ -43,9 +58,20 @@ android {
         }
 
         buildConfigField("String", "AMAP_KEY", "\"$amapKey\"")
+        buildConfigField("boolean", "AMAP_ENABLED", "$amapEnabled")
 
         // 高德 SDK 从 AndroidManifest 的 meta-data 读 Key，这里把占位符替换成实际值。
-        manifestPlaceholders["amapApiKey"] = amapKey
+        // 未启用高德时留空，清单里的 meta-data 无副作用（对应源码集不参与编译）。
+        manifestPlaceholders["amapApiKey"] = if (amapEnabled) amapKey else ""
+
+        // 地图后端源码集：二选一，另一个目录不参与编译
+        sourceSets.getByName("main") {
+            java.srcDir(if (amapEnabled) "src/amap/java" else "src/grid/java")
+        }
+        // LocalProjectorTest 测的是高德叠加层的投影数学，网格版没有这个类
+        sourceSets.getByName("test") {
+            java.srcDir(if (amapEnabled) "src/testAmap/java" else "src/testGrid/java")
+        }
     }
 
     signingConfigs {
@@ -102,6 +128,11 @@ android {
     packaging {
         // 原生模块与依赖库由 P2 阶段接入，先声明避免压缩破坏 .so
         jniLibs.useLegacyPackaging = true
+        // 不启用高德时连它的原生库一起剔掉。只不引 jar 挡不住 jniLibs 里的 .so，
+        // 那两个文件有 35 MB，会白白进包。
+        if (!amapEnabled) {
+            jniLibs.excludes += listOf("**/libAMapSDK_*.so", "**/libapssdk.so")
+        }
     }
 
     // native 宿主是可选构建：没编译出 libsdrpp_core.so 时不能拖垮 UI 构建。
@@ -128,8 +159,9 @@ android {
 }
 
 dependencies {
-    // 高德 2D 地图 SDK：纯 Java，0.62 MB。jar 不进仓库，用 tools/fetch_amap_sdk.sh 获取。
-    implementation(files("libs/amap3dmap-11.3.100.jar"))
+    // 高德 3D 地图 SDK：jar 不进仓库，用 tools/fetch_amap_sdk.sh 获取。
+    // 未启用高德（无 jar 或无 key）时不引入，对应源码集也不会编译。
+    if (amapEnabled) implementation(files("libs/amap3dmap-11.3.100.jar"))
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")

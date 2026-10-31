@@ -53,10 +53,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import cn.pokebox.droidsdr.core.Aircraft
-import com.amap.api.maps.model.CameraPosition
 import cn.pokebox.droidsdr.core.AdsbState
-import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.ui.map.MapHandle
+import cn.pokebox.droidsdr.ui.map.MapSurface
+import cn.pokebox.droidsdr.ui.map.screenRotationDeg
 import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
@@ -88,8 +89,8 @@ fun AdsbMapOverlay(
     var selectedIcao by remember { mutableStateOf<String?>(null) }
     // 地图是否跟随手机朝向旋转（heading-up）
     var followHeading by remember { mutableStateOf(false) }
-    // 相机搬运要直接操作 AMap，所以把地图实例提到这一层。
-    var amap by remember { mutableStateOf<com.amap.api.maps.AMap?>(null) }
+    // 底图控制句柄（回北 / 定位 / 聚焦），由 MapSurface 就绪后交出
+    var mapHandle by remember { mutableStateOf<cn.pokebox.droidsdr.ui.map.MapHandle?>(null) }
     // 地图当前方位角（屏幕正上方对应的地理方位）。
     // 指北针在绘制阶段读它 —— 拖动地图时只重绘那根针，不重组整页。
     val mapBearing = remember { mutableStateOf(0f) }
@@ -104,27 +105,7 @@ fun AdsbMapOverlay(
 
     /** 把相机移到某个经纬度；已经在视野内就不动，避免点一下列表画面乱跳。 */
     fun moveCameraTo(lat: Double, lon: Double) {
-        val m = amap ?: return
-        val g = ChinaCoord.wgs84ToGcj02(lat, lon)
-        val target = com.amap.api.maps.model.LatLng(g.lat, g.lon)
-        val proj = runCatching { m.projection }.getOrNull()
-        val vr = runCatching { proj?.visibleRegion }.getOrNull()
-        if (vr != null && vr.latLngBounds.contains(target)) return
-        // 必须显式带上当前 bearing —— newLatLngZoom 会把旋转重置成 0，
-        // 用户转过地图后点一下列表，画面会突然弹回北向上。
-        val cam = runCatching { m.cameraPosition }.getOrNull()
-        runCatching {
-            m.animateCamera(
-                com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
-                    CameraPosition.Builder()
-                        .target(target)
-                        .zoom(cam?.zoom ?: m.cameraPosition.zoom)
-                        .bearing(cam?.bearing ?: 0f)
-                        .tilt(0f)
-                        .build()
-                )
-            )
-        }
+        mapHandle?.focusOn(lat, lon)
     }
 
     fun focusOn(a: Aircraft) {
@@ -187,7 +168,7 @@ fun AdsbMapOverlay(
                         .fillMaxWidth()
                         .height(mapH)
                 ) {
-                    AmapAdsbMap(
+                    MapSurface(
                         adsb = data,
                         me = me,
                         selectedIcao = selectedIcao,
@@ -201,7 +182,7 @@ fun AdsbMapOverlay(
                         } else {
                             emptyList()
                         },
-                        onMapReady = { amap = it }
+                        onHandle = { mapHandle = it }
                     )
 
                     if (data.withPosition == 0) {
@@ -245,18 +226,10 @@ fun AdsbMapOverlay(
                         // 不关的话这次复位立刻被覆盖，按钮等于没反应。
                         NorthButton(bearing = { mapBearing.value }) {
                             followHeading = false
-                            val m = amap ?: return@NorthButton
-                            val cam = runCatching { m.cameraPosition }.getOrNull()
-                                ?: return@NorthButton
+                            val h = mapHandle ?: return@NorthButton
                             // 已经朝北就不下发，免得点一下画面白抖一次
-                            if (abs(cam.bearing) < 0.5f) return@NorthButton
-                            runCatching {
-                                m.animateCamera(
-                                    com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
-                                        CameraPosition.Builder(cam).bearing(0f).build()
-                                    )
-                                )
-                            }
+                            if (abs(h.bearing) < 0.5f) return@NorthButton
+                            h.rotateTo(0f)
                         }
 
                         // 朝向开关：开启后地图随手机转，屏幕上方始终是手机朝向
@@ -283,21 +256,8 @@ fun AdsbMapOverlay(
                             IconButton(
                                 // 回到我：强制搬运，不走"已在视野内就跳过"的判断
                                 onClick = {
-                                    val m = amap ?: return@IconButton
-                                    val g = ChinaCoord.wgs84ToGcj02(me.lat, me.lon)
-                                    val cam = runCatching { m.cameraPosition }.getOrNull()
-                                    runCatching {
-                                        m.animateCamera(
-                                            com.amap.api.maps.CameraUpdateFactory.newCameraPosition(
-                                                CameraPosition.Builder()
-                                                    .target(com.amap.api.maps.model.LatLng(g.lat, g.lon))
-                                                    .zoom(cam?.zoom ?: m.cameraPosition.zoom)
-                                                    .bearing(cam?.bearing ?: 0f)
-                                                    .tilt(0f)
-                                                    .build()
-                                            )
-                                        )
-                                    }
+                                    // 回到我：强制搬运，不走"已在视野内就跳过"的判断
+                                    mapHandle?.focusOn(me.lat, me.lon, force = true)
                                 },
                                 modifier = Modifier
                                     .size(36.dp)

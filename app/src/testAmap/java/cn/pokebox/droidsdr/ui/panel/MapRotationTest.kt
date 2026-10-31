@@ -1,5 +1,9 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import cn.pokebox.droidsdr.ui.map.LocalProjector
+import cn.pokebox.droidsdr.ui.map.screenRotationDeg
+import cn.pokebox.droidsdr.ui.map.solveAffine
+
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.math.cos

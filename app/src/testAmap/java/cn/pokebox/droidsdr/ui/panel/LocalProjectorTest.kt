@@ -1,6 +1,8 @@
 package cn.pokebox.droidsdr.ui.panel
 
 import androidx.compose.ui.geometry.Offset
+import cn.pokebox.droidsdr.ui.map.LocalProjector
+import cn.pokebox.droidsdr.ui.map.solveAffine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

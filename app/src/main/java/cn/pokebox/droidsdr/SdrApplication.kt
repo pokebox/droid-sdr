@@ -2,7 +2,6 @@ package cn.pokebox.droidsdr
 
 import android.app.Application
 import cn.pokebox.droidsdr.core.AircraftDb
-import com.amap.api.maps.MapsInitializer
 
 /**
  * 应用级初始化。
@@ -16,13 +15,8 @@ class SdrApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        // 高德 3D SDK 从 2021 年起强制要求先声明隐私合规，不调用的话地图只出灰底。
-        // 这里声明的是"已向用户展示隐私政策并取得同意"——本应用的位置只用于 ADS-B
-        // 距离换算、不出设备（见 AndroidManifest 的定位注释），符合声明内容。
-        runCatching {
-            MapsInitializer.updatePrivacyShow(this, true, true)
-            MapsInitializer.updatePrivacyAgree(this, true)
-        }
+        // 地图后端由源码集决定（amap / grid），各自的初始化写在自己的 MapRuntime 里
+        runCatching { MapRuntime.init(this) }
         // 离线机型库（assets/aircraft.bin，由 tools/build_aircraft_db.py 生成）。
         // 放到后台线程解析：几十万条记录，主线程做会拖慢启动；解析完之前查表返回 null，
         // 界面画红点，不会出错。

@@ -1,5 +1,10 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import cn.pokebox.droidsdr.ui.map.LocalProjector
+import cn.pokebox.droidsdr.ui.map.pickLabelPlate
+import cn.pokebox.droidsdr.ui.map.screenRotationDeg
+import cn.pokebox.droidsdr.ui.map.solveAffine
+
 import androidx.compose.ui.geometry.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
