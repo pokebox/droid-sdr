@@ -222,6 +222,48 @@ class Settings(context: Context) {
         get() = sp.getString("recordTreeLabel", "").orEmpty()
         set(v) = sp.edit().putString("recordTreeLabel", v).apply()
 
+    // ---- SSTV ----
+    // 有没有 SDR 决定走哪条通路，属于"这台设备上怎么用"的设定，不是运行期状态
+
+    /** 接收源：SDR 通道 / 手机麦克风。 */
+    var sstvRxRoute: cn.pokebox.droidsdr.core.sstv.SstvRoute
+        get() = if (sp.getBoolean("sstvRxSound", false)) {
+            cn.pokebox.droidsdr.core.sstv.SstvRoute.SOUND
+        } else {
+            cn.pokebox.droidsdr.core.sstv.SstvRoute.SDR
+        }
+        set(v) = sp.edit().putBoolean(
+            "sstvRxSound",
+            v == cn.pokebox.droidsdr.core.sstv.SstvRoute.SOUND
+        ).apply()
+
+    /** 发射目标：SDR 电台 / 手机扬声器。 */
+    var sstvTxRoute: cn.pokebox.droidsdr.core.sstv.SstvRoute
+        get() = if (sp.getBoolean("sstvTxSound", false)) {
+            cn.pokebox.droidsdr.core.sstv.SstvRoute.SOUND
+        } else {
+            cn.pokebox.droidsdr.core.sstv.SstvRoute.SDR
+        }
+        set(v) = sp.edit().putBoolean(
+            "sstvTxSound",
+            v == cn.pokebox.droidsdr.core.sstv.SstvRoute.SOUND
+        ).apply()
+
+    /** 麦克风走"原始音源"（UNPROCESSED，绕开系统降噪；增益通常更低）。 */
+    var sstvRawMic: Boolean
+        get() = sp.getBoolean("sstvRawMic", false)
+        set(v) = sp.edit().putBoolean("sstvRawMic", v).apply()
+
+    /** 声卡自环测试（扬声器发、麦克风收同时开）。 */
+    var sstvLoopback: Boolean
+        get() = sp.getBoolean("sstvLoopback", false)
+        set(v) = sp.edit().putBoolean("sstvLoopback", v).apply()
+
+    /** 扬声器发射音量（0.2~1.0）。对讲机 MIC 灵敏度差别很大，值得记住。 */
+    var sstvSpkGain: Float
+        get() = sp.getFloat("sstvSpkGain", 0.9f).coerceIn(0.2f, 1f)
+        set(v) = sp.edit().putFloat("sstvSpkGain", v.coerceIn(0.2f, 1f)).apply()
+
     var colormap: String
         get() = sp.getString("colormap", "turbo") ?: "turbo"
         set(v) = sp.edit().putString("colormap", v).apply()

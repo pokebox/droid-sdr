@@ -574,6 +574,37 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttPush(
     while (g_ptt.pcm.size() > 48000) { g_ptt.pcm.pop_front(); }
 }
 
+/**
+ * 数据模式（SSTV）用的直通入队：只做软限幅，不经过语音调理链。
+ *
+ * 语音链里的限带、预加重、AGC 都是"让人声好听"的处理，对 SSTV 是纯破坏：
+ * AGC 会在几十毫秒里改幅度，软限幅在过载时削出谐波——解调端看到的是
+ * 频率之外还多出 3k/4.5k 的成分，行同步就直接乱了。
+ * 这里振幅由调用方自己控制（SstvEncoder 输出 0.85），频偏可预期。
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttPushRaw(
+        JNIEnv* env, jobject, jfloatArray samples, jint count) {
+    if (!g_ptt.on.load() || count <= 0) { return; }
+    jfloat tmp[512];
+    int done = 0;
+    std::lock_guard<std::mutex> lk(g_ptt.mtx);
+    while (done < count) {
+        const int n = std::min((int)(sizeof(tmp) / sizeof(tmp[0])), count - done);
+        env->GetFloatArrayRegion(samples, done, n, tmp);
+        for (int i = 0; i < n; i++) { g_ptt.pcm.push_back(softLimit(tmp[i])); }
+        done += n;
+    }
+    while (g_ptt.pcm.size() > 48000) { g_ptt.pcm.pop_front(); }
+}
+
+/** 发射队列里还没播出去的样本数（SSTV 收尾时要等它放完再停）。 */
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttQueued(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lk(g_ptt.mtx);
+    return (jint)g_ptt.pcm.size();
+}
+
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
     if (!g_ptt.on.exchange(false)) { return; }
@@ -922,6 +953,24 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint
     if (frames <= 0) { return 0; }
     std::vector<int16_t> tmp((size_t)len, 0);
     int n = sdr::Engine::get().vfoRecordPull(id, tmp.data(), frames);
+    if (n <= 0) { return 0; }
+    env->SetShortArrayRegion(out, 0, n * 2, (const jshort*)tmp.data());
+    return n;
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_sstvTap(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoSstvTap(id, on == JNI_TRUE);
+}
+
+/** 取 SSTV 抽头的 PCM（交错立体声 int16，左右相同），返回帧数。 */
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_sstvPull(JNIEnv* env, jobject, jint id, jshortArray out) {
+    jsize len = env->GetArrayLength(out);
+    int frames = (int)len / 2;
+    if (frames <= 0) { return 0; }
+    std::vector<int16_t> tmp((size_t)len, 0);
+    int n = sdr::Engine::get().sstvPull(id, tmp.data(), frames);
     if (n <= 0) { return 0; }
     env->SetShortArrayRegion(out, 0, n * 2, (const jshort*)tmp.data());
     return n;

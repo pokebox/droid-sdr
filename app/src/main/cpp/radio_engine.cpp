@@ -609,6 +609,8 @@ struct Engine::Vfo {
     AudioRing audio;                 // 播放环（静音时写静音）
     DelayLine delay;                 // 扬声器输出延迟（录音不受影响）
     AudioRing record;                // 录制环：**不受静音影响**，静噪之后的解调结果
+    AudioRing sstv;                  // SSTV 解码环：同样在静噪之后、静音之前
+    std::atomic<bool> sstvOn{false};
     std::atomic<bool> recEnabled{false};
     std::atomic<bool> muted{false};
     int recRate = 48000;
@@ -646,6 +648,7 @@ struct Engine::Vfo {
         // 解码器必须在 rdsSink 停掉（线程已 join）之后才能删
         delete rdsDec;
         rdsDec = nullptr;
+        sstvOn.store(false);
         {
             std::lock_guard<std::mutex> lk(recMtx);
             recEnabled.store(false);
@@ -1527,6 +1530,25 @@ void Engine::setVfoRecord(int id, bool on, int rate) {
     }
 }
 
+void Engine::setVfoSstvTap(int id, bool on) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        v->sstv.flush();
+        v->sstvOn.store(on);
+        LOGI("vfo %d SSTV 抽头 %s", id, on ? "打开" : "关闭");
+        return;
+    }
+}
+
+int Engine::sstvPull(int id, int16_t* out, int maxFrames) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) { return v->sstv.read(out, maxFrames); }
+    }
+    return 0;
+}
+
 int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -1891,6 +1913,12 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         } else {
             v->record.pushStereo(norm.data(), count);
         }
+    }
+
+    // ---- SSTV 抽头 ----
+    // 与录制同一位置（静噪之后、音量与静音之前），但独立成环。
+    if (v->sstvOn.load(std::memory_order_relaxed)) {
+        v->sstv.pushStereo(norm.data(), count);
     }
 
     // ---- 播放 ----

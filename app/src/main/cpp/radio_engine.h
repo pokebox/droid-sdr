@@ -185,6 +185,16 @@ public:
     void setVfoRecord(int id, bool on, int rate);
     /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
     int vfoRecordPull(int id, int16_t* out, int maxFrames);
+    /**
+     * SSTV 解码抽头。
+     *
+     * 与录制抽头分开是因为两者语义不同：录制是"存下来"，SSTV 是"当场解"，
+     * 用户很可能一边听着一边录着，共用一个环就会互相偷样本。
+     * 抽头位置同样在静噪之后、音量与静音之前——静音只是为了自己不听，
+     * 解码不该跟着停。
+     */
+    void setVfoSstvTap(int id, bool on);
+    int sstvPull(int id, int16_t* out, int maxFrames);
     /** 当前通道功率（dBFS），供界面显示与设门限。 */
     float vfoRfLevel(int id);
     /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */

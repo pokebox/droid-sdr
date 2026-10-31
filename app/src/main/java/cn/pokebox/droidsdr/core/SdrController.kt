@@ -1851,6 +1851,33 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 与频谱/音频完全独立：native 侧是一条单独的支路，吃的是未抽取的原始 IQ，
      * 所以开不开解码都不影响听声音。
      */
+    /**
+     * SSTV 编解码。
+     *
+     * 做成独立对象而不是塞进本类：编解码的时序（VIS 识别、行排程、发射喂料）
+     * 与频谱/调谐完全是两条线，混在一起会让这个已经 3000 行的类更难改。
+     * 这里只把"当前通道"和"发射参数"用 lambda 递进去，不反向持有 controller。
+     */
+    val sstv = cn.pokebox.droidsdr.core.sstv.SstvEngine(
+        app,
+        viewModelScope,
+        object : cn.pokebox.droidsdr.core.sstv.SstvEngine.Host {
+            override fun selectedVfoId(): Int? = _uiState.value.selectedVfo?.id
+            override fun selectedFreqHz(): Long? = _uiState.value.selectedVfo?.freqHz
+            override fun txMode(): Int? = when (_uiState.value.selectedVfo?.mode) {
+                DemodMode.NFM -> 0
+                DemodMode.WFM -> 1
+                DemodMode.AM, DemodMode.DSB -> 2
+                else -> null
+            }
+            override fun txGain(): Int = _uiState.value.tx.vgaGainDb
+            override fun txAmp(): Boolean = _uiState.value.tx.amp
+            override fun txDevHz(): Int = _uiState.value.tx.nfmDevHz
+            override fun txTrimHz(): Int = _uiState.value.tx.freqTrimHz
+            override fun connected(): Boolean = _uiState.value.connection == ConnectionState.Connected
+        }
+    )
+
     val adsb = AdsbEngine()
 
     /**
@@ -3020,6 +3047,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 音频也还在响，而用户已经从最近任务里划掉了，会以为没关掉。
         runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
         stopMic()
+        runCatching { sstv.release() }
         runCatching { if (SdrNative.available) SdrNative.pttStop() }
         renderJob?.cancel()
         levelJob?.cancel()

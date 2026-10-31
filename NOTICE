@@ -83,3 +83,26 @@ build without a cross-compilation toolchain. They are built from:
 Corresponding source is available from the URLs above at the revision pinned
 in `tools/build_native.sh` (`HACKRF_REF` / `LIBUSB_VER`). Rebuilding from
 source: run `tools/build_native.sh` (requires WSL + Android NDK).
+
+SSTV (slow-scan television)
+---------------------------
+The mode tables in `app/src/main/java/cn/pokebox/droidsdr/core/sstv/SstvModes.kt`
+(scan timings, VIS codes, per-mode geometry) were cross-checked against three
+public sources; no source code was copied from any of them.
+
+    J. L. Barber, "Proposal for SSTV Mode Specifications", Dayton, 2000
+    http://www.barberdsp.com/downloads/Dayton%20Paper.pdf
+
+    SSTVEncoder2 — Android SSTV encoder, Apache-2.0
+    Copyright 2017 Olga Miller <olga.rgb@gmail.com>
+    https://github.com/olgamiller/SSTVEncoder2
+
+    robot36 — Android SSTV decoder, 0BSD
+    Copyright 2014-2015 Ahmet Inan <xdsopl@googlemail.com>
+    https://github.com/xdsopl/robot36
+
+The decoder's demodulation chain (quadrature down-conversion of the 1900 Hz
+tone, low-pass, phase-difference discriminator) follows the architecture used
+by robot36, re-implemented in Kotlin with an analytic (Hilbert) front end.
+The VIS framing (7 data bits LSB-first, even parity, 30 ms per bit) and the
+1500/2300 Hz grey scale are as specified in the Dayton paper.

@@ -140,6 +140,17 @@ object SdrNative {
     /** 喂麦克风 PCM（48k 单声道，-1..1）。 */
     external fun pttPush(samples: FloatArray, count: Int)
 
+    /**
+     * 数据模式直通入队（SSTV 用）：不经过限带/预加重/AGC，只做软限幅。
+     *
+     * 语音链会把 SSTV 的波形改得认不出来——AGC 改幅度、削波加谐波，
+     * 而 SSTV 的全部信息都在**频率**里。
+     */
+    external fun pttPushRaw(samples: FloatArray, count: Int)
+
+    /** 发射队列里还没播出去的样本数。 */
+    external fun pttQueued(): Int
+
     /** 发射过程中改音量：AGC 在几十毫秒内跟到新目标。 */
     external fun pttSetLevel(level: Int)
 
@@ -173,6 +184,14 @@ object SdrNative {
     external fun vfoSetRecord(id: Int, on: Boolean, rate: Int)
     /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
     external fun vfoRecordPull(id: Int, out: ShortArray): Int
+    /**
+     * 打开/关闭该通道的 SSTV 解码抽头。
+     *
+     * 与录制抽头分开：一边听一边录一边解 SSTV 是正常用法，共用一个人环会互相偷样本。
+     */
+    external fun sstvTap(id: Int, on: Boolean)
+    /** 取 SSTV 抽头的 PCM（交错立体声 int16，左右相同），返回帧数。 */
+    external fun sstvPull(id: Int, out: ShortArray): Int
     /** 当前通道功率（dBFS），界面上显示与设门限用。 */
     external fun vfoRfLevel(id: Int): Float
     /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
