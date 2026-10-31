@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui.chart
 
+
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
@@ -176,21 +178,33 @@ fun SpectrumWaterfall(
             while (true) {
                 withFrameNanos {
                     val pushed = waterfall.totalPushed
-                    if (pushed > lastPushed && waterfall.rowCount() > 0) {
-                        // 一帧最多推进一行，跳帧时只保留最新行（时间轴宁可慢，不要跳）
-                        val line = waterfall.row(waterfall.rowCount() - 1)
+                    val backlog = (pushed - lastPushed).toInt()
+                    if (backlog > 0 && waterfall.rowCount() > 0) {
+                        // **一帧要把落下的行补上**，不能只写一行。
+                        //
+                        // 原来写的是"一帧最多推进一行"，本意是宁慢勿跳；但平板渲染只有
+                        // ~13.5 fps，而 FFT 在 18 fps 推行 —— 每帧都有 1~2 行没被画出来，
+                        // 位图滚动速度只有缓冲区的 3/4，时间刻度和瀑布就对不上了
+                        // （实测 pushed+=18 / writes+=13）。
+                        // 现在按落后的行数补齐，一帧最多补 8 行：再多说明整机卡住了，
+                        // 那时候宁可丢中间几行，也不能把主线程拖死。
+                        val n = waterfall.rowCount()
+                        val k = minOf(backlog, 8)
                         val disp = st.display
-                        downsampleToBytes(line, group, bmpW, disp.effFloorDb, disp.effCeilDb, lineBytes)
-                        mapLineToArgb(lineBytes, lut, pixels)
+                        for (i in k - 1 downTo 0) {
+                            val idx = n - 1 - i
+                            if (idx < 0) continue
+                            val line = waterfall.row(idx)
+                            downsampleToBytes(line, group, bmpW, disp.effFloorDb, disp.effCeilDb, lineBytes)
+                            mapLineToArgb(lineBytes, lut, pixels)
 
-                        var head = headState[0] - 1
-                        if (head < 0) head = rows - 1
-                        headState[0] = head
-                        waterfallBmp.setPixels(pixels, 0, bmpW, 0, head, bmpW, 1)
-
+                            var head = headState[0] - 1
+                            if (head < 0) head = rows - 1
+                            headState[0] = head
+                            waterfallBmp.setPixels(pixels, 0, bmpW, 0, head, bmpW, 1)
+                        }
                         lastPushed = pushed
                         rowSeq++
-
                     }
                 }
             }
@@ -199,6 +213,10 @@ fun SpectrumWaterfall(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                // 画布不裁剪的话，落在视野外的 VFO 通带矩形（xLo 为负）会**画到相邻栏上**，
+                // 平板宽屏上表现为"通道标记跑到左边控制面板里"。Canvas 默认不裁剪，
+                // 父布局也不一定裁，所以这里显式裁一刀。
+                .clipToBounds()
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -545,6 +563,22 @@ fun SpectrumWaterfall(
                     val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
                     var lastBucket = Long.MIN_VALUE
                     var prevT = 0L
+                    // 缓冲区索引 → 位图行号 → 屏幕 y。
+                    //
+                    // 之前直接用 (n-1-p) 当"年龄"，等于假设位图头指针恒在 rows-1。
+                    // 实际上位图是环形缓冲，每推一行 head 自减一次，图像整体随之滚动；
+                    // 而按 (n-1-p) 算出来的标签只随行数变化 —— 于是标签和图像各滚各的，
+                    // 平板上就表现为"时间刻度跑得比瀑布快"。
+                    val head = headState[0]
+                    fun yOfBufferRow(i: Int): Float {
+                        val bmp = (head + (n - 1 - i)) % rows
+                        // "年龄"必须从位图头指针算，不能直接从位图行号倒推：
+                        // 新行写在 head、head 每推一行自减，所以**行号越大越旧**，
+                        // 年龄 = (行号 - head + rows) % rows。写成 rows-1-bmp 会让整条
+                        // 时间轴方向反过来（刻度往上跑、瀑布往下滚）。
+                        val age = ((bmp - head + rows) % rows).toFloat()
+                        return wfTop + age * pxPerRow
+                    }
                     for (p in 0 until n) {
                         val t = waterfall.timeAt(p)
                         if (t <= 0L) { prevT = t; continue }
@@ -560,11 +594,12 @@ fun SpectrumWaterfall(
                         val boundary = bucket * stepMs
                         if (pt <= 0L || boundary !in (pt + 1)..t) continue
                         val frac = (boundary - pt).toFloat() / (t - pt).toFloat()
-                        // p 越大越新、y 越小；边界夹在 p-1（更旧，更靠下）与 p 之间，
-                        // 所以从 p-1 的 y 往上走 frac 个行高
-                        val age = (n - 1 - p).toFloat()
-                        val y = wfTop + (age + 1.5f - frac) * pxPerRow
-                        if (y < wfTop + 4f || y > h - 2f) continue
+                        // p 越大越新、y 越小；边界夹在 p-1（更旧，更靠下）与 p 之间
+                        val yNew = yOfBufferRow(p)
+                        val yOld = yOfBufferRow(p - 1)
+                        // 环形回绕处两行在屏幕上会分处首尾，插值没有意义，直接跳过
+                        if (abs(yOld - yNew) > pxPerRow * 2f) continue
+                        val y = yNew + (yOld - yNew) * frac
                         if (y < wfTop + 4f || y > h - 2f) continue
                         val txt = clockFmt.format(java.util.Date(boundary))
                         val lay = textMeasurer.measure(txt, labelStyle)

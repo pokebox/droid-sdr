@@ -2477,13 +2477,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val stBefore = _uiState.value
             val firstFreq = stBefore.hwCenterHz
             val halfBand = stBefore.effectiveSampleRateHz / 2L
-            // 恢复多通道时按它们的频率中点定硬件中心：只按第一个通道算的话，
-            // 离得远的那些会落到采样带宽之外，直接解不出声音
+            // 恢复多通道时定硬件中心。
+            //
+            // 原来一律取"最远两个通道的中点"：通道都挨着时没问题，但通道跨了几十上百 MHz
+            // 时中点落在两者之间——而采样带宽只有 2 MHz，结果**一个通道都收不到**。
+            // 实测：299.7 / 442.5 / 439.3 / 429.5 四路，中点 371.1，四路全部出带，
+            // 表现就是"连上了但没声音、电平恒 -180"。
+            //
+            // 现在分两种情况：能同时装进采样带宽就还取中点（谁都不用搬）；
+            // 装不下就以**选中通道**为准 —— 反正其余通道本来就不可能同时收到。
             val savedFreqs = settings.savedVfos.map { it.freqHz }
-            val anchorFreq = if (savedFreqs.isEmpty()) {
-                firstFreq
-            } else {
-                (savedFreqs.min() + savedFreqs.max()) / 2
+            val anchorIdx = settings.savedVfoIndex.coerceIn(0, maxOf(0, savedFreqs.size - 1))
+            val anchorFreq = when {
+                savedFreqs.isEmpty() -> firstFreq
+                savedFreqs.max() - savedFreqs.min() <= stBefore.effectiveSampleRateHz * 0.8 ->
+                    (savedFreqs.min() + savedFreqs.max()) / 2
+                else -> savedFreqs.getOrNull(anchorIdx) ?: firstFreq
             }
             val hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
 
