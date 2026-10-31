@@ -17,9 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -83,7 +85,9 @@ fun SpectrumWaterfall(
     controller: SdrController,
     modifier: Modifier = Modifier,
     connected: Boolean = true,
-    bands: List<BandEntry> = emptyList()
+    bands: List<BandEntry> = emptyList(),
+    /** false = 只画刻度 + FFT 曲线，不占瀑布的位置（FFT 页的开关控制）。 */
+    showWaterfall: Boolean = true
 ) {
     val chart = SdrTheme.chart
     val colors = SdrTheme.colors
@@ -104,12 +108,24 @@ fun SpectrumWaterfall(
     /** 书签竖线的命中半宽。比 VFO 的热区略小，避免抢占"点空白调谐"。 */
     val bookmarkHitPx = with(density) { 10.dp.toPx() }
 
+    // FFT 曲线占频谱区的比例：可以在 FFT 与瀑布之间的那条分割线上直接拖。
+    // 初值 0.34 是原来写死的值，改了之后按用户拖的来。
+    var fftRatio by rememberSaveable { mutableFloatStateOf(0.34f) }
+    /** 分割线的命中半高：14dp 的触摸热区在 1080p 上约 37px，手指按得准。 */
+    val splitterHitPx = with(density) { 16.dp.toPx() }
+
     BoxWithConstraints(modifier = modifier) {
         val totalH = constraints.maxHeight.toFloat()
-        val fftH = max(1f, (totalH - headerH) * 0.34f)
+        // 关掉瀑布时 FFT 吃掉整块剩余高度：留 34% 的比例只会在下面留一片空白
+        val fftH = if (showWaterfall) max(1f, (totalH - headerH) * fftRatio)
+        else max(1f, totalH - headerH)
         val fftTop = headerH
         val wfTop = headerH + fftH
         val wfH = max(1f, totalH - wfTop)
+        // 手势闭包读这份实时值：改 ratio 不会重启 pointerInput(Unit)，
+        // 直接捕获 fftH 会一直用拖之前的位置去判定命中
+        val splitterYState = rememberUpdatedState(headerH + fftH)
+        val fftAreaHState = rememberUpdatedState(max(1f, totalH - headerH))
         // 位图高度**不能超过缓冲容量**：位图比缓冲高时，底部那段显示的是缓冲里早已不存在的行，
         // 时间轴也就标不到那里（标签会在离底还有一截的地方消失）。
         val rows = minOf(wfH.roundToInt().coerceAtLeast(8), waterfall.maxRows)
@@ -186,6 +202,25 @@ fun SpectrumWaterfall(
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        // FFT ↔ 瀑布 的分割线要最先判定：它只改画面比例、不碰频率，
+                        // 所以放在 ADS-B 封锁判断之前 —— 解码时也能调这两块的高度。
+                        if (showWaterfall &&
+                            abs(down.position.y - splitterYState.value) <= splitterHitPx
+                        ) {
+                            var lastY = down.position.y
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val p = ev.changes.firstOrNull { it.pressed } ?: break
+                                val dy = p.position.y - lastY
+                                lastY = p.position.y
+                                if (dy != 0f) {
+                                    fftRatio = (fftRatio + dy / fftAreaHState.value)
+                                        .coerceIn(0.15f, 0.85f)
+                                    p.consume()
+                                }
+                            }
+                            return@awaitEachGesture
+                        }
                         // ADS-B 模式下整段 2 MHz 都被解码器占用：拖动会解锁音频通道（出声）、
                         // 或者把硬件中心搬离 1090 MHz，报文立刻解不出来。这里直接吞掉整个手势，
                         // 连触觉反馈都不给 —— 让用户明确感到"这块现在不能动"。
@@ -439,8 +474,23 @@ fun SpectrumWaterfall(
                 drawEmptyLabel(textMeasurer, w, fftTop, fftH, colors.textTertiary)
             }
 
+            // FFT 与瀑布之间的分割线：一条细线 + 中间的小握柄，提示这里能拖。
+            // 不画的话用户根本不知道这两块的高度可以调。
+            if (showWaterfall) {
+                val y = wfTop
+                drawLine(chart.grid, Offset(0f, y), Offset(w, y), strokeWidth = 1.dp.toPx())
+                val barW = 40.dp.toPx()
+                val barH = 3.dp.toPx()
+                drawRoundRect(
+                    color = colors.borderStrong,
+                    topLeft = Offset((w - barW) / 2f, y - barH / 2f),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barH / 2f)
+                )
+            }
+
             // 瀑布：按显示窗口裁剪 + 横向缩放到视图宽度
-            if (connected && bmpW > 0) {
+            if (showWaterfall && connected && bmpW > 0) {
                 val bandStart = st.hwCenterHz - st.effectiveSampleRateHz / 2
                 val sr = st.effectiveSampleRateHz.toDouble().coerceAtLeast(1.0)
                 val x0 = (((st.view.startHz - bandStart) / sr) * bmpW).toFloat().coerceIn(0f, bmpW - 1f)
@@ -480,7 +530,7 @@ fun SpectrumWaterfall(
             //
             // 每行在 push 时记了墙钟时间，所以标签是"这一行是什么时候产生的"，
             // 不是用"行号 ÷ 当前速率"倒推——速率抖一下标签就会相对图像漂移。
-            if (st.display.waterfallTimeAxis) {
+            if (showWaterfall && st.display.waterfallTimeAxis) {
                 val h = size.height
                 val wfH = h - wfTop
                 val n = waterfall.rowCount()

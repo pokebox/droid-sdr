@@ -230,6 +230,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("darkTheme", true)
         set(v) = sp.edit().putBoolean("darkTheme", v).apply()
 
+    /** 频谱区是否显示瀑布图（关掉后下方控件能拿到更多高度）。 */
+    var showWaterfall: Boolean
+        get() = sp.getBoolean("showWaterfall", true)
+        set(v) = sp.edit().putBoolean("showWaterfall", v).apply()
+
     /**
      * 书签用一行一条的文本存，避免为几个字段引 JSON 依赖。
      *

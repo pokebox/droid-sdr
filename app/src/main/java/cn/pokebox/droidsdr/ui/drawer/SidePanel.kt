@@ -67,7 +67,14 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 /** 纯界面偏好。与后端状态无关，所以不进 ViewModel。 */
 data class UiPrefs(
     val darkTheme: Boolean = true,
-    val colormap: ColormapStyle = ColormapStyle.Turbo
+    val colormap: ColormapStyle = ColormapStyle.Turbo,
+    /**
+     * 是否显示瀑布图。
+     *
+     * 关掉之后频谱区只剩刻度 + FFT 曲线，空出来的高度全给下方控件 ——
+     * 竖屏手机上"调参数"和"看瀑布"本来就不常同时需要。
+     */
+    val showWaterfall: Boolean = true
 )
 
 /**

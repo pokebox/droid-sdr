@@ -13,12 +13,16 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Surface
@@ -104,9 +108,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -171,6 +177,12 @@ fun FrequencyHeader(
     // 粒度属于通道，不是全局：多通道时一路广播(100k)、一路对讲(12.5k) 是常态
     val stepHz = vfo?.stepHz ?: 1_000L
     var editing by remember { mutableStateOf(false) }
+    // 只有"既有选中通道、又已解锁"才算可调。
+    // 只看 selectedVfo 不够：通道全部锁定时它仍然非空，但任何写入都会被 canEdit 拒掉，
+    // 表现就是"对话框能开、点跳转没反应"。
+    val editable = !adsbMode && vfo != null && state.editingVfoId == vfo.id
+    // 对话框开着的时候通道被锁定/拔掉，就把它收掉，别留一个点了没反应的框
+    LaunchedEffect(editable) { if (!editable) editing = false }
 
     Row(
         modifier = modifier
@@ -180,7 +192,18 @@ fun FrequencyHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.Bottom) {
+            // 直接点频率数字就能编辑 —— 比角落里那个铅笔符号符合直觉。
+            // 不可调时整块不响应点击（不是弹个用不了的框）。
+            Row(
+                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(
+                        enabled = editable,
+                        onClickLabel = if (editable) "输入频率" else "没有可调的通道"
+                    ) { editing = true }
+                    .padding(horizontal = 2.dp, vertical = 1.dp)
+            ) {
                 Text(
                     text = parts.major,
                     color = freqColor,
@@ -243,27 +266,26 @@ fun FrequencyHeader(
                 Text("退出 ADS-B", style = t.caption, color = c.textSecondary)
             }
         } else {
+            // 下面这一排都在"写当前通道"：没有可调通道时一律置灰。
+            // 以前它们只是静默 no-op，点下去什么都不发生，看起来像程序坏了。
+            val hasVfo = editable
             // 步进选择（写入当前通道）
-            StepSelector(stepHz) { vfo?.let { v -> controller.setVfoStep(v.id, it) } }
+            StepSelector(stepHz, enabled = hasVfo) { vfo?.let { v -> controller.setVfoStep(v.id, it) } }
             Spacer(Modifier.width(6.dp))
-            StepButton("−") { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
+            StepButton("−", enabled = hasVfo) { vfo?.let { controller.stepVfo(it.id, -stepHz) } }
             Spacer(Modifier.width(4.dp))
-            StepButton("+") { vfo?.let { controller.stepVfo(it.id, stepHz) } }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clickable { editing = true },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Default.Edit, contentDescription = "输入频率", tint = c.textSecondary, modifier = Modifier.size(18.dp))
-            }
+            StepButton("+", enabled = hasVfo) { vfo?.let { controller.stepVfo(it.id, stepHz) } }
         }
         trailing?.invoke()
     }
 
     if (editing) {
         var text by remember { mutableStateOf(String.format(java.util.Locale.US, "%.6f", hz / 1e6)) }
+        // 确认才跳。以前在 isError 里顺手调了 parseAndGoto —— composition 里的副作用，
+        // 每敲一个字符就真跳一次频，从 470 删到 100 会一路跳到 47、4、1。
+        val commit: () -> Unit = {
+            if (controller.parseAndGoto(text)) editing = false
+        }
         AlertDialog(
             onDismissRequest = { editing = false },
             title = { Text("输入频率") },
@@ -274,11 +296,13 @@ fun FrequencyHeader(
                         onValueChange = { text = it },
                         singleLine = true,
                         label = { Text("MHz / kHz / Hz") },
-                        isError = !controller.parseAndGoto(text) &&
-                            text.isNotBlank() && text.toDoubleOrNull() == null
+                        // 纯解析，不动频率：只用来标红非法输入
+                        isError = text.isNotBlank() && controller.parseHz(text) == null,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { commit() })
                     )
                     Text(
-                        "直接回车按 MHz 解释；带单位（如 145.5 MHz、433920 kHz）按单位换算。",
+                        "输入完成后点「跳转」或回车生效；带单位（如 145.5 MHz、433920 kHz）按单位换算。",
                         style = t.hint,
                         color = c.textHint,
                         modifier = Modifier.padding(top = 8.dp)
@@ -286,9 +310,8 @@ fun FrequencyHeader(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (controller.parseAndGoto(text)) editing = false
-                }) { Text("跳转") }
+                // 通道可能在对话框开着的时候被锁定/移除，这时不能让它看起来能点
+                TextButton(onClick = commit, enabled = editable) { Text("跳转") }
             },
             dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } }
         )
@@ -296,21 +319,26 @@ fun FrequencyHeader(
 }
 
 @Composable
-private fun StepButton(label: String, onClick: () -> Unit) {
+private fun StepButton(label: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = SdrTheme.colors
     Box(
         modifier = Modifier
             .size(36.dp)
             .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, color = c.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            label,
+            color = if (enabled) c.textPrimary else c.textDisabled,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
 @Composable
-private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
+private fun StepSelector(stepHz: Long, enabled: Boolean = true, onSelect: (Long) -> Unit) {
     val c = SdrTheme.colors
     var open by remember { mutableStateOf(false) }
     Box {
@@ -318,11 +346,15 @@ private fun StepSelector(stepHz: Long, onSelect: (Long) -> Unit) {
             modifier = Modifier
                 .height(36.dp)
                 .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
-                .clickable { open = true }
+                .clickable(enabled = enabled) { open = true }
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            Text(stepLabel(stepHz), color = c.textSecondary, fontSize = 11.sp)
+            Text(
+                stepLabel(stepHz),
+                color = if (enabled) c.textSecondary else c.textDisabled,
+                fontSize = 11.sp
+            )
         }
         androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             STEP_STEPS_HZ.forEach { o ->
@@ -439,32 +471,23 @@ private fun VfoChip(
             .padding(start = 8.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        // 静噪关断时这一路没有输出，喇叭应该显示成"没声"而不是跟着信号强度发亮
+        val rfSqOn = vfo.rfSquelchDb > -119f
+        val rfSqClosed = rfSqOn && vfo.rfLevelDb < vfo.rfSquelchDb
         Text(
             text = "${vfo.slot + 1}",
             color = color,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold
         )
-        // 状态点：绿=在发声，黄=在录制。两个都可同时出现；都不满足就什么都不显示
-        // （禁音或静噪关断）。多通道时这是唯一能看出"另外几路有没有在响"的地方，
-        // 所以**不看 selected**——未选中的通道照样要有。
-        val rfSqOn = vfo.rfSquelchDb > -119f
-        val rfSqClosed = rfSqOn && vfo.rfLevelDb < vfo.rfSquelchDb
-        val audible = !vfo.muted && !rfSqClosed && liveDb > -80f
-        if (audible || vfo.recording) {
+        // 录音指示：只有录音时才出现（发声状态已经由下面的喇叭颜色表达了）
+        if (vfo.recording) {
             Spacer(Modifier.width(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                if (audible) {
-                    AudioDot(liveDb)
-                }
-                if (vfo.recording) {
-                    Box(
-                        Modifier
-                            .size(6.dp)
-                            .background(c.warning, CircleShape)
-                    )
-                }
-            }
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .background(c.warning, CircleShape)
+            )
         }
         Spacer(Modifier.width(4.dp))
         Text(vfo.mode.label, color = if (selected) c.textPrimary else c.textSecondary, fontSize = 11.sp)
@@ -474,49 +497,69 @@ private fun VfoChip(
             color = if (selected) c.textSecondary else c.textTertiary,
             fontSize = 10.sp
         )
-        // 锁图标**常驻**：按条件插入/移除会让 chip 宽度变化，
-        // 解锁的瞬间整条通道条跟着挪，和面板的跳动是同一类问题。
-        // 两种状态都装在 13dp 的盒子里，尺寸恒定。
+        // 喇叭 = 静音状态 + 输出电平（原先这里是锁）。
+        // 静音时画静音图标并变灰；否则画喇叭，颜色从暗灰（无声/静噪关断）经绿到琥珀（接近满度）。
+        Spacer(Modifier.width(3.dp))
+        Box(modifier = Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+            if (vfo.muted) {
+                Icon(
+                    Icons.Default.VolumeOff,
+                    contentDescription = "已静音",
+                    tint = c.textDisabled,
+                    modifier = Modifier.size(14.dp)
+                )
+            } else {
+                Icon(
+                    Icons.Default.VolumeUp,
+                    contentDescription = "未静音",
+                    tint = speakerTint(if (rfSqClosed) -140f else liveDb),
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        // 选中 → ×（关掉这一路）；未选中 → 锁（它不是当前可调的那一路）。
+        // 两个状态都装在 24dp 的盒子里，切换时 chip 宽度不变，通道条不会跟着抖。
         Spacer(Modifier.width(2.dp))
-        // 激活（可编辑）时不显示锁，但盒子仍占 13dp ——
-        // 按条件插入/移除会让 chip 宽度变化，整条通道条跟着抖一下。
-        // 未激活显示闭合锁，状态一眼就能看出来，也不用再纠结"开锁图标像不像"。
-        Box(modifier = Modifier.size(13.dp), contentAlignment = Alignment.Center) {
-            if (!editing) {
+        Box(
+            modifier = Modifier
+                .size(24.dp)
+                .clickable(enabled = selected) { onRemove() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "删除",
+                    tint = c.textTertiary,
+                    modifier = Modifier.size(13.dp)
+                )
+            } else {
                 Icon(
                     Icons.Default.Lock,
-                    contentDescription = "已锁定",
+                    contentDescription = "未选中（锁定）",
                     tint = c.textHint,
                     modifier = Modifier.size(13.dp)
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .size(24.dp)
-                .clickable(enabled = editing) { onRemove() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                Icons.Default.Close,
-                contentDescription = "删除",
-                tint = if (editing) c.textTertiary else Color.Transparent,
-                modifier = Modifier.size(13.dp)
-            )
-        }
     }
 }
 
-/** 声道圆点：绿色表示这一路正在出声，亮度随电平走（弱信号偏暗，强信号发亮）。 */
+/**
+ * 喇叭的颜色 = 这一路的输出电平。
+ *
+ * 暗灰（-70dB 以下，实际就是没声）→ 绿（正常说话）→ 琥珀（接近满度，该调小音量了）。
+ * 用颜色而不是数字，是因为通道条上只有 14dp 的位置，一眼扫过去要能看出"哪一路在响"。
+ */
 @Composable
-private fun AudioDot(db: Float) {
+private fun speakerTint(db: Float): Color {
     val c = SdrTheme.colors
     val v = normalizeDb(db, -70f, -10f)
-    Box(
-        modifier = Modifier
-            .size(6.dp)
-            .background(c.success.copy(alpha = 0.35f + 0.65f * v), CircleShape)
-    )
+    return when {
+        v <= 0.02f -> c.textTertiary
+        v < 0.7f -> lerp(c.textTertiary, c.success, v / 0.7f)
+        else -> lerp(c.success, c.warning, ((v - 0.7f) / 0.3f).coerceIn(0f, 1f))
+    }
 }
 
 /**

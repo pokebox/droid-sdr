@@ -55,6 +55,14 @@ fun FftPanel(
         )
         Spacer(Modifier.height(6.dp))
         PanelSection("显示") {
+            // 结构性开关放最前面：它会改变整块频谱区的高度，不是单纯的观感选项
+            ToggleLine(
+                title = "显示瀑布图",
+                subtitle = "关掉后频谱只留刻度与曲线，空出的高度给下方控件",
+                checked = prefs.showWaterfall
+            ) { onPrefsChange(prefs.copy(showWaterfall = it)) }
+            Spacer(Modifier.height(8.dp))
+
             // 这三行是**控件标题**（下面各跟一行 chip），不是说明：13sp Medium + textPrimary。
             // 原来是 11sp + textTertiary，和说明同级、且 4.24:1 不达 AA，
             // 正是"标题与说明分不出来"那类问题的第 4 次复现。

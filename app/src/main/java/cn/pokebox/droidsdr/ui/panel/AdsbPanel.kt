@@ -215,9 +215,10 @@ fun AdsbPanel(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
-                // 圆形雷达用正方形最省地方：高度跟着宽度走（上限 280dp）。
-                // 之前写死 150dp，平板上一块 1000px 宽的屏只给雷达 150，圆圈缩成一个小点，
-                // 飞机全挤在中心分不开。
+                // 圆形雷达用正方形最省地方：高度跟着宽度走。
+                // 手机竖屏封顶 190dp —— 260dp 时雷达一个人占掉大半个面板，
+                // 下面的飞机列表直接被挤没了。
+                val cap = if (LocalConfiguration.current.screenWidthDp >= 600) 260.dp else 190.dp
                 RadarView(
                     adsb = adsb,
                     imperial = state.imperialUnits,
@@ -225,7 +226,7 @@ fun AdsbPanel(
                     onClick = openAdsbMap,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(maxWidth.coerceAtMost(260.dp))
+                        .height(maxWidth.coerceAtMost(cap))
                 )
             }
         } else {

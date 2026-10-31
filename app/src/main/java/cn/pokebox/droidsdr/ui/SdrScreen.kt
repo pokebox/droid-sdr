@@ -8,8 +8,10 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +51,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,7 +106,8 @@ fun SdrApp(controller: SdrController) {
             UiPrefs(
                 darkTheme = prefsStore.darkTheme,
                 colormap = ColormapStyle.entries.firstOrNull { it.id == prefsStore.colormap }
-                    ?: ColormapStyle.Turbo
+                    ?: ColormapStyle.Turbo,
+                showWaterfall = prefsStore.showWaterfall
             )
         )
     }
@@ -109,6 +115,7 @@ fun SdrApp(controller: SdrController) {
         prefs = p
         prefsStore.darkTheme = p.darkTheme
         prefsStore.colormap = p.colormap.id
+        prefsStore.showWaterfall = p.showWaterfall
     }
     // 频段表：内置或用户导入的 CSV，导入后立刻反映到刻度条上
     var bands by remember(ctx) { mutableStateOf(BandChart.load(ctx)) }
@@ -202,44 +209,76 @@ private fun PhoneLayout(
 ) {
     val landscape = LocalConfiguration.current.screenHeightDp < 600
 
+    // 频谱区占多少比例（剩下的给 VFO 条 + 页签 + 面板）。可以拖分隔条改。
+    var splitFraction by rememberSaveable {
+        mutableFloatStateOf(if (landscape) 0.62f else 0.50f)
+    }
+    // 关瀑布时把频谱收成一条，开回来再恢复用户原来的比例
+    var splitBeforeHide by rememberSaveable { mutableFloatStateOf(splitFraction) }
+    LaunchedEffect(prefs.showWaterfall) {
+        if (prefs.showWaterfall) {
+            splitFraction = splitBeforeHide
+        } else {
+            splitBeforeHide = splitFraction
+            splitFraction = 0.22f
+        }
+    }
+    // 没有瀑布时允许拖得更小：那会儿频谱区里只剩一条曲线，没必要占 25%
+    val minSplit = if (prefs.showWaterfall) 0.25f else 0.10f
+    val maxSplit = if (prefs.showWaterfall) 0.78f else 0.60f
+
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            TopBar(
-                state = state,
-                onMenuClick = { onPanelOpenChange(!panelOpen) },
-                menuOpen = panelOpen
-            )
-            FrequencyHeader(state = state, controller = controller)
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val totalH = maxHeight
+            // 先换成像素：分隔条的拖动量是 px，比例换算要同一单位
+            val density = LocalDensity.current
+            val totalHPx = with(density) { totalH.toPx() }
+            Column(modifier = Modifier.fillMaxSize()) {
+                TopBar(
+                    state = state,
+                    onMenuClick = { onPanelOpenChange(!panelOpen) },
+                    menuOpen = panelOpen
+                )
+                FrequencyHeader(state = state, controller = controller)
 
-            // 频谱 + 瀑布占上半屏：调台时看的是它，不能被控制区挤掉
-            SpectrumWaterfall(
-                state = state,
-                waterfall = controller.waterfall,
-                colormap = prefs.colormap,
-                connected = state.connection == ConnectionState.Connected,
-                controller = controller,
-                bands = bands,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    // 横屏可用高度只有 550dp 左右：五五分的话 FFT 曲线只剩 45dp，
-                    // 什么都看不出来。横屏把空间多给频谱，面板本来就能滚。
-                    .weight(if (landscape) 0.62f else 0.50f)
-            )
+                // 频谱 + 瀑布：块内还能再拖一次（FFT ↔ 瀑布），见 SpectrumWaterfall。
+                // 这一层的分隔条管的是"频谱整体 vs 下方控件"，瀑布关掉后照样能拖。
+                SpectrumWaterfall(
+                    state = state,
+                    waterfall = controller.waterfall,
+                    colormap = prefs.colormap,
+                    connected = state.connection == ConnectionState.Connected,
+                    controller = controller,
+                    bands = bands,
+                    showWaterfall = prefs.showWaterfall,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(splitFraction)
+                )
 
-            Divider(color = SdrTheme.colors.borderSubtle)
-            LiveVfoStrip(state = state, controller = controller)
-            Divider(color = SdrTheme.colors.borderSubtle)
+                SplitterHandle(
+                    onDrag = { dy ->
+                        // 按整屏高度的比例算，手指位移和分隔条位移 1:1
+                        val delta = dy / totalHPx
+                        splitFraction = (splitFraction + delta).coerceIn(minSplit, maxSplit)
+                    }
+                )
 
-            SdrTabRow(tab = tab, onTabChange = onTabChange)
+                Divider(color = SdrTheme.colors.borderSubtle)
+                LiveVfoStrip(state = state, controller = controller)
+                Divider(color = SdrTheme.colors.borderSubtle)
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(if (landscape) 0.38f else 0.50f)
-                    // 手势导航条会压住最后一行控件，必须让出高度
-                    .navigationBarsPadding()
-            ) {
-                TabContent(tab, state, controller, prefs, onPrefsChange, Modifier.fillMaxSize())
+                SdrTabRow(tab = tab, onTabChange = onTabChange)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f - splitFraction)
+                        // 手势导航条会压住最后一行控件，必须让出高度
+                        .navigationBarsPadding()
+                ) {
+                    TabContent(tab, state, controller, prefs, onPrefsChange, Modifier.fillMaxSize())
+                }
             }
         }
 
@@ -253,6 +292,36 @@ private fun PhoneLayout(
             onPrefsChange = onPrefsChange,
             onBandsReload = onBandsReload,
             widthFraction = 0.86f
+        )
+    }
+}
+
+/**
+ * 频谱与下方控件之间的分隔条：上下拖动改变两边的高度。
+ *
+ * 14dp 高 + 中间一根 4dp 的小握柄：再高会吃掉本就紧张的竖向空间，再窄手指按不准。
+ * 只做上下拖动，不做点击展开/收起 —— 一个控件只干一件事。
+ */
+@Composable
+private fun SplitterHandle(onDrag: (Float) -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(14.dp)
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, dragAmount ->
+                    change.consume()
+                    onDrag(dragAmount)
+                }
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .width(44.dp)
+                .height(4.dp)
+                .background(c.borderStrong, RoundedCornerShape(2.dp))
         )
     }
 }
@@ -379,6 +448,7 @@ private fun WideLayout(
                 connected = state.connection == ConnectionState.Connected,
                 controller = controller,
                 bands = bands,
+                showWaterfall = prefs.showWaterfall,
                 modifier = Modifier.fillMaxWidth().weight(1f)
             )
             Divider(color = SdrTheme.colors.borderSubtle)

@@ -2970,9 +2970,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** 数字输入框解析后跳转，支持 kHz/MHz/GHz 后缀。 */
-    fun parseAndGoto(text: String): Boolean {
+    /**
+     * 把输入框里的文字解析成 Hz。**纯函数，不改任何状态**。
+     *
+     * 单独拆出来是因为界面需要在"输入过程中"判断合法性：以前那里直接调
+     * [parseAndGoto]，等于把跳频写在了 composition 里 —— 从 470 删到 100 的路
+     * 上会把频率依次跳到 47、4、1，用户根本没法编辑。
+     */
+    fun parseHz(text: String): Long? {
         val t = text.trim().lowercase().replace(" ", "")
-        if (t.isEmpty()) return false
+        if (t.isEmpty()) return null
         val mult = when {
             t.endsWith("ghz") -> 1_000_000_000.0
             t.endsWith("mhz") -> 1_000_000.0
@@ -2981,11 +2988,19 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             else -> 1_000_000.0   // 无单位按 MHz 解释，这是最常用的输入习惯
         }
         val num = t.removeSuffix("ghz").removeSuffix("mhz").removeSuffix("khz").removeSuffix("hz")
-            .toDoubleOrNull() ?: return false
-        if (num <= 0) return false
-        val hz = (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
+            .toDoubleOrNull() ?: return null
+        if (num <= 0) return null
+        return (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
+    }
+
+    /** 解析并跳到该频率。**只在用户确认（点"跳转"/回车）时调用**。 */
+    fun parseAndGoto(text: String): Boolean {
+        val hz = parseHz(text) ?: return false
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
+        // 通道被锁定/没有可调通道时不能返回 true：调用方会据此关掉对话框，
+        // 用户看到的就是"点跳转没反应，框还关了"。
+        if (!canEdit(vfo.id)) return false
         // 手输的是精确值，按粒度吸附会把它改掉
         setVfoFreq(vfo.id, hz, snap = false)
         return true
