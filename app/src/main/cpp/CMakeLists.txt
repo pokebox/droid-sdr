@@ -14,14 +14,28 @@ endif ()
 
 message(STATUS "sdrhost: native prefix = ${SDRPP_NATIVE_PREFIX}")
 
+# 两个来源，按优先级找：
+#   ① android_build/native/... —— tools/build_native.sh 交叉编译出来的，可能带符号、最新
+#   ② app/src/main/jniLibs/arm64-v8a —— 仓库自带的那两份（555 KB），保证新 clone 免装 WSL
 set(HAKRF_LIB "${SDRPP_NATIVE_PREFIX}/lib/libhackrf.so")
 set(USB_LIB   "${SDRPP_NATIVE_PREFIX}/lib/libusb-1.0.so")
 
+set(JNI_LIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}")
+if (NOT EXISTS "${HAKRF_LIB}" AND EXISTS "${JNI_LIB_DIR}/libhackrf.so")
+    set(HAKRF_LIB "${JNI_LIB_DIR}/libhackrf.so")
+endif ()
+if (NOT EXISTS "${USB_LIB}" AND EXISTS "${JNI_LIB_DIR}/libusb-1.0.so")
+    set(USB_LIB "${JNI_LIB_DIR}/libusb-1.0.so")
+endif ()
+
+message(STATUS "sdrhost: libhackrf = ${HAKRF_LIB}")
+message(STATUS "sdrhost: libusb    = ${USB_LIB}")
+
 if (NOT EXISTS "${HAKRF_LIB}")
-    message(FATAL_ERROR "缺少 libhackrf.so，先运行 tools/build_native.sh")
+    message(FATAL_ERROR "缺少 libhackrf.so：仓库自带的 app/src/main/jniLibs/${ANDROID_ABI}/ 里也应该有；若被删掉，运行 tools/build_native.sh 重新生成")
 endif ()
 if (NOT EXISTS "${USB_LIB}")
-    message(FATAL_ERROR "缺少 libusb-1.0.so，先运行 tools/build_native.sh")
+    message(FATAL_ERROR "缺少 libusb-1.0.so：仓库自带的 app/src/main/jniLibs/${ANDROID_ABI}/ 里也应该有；若被删掉，运行 tools/build_native.sh 重新生成")
 endif ()
 
 add_library(hackrf SHARED IMPORTED)
@@ -36,10 +50,18 @@ add_library(sdrhost SHARED
         adsb_demod.cpp
         rds/rds.cpp)
 
+# 头文件同样两种来源：优先用交叉编译出来的那一份（和 .so 版本严格对应），
+# 没有就用仓库自带的快照（app/src/main/cpp/third_party/include，100 KB，同样入库）。
+set(NATIVE_INCLUDE_DIR "${SDRPP_NATIVE_PREFIX}/include")
+if (NOT EXISTS "${NATIVE_INCLUDE_DIR}/hackrf.h")
+    set(NATIVE_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include")
+endif ()
+message(STATUS "sdrhost: include   = ${NATIVE_INCLUDE_DIR}")
+
 # sdrpp/ 是 include 根（<dsp/...> 与 <volk/volk.h> 都从这里解析）
 # rds/ 是 SDR++ decoder_modules/radio/src 里 RDS 解码器的原样拷贝（含 utils/flog.h 桩）
 target_include_directories(sdrhost PRIVATE
-        "${SDRPP_NATIVE_PREFIX}/include"
+        "${NATIVE_INCLUDE_DIR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/rds")
 

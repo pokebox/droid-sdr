@@ -22,7 +22,14 @@ local.properties
 .DS_Store
 
 # 预编译的 native 依赖由 tools/build_native.sh 拷入，不入库
-app/src/main/jniLibs/
+# 例外：libhackrf / libusb 这两个是 HackRF 直连的必要条件，而且只有
+# AlexandreRouma/hackrf 这个 fork 提供 hackrf_open_by_fd()，让每个 clone 的人
+# 都装一遍 WSL + NDK 去交叉编译不现实。两个加起来 555 KB，入库换"开箱即用"。
+app/src/main/jniLibs/*
+!app/src/main/jniLibs/arm64-v8a/
+app/src/main/jniLibs/arm64-v8a/*
+!app/src/main/jniLibs/arm64-v8a/libhackrf.so
+!app/src/main/jniLibs/arm64-v8a/libusb-1.0.so
 
 # 第三方 SDK 二进制不入库（专有许可，且体积大）
 # 用 tools/fetch_amap_sdk.sh 拉取

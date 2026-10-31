@@ -63,3 +63,23 @@ Other components
 ----------------
 SDR++ DSP (`app/src/main/cpp/sdrpp/`) — see the upstream project for its
 license. VOLK kernels are replaced by scalar stubs in `sdrpp/volk/volk.h`.
+
+
+HackRF host library and libusb
+------------------------------
+`app/src/main/jniLibs/arm64-v8a/libhackrf.so` and `libusb-1.0.so` are
+prebuilt binaries (arm64-v8a, Android API 26) shipped so a fresh clone can
+build without a cross-compilation toolchain. They are built from:
+
+    libhackrf   https://github.com/AlexandreRouma/hackrf
+                (fork of greatscottgadgets/hackrf; adds hackrf_open_by_fd()
+                and DISABLE_USB_DEVICE_DISCOVERY, required because Android
+                does not allow libusb to enumerate /dev/bus/usb)
+                License: GPL-2.0-or-later
+
+    libusb      https://github.com/libusb/libusb  (v1.0.27)
+                License: LGPL-2.1-or-later
+
+Corresponding source is available from the URLs above at the revision pinned
+in `tools/build_native.sh` (`HACKRF_REF` / `LIBUSB_VER`). Rebuilding from
+source: run `tools/build_native.sh` (requires WSL + Android NDK).
