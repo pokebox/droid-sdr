@@ -29,6 +29,7 @@
 #include <vector>
 
 #include <hackrf.h>
+#include <libusb.h>
 
 #include "ptt_mod.h"
 #include "radio_engine.h"
@@ -71,6 +72,32 @@ static void applyRxFreq(int64_t logicalHz) {
 
     /** Kotlin 侧显式指定的源（空 = 按 VID/PID 自动判断）。 */
     std::string g_wantSource;
+
+    /**
+     * 设备生命周期互斥。
+     *
+     * setUsbDevice / start / stop / release 全部串行：Kotlin 侧的"断开"与"连接"
+     * 是两条协程，用户连点两下就会重叠。重叠时一边 libusb_close、另一边还在
+     * submit_transfer，libusb 会直接 abort（实测：
+     * `FORTIFY: pthread_mutex_lock called on a destroyed mutex`，栈在
+     * mirisdr_close_forced → libusb_close）。
+     *
+     * 这些入口都只在协程线程上调用，不会从 USB 回调线程进来，所以持有锁期间
+     * 不会被自己阻塞。
+     */
+    std::mutex g_lifeMtx;
+
+    /** libusb 的日志回调：把它的诊断信息转到 logcat，否则应用进程里全是静默失败。 */
+    void LIBUSB_CALL usbLogCallback(libusb_context*, enum libusb_log_level level, const char* msg) {
+        int prio = ANDROID_LOG_INFO;
+        switch (level) {
+            case LIBUSB_LOG_LEVEL_ERROR: prio = ANDROID_LOG_ERROR; break;
+            case LIBUSB_LOG_LEVEL_WARNING: prio = ANDROID_LOG_WARN; break;
+            case LIBUSB_LOG_LEVEL_DEBUG: prio = ANDROID_LOG_DEBUG; break;
+            default: break;
+        }
+        __android_log_write(prio, "libusb", msg);
+    }
 
     /**
      * 当前选择的模拟基带滤波器带宽（Hz）。`0` = Auto。
@@ -407,6 +434,12 @@ Java_cn_pokebox_droidsdr_core_SdrNative_initialize(
 
     sdr::Engine::get().init(jstr(env, root));
 
+    // libusb 自己的诊断输出默认走 stderr，在应用进程里是 /dev/null。
+    // 设备层出问题（alt setting 失败、claim 冲突）时，只有它知道 errno，
+    // 所以挂一个全局回调把日志转到 logcat（tag `libusb`）。
+    libusb_set_log_cb(nullptr, &usbLogCallback, LIBUSB_LOG_CB_GLOBAL);
+    libusb_set_option(nullptr, LIBUSB_OPTION_LOG_LEVEL, LIBUSB_LOG_LEVEL_INFO);
+
     // hackrf_init 只是把 libusb 拉起来并分配上下文，没插设备也是成功的。
     // RSP1/RTL-SDR 各自在 open 时初始化自己的库，互不干扰。
     int r = hackrf_init();
@@ -447,6 +480,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_selectSource(JNIEnv* env, jobject, jstri
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setUsbDevice(
         JNIEnv*, jobject, jint fd, jint vid, jint pid) {
+    std::lock_guard<std::mutex> life(g_lifeMtx);
     LOGI("setUsbDevice fd=%d vid=%04x pid=%04x", fd, vid, pid);
 
     if (g_src) {
@@ -859,6 +893,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txRunning(JNIEnv*, jobject) {
 
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_start(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> life(g_lifeMtx);
     if (!g_src) {
         LOGE("start: device not open");
         return JNI_FALSE;
@@ -873,6 +908,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_start(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_stop(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> life(g_lifeMtx);
     stopRx();
     LOGI("rx stopped");
 }
@@ -883,8 +919,47 @@ Java_cn_pokebox_droidsdr_core_SdrNative_stop(JNIEnv*, jobject) {
  * 只调 stop() 是不够的：驱动的 stop_rx 只停传输，device handle 仍被进程持有，
  * 于是"断开再连接"时 open_by_fd 会失败，用户看到的就是"设备被占用"。
  */
+/**
+ * 结束本次会话，但**不释放设备**。
+ *
+ * 与 [release] 的区别只在最后一步：这里保留 g_src（USB 句柄仍然开着）。
+ * 用于"断开设备"——RSP1 复刻版在关闭句柄后重新打开时，设备会停在未配置状态
+ * （SET_INTERFACE 报 EPROTO）或直接 babble，实测只有拔插能恢复；
+ * 保留句柄后重连只是"重新起流"，与改采样率走同一条已验证的路径。
+ *
+ * 真正释放设备由 [release] 负责（退出应用、切换设备时）。
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_stopSession(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> life(g_lifeMtx);
+    stopRx();
+    sdr::Engine::get().stop();
+    sdr::Engine::get().removeAllVfos();
+    sdr::Engine::get().stopRecord();
+    LOGI("session stopped (device kept open)");
+}
+
+/** 设备已被拔掉：丢弃句柄，不做任何 USB 操作（libusb_close 会撞已销毁的 mutex）。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_abandonDevice(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> life(g_lifeMtx);
+    stopRx();
+    sdr::Engine::get().stop();
+    sdr::Engine::get().removeAllVfos();
+    sdr::Engine::get().stopRecord();
+    if (g_src) {
+        g_src->abandon();
+        g_src = nullptr;
+    }
+    g_dev = nullptr;
+    LOGI("device abandoned");
+}
+
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_release(JNIEnv*, jobject) {
+    // 与 start/setUsbDevice 互斥：用户"断开 → 立刻连接"时，这两条协程会重叠，
+    // 不加锁就是一边在 close 句柄、另一边在 submit 传输（libusb 直接 abort）。
+    std::lock_guard<std::mutex> life(g_lifeMtx);
     // 三件事，缺一不可：
     //   1. stopRx         停喂数据线程
     //   2. removeAllVfos  拆掉各通道的解调链 —— 它们是独立线程，不拆就会一直活着，

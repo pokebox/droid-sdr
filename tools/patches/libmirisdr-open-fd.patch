@@ -1,6 +1,6 @@
 --- a/include/mirisdr.h
 +++ b/include/mirisdr.h
-@@ -57,7 +57,11 @@
+@@ -57,7 +57,15 @@
  
  /* main */
  MIRISDR_API int mirisdr_open (mirisdr_dev_t **p, uint32_t index);
@@ -9,12 +9,28 @@
  MIRISDR_API int mirisdr_close (mirisdr_dev_t *p);
 +/* 强制关闭（本仓库补丁）：async 失败后也能释放句柄，不做控制传输。 */
 +MIRISDR_API int mirisdr_close_forced (mirisdr_dev_t *p);
++/* 端口复位并丢弃句柄（本仓库补丁）：设备被内核摘掉后的恢复路径。 */
++MIRISDR_API int mirisdr_reset_and_abandon (mirisdr_dev_t *p);
++/* 只释放内存、不碰 USB（本仓库补丁）：设备已被拔掉时用。 */
++MIRISDR_API int mirisdr_abandon (mirisdr_dev_t *p);
  MIRISDR_API int mirisdr_reset (mirisdr_dev_t *p);                       /* extra */
  MIRISDR_API int mirisdr_reset_buffer (mirisdr_dev_t *p);
  MIRISDR_API int mirisdr_get_usb_strings (mirisdr_dev_t *dev, char *manufact, char *product, char *serial);
 --- a/src/async.c
 +++ b/src/async.c
-@@ -93,6 +93,18 @@
+@@ -83,6 +83,11 @@
+     return -1;
+ }
+ 
++/* 连续 OVERFLOW 次数：用来区分"设备还有积压要排空"与"链路真的坏了"。
++ * 重新打开设备时芯片往往还攒着上一个会话的数据，头几次读会超长，排空即可；
++ * 连续几十次都超长就说明不是积压，礼貌取消让上层重来。 */
++static int g_overflow_streak = 0;
++
+ /* volání pro zasílání dat */
+ static void LIBUSB_CALL _libusb_callback (struct libusb_transfer *xfer) {
+     size_t i;
+@@ -93,8 +98,21 @@
  
      if (!p) goto failed;
  
@@ -32,24 +48,29 @@
 +
      /* zpracujeme pouze kompletní přenos */
      if (xfer->status == LIBUSB_TRANSFER_COMPLETED) {
++        g_overflow_streak = 0;
          /*
-@@ -201,6 +213,15 @@
+          * Určení správné velikosti bufferu, tato část musí být provedena
+          * v jednom kroku, jinak může dojít ke změně formátu uprostřed procesu,
+@@ -201,6 +219,17 @@
              fprintf( stderr, "error re-submitting URB on device %u\n", p->index);
              goto failed;
          }
 +    } else if (xfer->status == LIBUSB_TRANSFER_OVERFLOW) {
-+        /* 设备这一包比缓冲区大：丢掉这包数据、把 URB 重投即可继续收。
-+         * 原来的实现把 OVERFLOW 当致命错误，整条流就此中断 —— 实测刚从上一
-+         * 个会话切过来时（设备还在往外吐缓存数据）就是这个现象。 */
-+        fprintf( stderr, "overflow on device %u, dropping buffer and resubmitting\n", p->index);
-+        if (libusb_submit_transfer(xfer) < 0) {
++        /* 读到的比请求的多：设备把积压一次性吐了出来。
++         * 丢包重投即可排空；连续 64 次都这样才认定链路坏了（真 babble），
++         * 那时再礼貌取消，让 read_async 走正常退出路径去停流。 */
++        if (++g_overflow_streak > 64) {
++            fprintf( stderr, "overflow persists on device %u, stopping stream\n", p->index);
++            mirisdr_cancel_async(p);
++        } else if (libusb_submit_transfer(xfer) < 0) {
 +            fprintf( stderr, "error re-submitting URB on device %u\n", p->index);
 +            goto failed;
 +        }
      } else if (xfer->status != LIBUSB_TRANSFER_CANCELLED) {
          fprintf( stderr, "error async transfer status %d on device %u\n", xfer->status, p->index);
          goto failed;
-@@ -380,6 +401,8 @@
+@@ -380,6 +409,8 @@
  #endif
          if ((r = libusb_set_interface_alt_setting(p->dh, 0, 3)) < 0) {
              fprintf( stderr, "failed to use alternate setting for Bulk mode on miri usb device %u with code %d\n", p->index, r);
@@ -58,7 +79,7 @@
          }
          break;
      case MIRISDR_TRANSFER_ISOC:
-@@ -388,6 +411,8 @@
+@@ -388,6 +419,8 @@
  #endif
          if ((r = libusb_set_interface_alt_setting(p->dh, 0, 1)) < 0) {
              fprintf( stderr, "failed to use alternate setting for Isochronous mode on miri usb device %u with code %d\n", p->index, r);
@@ -67,16 +88,17 @@
          }
          break;
      default:
-@@ -440,6 +465,9 @@
+@@ -439,6 +472,10 @@
+     mirisdr_streaming_start(p);
  
      p->async_status = MIRISDR_ASYNC_RUNNING;
- 
++    g_overflow_streak = 0;
++
 +    fprintf(stderr, "async running: transfer=%d bufs=%u out_len=%u\n",
 +            p->transfer, p->xfer_buf_num, p->xfer_out_len);
-+
+ 
      while (p->async_status != MIRISDR_ASYNC_INACTIVE) {
          /* počkáme na další událost */
-         if ((r = libusb_handle_events_timeout(p->ctx, &tv)) < 0) {
 --- a/src/async.h
 +++ b/src/async.h
 @@ -20,7 +20,7 @@
@@ -84,7 +106,7 @@
  #define DEFAULT_ISO_TIMEOUT     1000
  
 -#define DEFAULT_BULK_BUFFER     16384
-+#define DEFAULT_BULK_BUFFER     65536   /* 16 KB 会 OVERFLOW：MSi2500 一次突发可超过 16 KB */
++#define DEFAULT_BULK_BUFFER     131072  /* 单包 64 KB 是常态；留 2 倍余量，吸收上一次会话残留的突发 */
  #define DEFAULT_BULK_TIMEOUT    1000
  
  #define DEFAULT_BUF_NUMBER      32
@@ -154,18 +176,18 @@
 -        libusb_free_device_list(list, 1);
 -        fprintf( stderr, "no miri device %u found\n", dev->index);
 -        goto failed;
-+    if (do_reset) {
-+        /* reset je potřeba, jinak občas zařízení odmítá komunikovat */
-+        mirisdr_reset(dev);
-     }
- 
+-    }
+-
 -    /* otevření zařízení */
 -    if ((r = libusb_open(device, &dev->dh)) < 0) {
 -        libusb_free_device_list(list, 1);
 -        fprintf( stderr, "failed to open miri usb device %u with code %d\n", dev->index, r);
 -        goto failed;
--    }
--
++    if (do_reset) {
++        /* reset je potřeba, jinak občas zařízení odmítá komunikovat */
++        mirisdr_reset(dev);
+     }
+ 
 -    libusb_free_device_list(list, 1);
 -
 -    /* reset je potřeba, jinak občas zařízení odmítá komunikovat */
@@ -235,7 +257,7 @@
      *p = dev;
  
      return 0;
-@@ -180,6 +210,84 @@
+@@ -180,6 +210,159 @@
      return -1;
  }
  
@@ -271,6 +293,23 @@
 +        goto failed;
 +    }
 +
++    /* Android：Java 侧关掉 UsbDeviceConnection 之后，设备会退回"未配置"状态，
++     * 下一次 open 再做 set_interface 就是 EPROTO（errno 71），表现为"没数据"。
++     * 这里在 claim 之前把配置 1 重新生效 —— SET_CONFIGURATION 会重置接口状态，
++     * 所以必须排在 claim 之前。
++     */
++    {
++        int cfg = 0;
++        int rc = libusb_get_configuration(dev->dh, &cfg);
++        if (rc != 0 || cfg != 1) {
++            fprintf(stderr, "active config=%d (rc=%d), setting configuration 1\n", cfg, rc);
++            rc = libusb_set_configuration(dev->dh, 1);
++            if (rc != 0) {
++                fprintf(stderr, "libusb_set_configuration(1) failed with code %d\n", rc);
++            }
++        }
++    }
++
 +    if (mirisdr_init_device(dev, 0) < 0) goto failed;
 +
 +    dev->transfer = MIRISDR_TRANSFER_BULK;
@@ -302,7 +341,29 @@
 +int mirisdr_close_forced (mirisdr_dev_t *p) {
 +    if (!p) return -1;
 +
++    /* 关设备前尽量把芯片的流停掉：留着它继续吐数据的话，下一次打开会连续
++     * babble（OVERFLOW），最后被内核摘掉，只能拔插。只在 INACTIVE 下做——
++     * FAILED 状态的控制传输不安全（实测会 abort），RUNNING 则说明读线程还没停。
++     */
++    if (p->async_status == MIRISDR_ASYNC_INACTIVE) {
++        mirisdr_streaming_stop(p);
++        /* ADC 也要停：库原本故意不停（为了让下次打开省掉初始化），
++         * 但我们是真的关设备。不停的话 FIFO 会持续累积 20 MB/s 的数据，
++         * 下次一打开就是 babble（OVERFLOW）—— 实测 300 ms 就能积到几 MB。 */
++        mirisdr_adc_stop(p);
++    }
++
 +    mirisdr_async_free(p);   /* 幂等：已释放过就什么都不做 */
++
++    /* FAILED：这一路通常意味着设备已经被内核摘掉（babble 之后 usbfs 会断开它），
++     * 此时 libusb_close 会撞上已销毁的 mutex 直接 abort（实测多次）。
++     * 这种情况只释放自己的内存，句柄留给进程退出 —— 反正确实没有可关的设备了。
++     */
++    if (p->async_status == MIRISDR_ASYNC_FAILED) {
++        fprintf(stderr, "close_forced: stream failed, abandoning handle\n");
++        free(p);
++        return 0;
++    }
 +
 +    if (p->dh) {
 +        libusb_release_interface(p->dh, 0);
@@ -313,6 +374,42 @@
 +        libusb_exit(p->ctx);
 +        p->ctx = NULL;
 +    }
++    free(p);
++    return 0;
++}
++
++/* USB 端口复位 + 丢弃句柄（本仓库补丁）。
++ *
++ * 用于设备被内核摘掉之后的恢复：babble/异常退出会让 usbfs 把设备置为
++ * "未配置"，此后 SET_INTERFACE 一律 EPROTO，软件层无法自愈。复位能让内核
++ * 重新枚举它，但**复位之后不能调用 libusb_close**（device 对象已重建，
++ * close 会撞已销毁的 mutex → abort），所以这里只释放自己的内存。
++ *
++ * 调用前必须保证读线程已经 join。
++ */
++int mirisdr_reset_and_abandon (mirisdr_dev_t *p) {
++    int r;
++    if (!p) return -1;
++
++    mirisdr_async_free(p);
++
++    r = 0;
++    if (p->dh) {
++        r = libusb_reset_device(p->dh);
++        p->dh = NULL;
++    }
++    free(p);
++    return r;
++}
++
++/* 丢弃句柄（本仓库补丁）：不做任何 USB 操作，只释放自己的内存。
++ *
++ * 设备已经被拔掉时用：fd 已失效，libusb_close 会碰已销毁的 mutex（abort）。
++ * 调用前必须保证读线程已经 join。
++ */
++int mirisdr_abandon (mirisdr_dev_t *p) {
++    if (!p) return -1;
++    mirisdr_async_free(p);
 +    free(p);
 +    return 0;
 +}

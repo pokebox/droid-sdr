@@ -67,6 +67,11 @@ public:
             // 会把设备一直 claim 着；这里必须无条件交还。
             mirisdr_close_forced(dev_);
             dev_ = nullptr;
+            // 芯片停流之后还会把管道里的余量吐完，紧接着重开就是连续 babble
+            // （实测：22 ms 后重开 → OVERFLOW 刷屏 → 内核摘掉设备）。
+            // 这里给它 300 ms 安静下来；这段等待发生在断开的 IO 协程里，
+            // connect() 会 join 这个 job，所以用户点"连接"时不会抢跑。
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
             LOGI("rsp1 closed");
         }
     }
@@ -95,9 +100,17 @@ public:
             ok = tryStart(900, "isoc");
         }
         if (!ok) {
-            LOGE("RSP1 起流失败，关闭设备");
+            LOGE("RSP1 起流失败，复位后丢弃句柄");
             running_.store(false);
-            mirisdr_close_forced(dev_);
+            // 走到这里说明设备已经不可用（EPROTO / babble 后被内核摘掉）。
+            // 发一次端口复位让内核重新枚举，然后**丢弃句柄**——复位之后
+            // libusb_close 会撞已销毁的 mutex（实测 abort），所以只 free 自己的结构。
+            // 下一次连接由 Kotlin 重新 open，拿到新 fd，设备即恢复。
+            if (mirisdr_reset_and_abandon(dev_) != 0) {
+                LOGE("USB 复位失败，需要拔插设备");
+            } else {
+                LOGI("USB 复位完成，重新连接即可恢复");
+            }
             dev_ = nullptr;
             return false;
         }
@@ -112,6 +125,15 @@ public:
         }
         stopReader();
         LOGI("rx stopped");
+    }
+
+    void abandon() override {
+        stop();
+        if (dev_) {
+            mirisdr_abandon(dev_);
+            dev_ = nullptr;
+            LOGI("rsp1 abandoned (device unplugged)");
+        }
     }
 
     void setCenter(double hz) override {

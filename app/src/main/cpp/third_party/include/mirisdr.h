@@ -62,6 +62,10 @@ MIRISDR_API int mirisdr_open_fd (mirisdr_dev_t **p, int fd);
 MIRISDR_API int mirisdr_close (mirisdr_dev_t *p);
 /* 强制关闭（本仓库补丁）：async 失败后也能释放句柄，不做控制传输。 */
 MIRISDR_API int mirisdr_close_forced (mirisdr_dev_t *p);
+/* 端口复位并丢弃句柄（本仓库补丁）：设备被内核摘掉后的恢复路径。 */
+MIRISDR_API int mirisdr_reset_and_abandon (mirisdr_dev_t *p);
+/* 只释放内存、不碰 USB（本仓库补丁）：设备已被拔掉时用。 */
+MIRISDR_API int mirisdr_abandon (mirisdr_dev_t *p);
 MIRISDR_API int mirisdr_reset (mirisdr_dev_t *p);                       /* extra */
 MIRISDR_API int mirisdr_reset_buffer (mirisdr_dev_t *p);
 MIRISDR_API int mirisdr_get_usb_strings (mirisdr_dev_t *dev, char *manufact, char *product, char *serial);

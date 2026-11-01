@@ -173,19 +173,27 @@ RSP1 走 libmirisdr 而不是 SDRplay 官方 API：官方 API 带设备白名单
 与 HackRF 同构，引擎不需要第二条数据通路。
 
 USB 传输方式按 **BULK 优先**：MSi2500 的 alt setting 3 就是 bulk，实测复刻版可用。
-单个 URB 必须给到 **64 KB** —— 芯片一次突发就会填满 64 KB，16 KB 的缓冲会让 libusb
-报 `LIBUSB_TRANSFER_OVERFLOW`（status 6）。上游把 OVERFLOW 当致命错误直接中断整条流，
-补丁里改成"丢掉这一包并重投"，所以从上一个会话切过来时不会再把流打断。
+单个 URB 给到 **128 KB**：芯片一次突发就能填满 64 KB，16 KB 的缓冲会直接
+`LIBUSB_TRANSFER_OVERFLOW`（errno 6）。补丁里 OVERFLOW 按"丢包重投排空"处理，
+连续 64 次仍溢出才判定链路坏掉。
 
-**等时传输在 Android 上拿不到数据**。起流 600 ms 无样本时先同模式重试一次，
-仍失败才切 isoc 再试；两种都不通则强制关闭设备并返回失败，界面显示
-「设备没有数据（起流失败）」，而不是"已连接 + 死频谱"。
+**"断开设备"不释放 USB 句柄**（`SdrNative.stopSession()`）。实测复刻版在关闭句柄后
+重新打开时，设备会停在未配置状态——`libusb: error [op_set_interface] errno=71 (EPROTO)`，
+或连续 babble 后被内核摘掉，两者都只能靠拔插恢复。保留句柄后重连只是重新起流，
+与"改采样率"走同一条已验证的路径。真正的关闭发生在两个时机：
 
-**起流失败后不得再对设备做控制传输**：read_async 走到 FAILED 之后，再写寄存器会在
-`libusb_submit_transfer` 里 SIGSEGV（实测堆栈：`mirisdr_streaming_stop` →
-`libusb_control_transfer` → `libusb_submit_transfer`）。因此补丁额外提供
-`mirisdr_close_forced()`：不碰 URB、不看 async_status，直接 release + close，
-用来在失败路径上把设备干净地还给系统（上游 `mirisdr_close` 在 FAILED 时会刻意不关句柄）。
+| 时机 | JNI | 行为 |
+|---|---|---|
+| 退出应用 / 换设备 | `release()` | 停流 + 关句柄 + 释放接口 |
+| 设备被拔掉 | `abandonDevice()` | 只释放内存，**不碰 USB**（关死句柄会让 libusb abort） |
+| 起流失败 | `mirisdr_reset_and_abandon()` | 端口复位让内核重枚举，然后丢弃句柄（复位后 close 会 abort） |
+
+代价要说清楚：应用运行期间这台设备一直被进程持有，其它 SDR 软件打不开它。
+换来的是"断开/重连"不会再触发设备的未配置状态。
+
+**崩溃排查**：libusb 自己的诊断输出已接到 logcat（tag `libusb`），
+libmirisdr 的 `fprintf(stderr, …)` 也改道 logcat（tag `libmirisdr`）。
+两者的 `errno` 是判断"设备真没了"还是"我们传错参数"的关键。
 
 libmirisdr 的 `fprintf(stderr, …)` 在补丁里改道 logcat（tag `libmirisdr`）：
 应用进程的 stderr 是 /dev/null，不这么做只能看到"没数据"这一个现象。

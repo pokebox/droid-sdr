@@ -68,8 +68,20 @@ object SdrNative {
     /** 只停 rx，设备句柄仍开着；要真正释放设备必须调 [release]。 */
     external fun stop()
 
-    /** stop_rx + 关设备。断开连接时必须调，否则下次 open_by_fd 会报"设备被占用"。 */
+    /**
+     * 结束会话但**保留设备**：停流、拆解调链、收录制，USB 句柄不动。
+     *
+     * "断开设备"走这条：RSP1 复刻版在关闭句柄后重新打开时设备会停在未配置状态
+     * （SET_INTERFACE 报 EPROTO / babble），只有拔插能恢复。保留句柄后，
+     * 重连就是在同一设备上重新起流。
+     */
+    external fun stopSession()
+
+    /** stop_rx + 关设备。退出应用、切换设备时必须调，否则下次 open 会报"设备被占用"。 */
     external fun release()
+
+    /** 设备已被拔掉：丢弃句柄且不做任何 USB 操作（关一个死句柄会让 libusb abort）。 */
+    external fun abandonDevice()
 
     external fun setCenterFrequency(hz: Long)
     external fun setSampleRate(hz: Int)

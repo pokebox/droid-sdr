@@ -2,7 +2,14 @@ package cn.pokebox.droidsdr.core
 
 import cn.pokebox.droidsdr.BuildConfig
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.hardware.usb.UsbDevice
+import android.hardware.usb.UsbManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.compose.runtime.State
@@ -59,6 +66,54 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
     private var usbHandle: UsbAccess.Handle? = null
+
+    /** 断开时的原生释放任务；connect() 必须等它跑完再碰 USB。 */
+    private var releaseJob: Job? = null
+
+    /**
+     * 成功打开的设备标识（`vid:pid@/dev/bus/usb/x/y`）。
+     *
+     * 复用句柄必须同时满足"同一台设备 + 同一节点"：拔插后设备会换一个节点名，
+     * 旧 fd 已经失效，再拿它起流只会报"没有数据"。仅比较源类型是不够的。
+     */
+    private var openedDeviceKey: String? = null
+
+    /**
+     * 拔线监听。
+     *
+     * 断开状态下我们故意留着 USB 句柄（见 stopSession 的说明），
+     * 但设备被拔走后这个句柄就是死的：必须立刻丢弃，否则下次连接会复用它。
+     * 这里只丢掉句柄与 Java 连接，不调用 release()——关一个失效的 fd 会让 libusb abort。
+     */
+    private val detachReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context, intent: Intent) {
+            if (intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
+            val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+            } ?: return
+            val h = usbHandle ?: return
+            if (h.device.deviceName != dev.deviceName) return
+
+            Log.i("SdrController", "device detached: ${dev.deviceName}")
+            runCatching { SdrNative.abandonDevice() }
+            runCatching { h.connection.close() }
+            usbHandle = null
+            openedDeviceKey = null
+            val st = _uiState.value
+            if (st.connection != ConnectionState.Disconnected) {
+                _uiState.value = st.copy(
+                    connection = ConnectionState.Disconnected,
+                    vfos = emptyList(),
+                    selectedVfoId = -1,
+                    adsbMode = false
+                )
+            }
+            runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
+        }
+    }
 
     /** 调谐目标值，跨线程读写；-1 表示没有待发目标。 */
     @Volatile
@@ -120,6 +175,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
+        // 拔线监听：断开状态下留着句柄，设备一拔就必须丢掉，否则下次连接会复用死句柄。
+        runCatching {
+            val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                app.registerReceiver(detachReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                app.registerReceiver(detachReceiver, filter)
+            }
+        }
         // 发射录音列表扫的是本地目录，与设备连没连无关。
         // 不在这里扫一次的话，未连接时打开录制页会看到「还没有 IQ 录音」，
         // 而上面「文件 6 个」明明写着有——纯粹是数据没加载，不是文件没了。
@@ -2582,6 +2647,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(connection = ConnectionState.Scanning, connectionError = null)
 
+            // 上一次"断开"的原生释放可能还在跑（关设备要几十到几百毫秒）。
+            // 不等它就会和新的 open 撞车：轻则起流失败，重则 libusb abort。
+            releaseJob?.join()
+            releaseJob = null
+
             if (!SdrNative.available) {
                 _uiState.value = _uiState.value.copy(
                     connection = ConnectionState.Error,
@@ -2597,7 +2667,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 return@launch
             }
 
-            val devices = usb.findDevices()
+            // 每次连接前都重扫：设备可能刚重新枚举过（路径变了），
+            // 用界面上的缓存列表会指向一个已经不存在的节点。
+            refreshDevices()
+            val devices = _uiState.value.devices
             if (devices.isEmpty()) {
                 reportError(ConnectionError.NoDevice)
                 return@launch
@@ -2607,6 +2680,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 ?: devices.first()
             val usbDevice = usb.findDevice(chosen.key)
             if (usbDevice == null) {
+                // 设备被拔掉：还开着的旧句柄也要丢掉。这里不能用 release()——
+                // 关一个已失效的 fd 会让 libusb 撞到已销毁的 mutex（abort）。
+                if (usbHandle != null) {
+                    runCatching { SdrNative.abandonDevice() }
+                    runCatching { usbHandle?.connection?.close() }
+                    usbHandle = null
+                    openedDeviceKey = null
+                }
                 reportError(ConnectionError.NoDevice)
                 return@launch
             }
@@ -2633,20 +2714,43 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 devices = devices,
                 selectedDeviceKey = chosen.key
             )
-            val opened = usb.requestAndOpen(usbDevice)
-            if (opened.isFailure) {
-                reportError(
-                    when (opened.exceptionOrNull()) {
-                        is UsbAccess.Failure.PermissionDenied -> ConnectionError.UsbPermissionDenied
-                        is UsbAccess.Failure.NoDevice -> ConnectionError.NoDevice
-                        else -> ConnectionError.DeviceBusy
+            // 复用判定：句柄还开着、**同一台设备且同一节点**、且 native 侧的源一致。
+            // 只比源类型不够——拔插后设备会换节点名，旧 fd 已失效，复用只会起流失败。
+            val sameDevice = openedDeviceKey != null && openedDeviceKey == chosen.key
+            val reuse = usbHandle != null && sameDevice && SdrNative.currentSource() == kind.id
+            val handle: UsbAccess.Handle?
+            if (reuse) {
+                handle = usbHandle
+                Log.i("SdrController", "reuse open handle for ${kind.id}")
+            } else {
+                // 旧句柄不可用（拔插过 / 换了设备）：先丢掉再重开。
+                // 同类型但节点变了 = 几乎一定是拔插，旧句柄已死，只能用 abandon（不碰 USB）；
+                // 换类型（RSP1 → HackRF）时旧设备还活着，正常 release。
+                if (usbHandle != null) {
+                    if (SdrNative.currentSource() == kind.id) {
+                        runCatching { SdrNative.abandonDevice() }
+                    } else {
+                        runCatching { SdrNative.release() }
                     }
-                )
-                return@launch
+                    runCatching { usbHandle?.connection?.close() }
+                    usbHandle = null
+                    openedDeviceKey = null
+                }
+                val opened = usb.requestAndOpen(usbDevice)
+                if (opened.isFailure) {
+                    reportError(
+                        when (opened.exceptionOrNull()) {
+                            is UsbAccess.Failure.PermissionDenied -> ConnectionError.UsbPermissionDenied
+                            is UsbAccess.Failure.NoDevice -> ConnectionError.NoDevice
+                            else -> ConnectionError.DeviceBusy
+                        }
+                    )
+                    return@launch
+                }
+                handle = opened.getOrThrow()
+                usbHandle = handle
+                openedDeviceKey = chosen.key
             }
-
-            val handle = opened.getOrThrow()
-            usbHandle = handle
 
             // 硬件中心刻意偏离目标频率 25% 带宽：HackRF 在调谐频率上有 LO 泄漏尖峰，
             // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
@@ -2678,12 +2782,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
                 // 必须**先打开设备**再下发参数：native 每个 setter 都有 `if (!g_src) return`，
                 // 顺序反了不会报错，参数被静默丢弃、硬件用上电默认值。
-                if (!SdrNative.selectSource(kind.id)) {
-                    Log.e("SdrController", "selectSource(${kind.id}) 失败")
-                    return@withContext false
-                }
-                if (!SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)) {
-                    return@withContext false
+                // 复用句柄时设备已经开着，跳过这两步，直接重下发参数并起流。
+                if (!reuse) {
+                    if (!SdrNative.selectSource(kind.id)) {
+                        Log.e("SdrController", "selectSource(${kind.id}) 失败")
+                        return@withContext false
+                    }
+                    val h = handle ?: return@withContext false
+                    if (!SdrNative.setUsbDevice(h.fd, h.device.vendorId, h.device.productId)) {
+                        return@withContext false
+                    }
                 }
                 SdrNative.setSampleRate(s.sampleRateHz)
                 // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
@@ -2719,6 +2827,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             if (!started) {
                 // 设备打开了但一个样本都没来：与"被别的程序占用"不同，
                 // 报 DeviceBusy 会把人引到"关掉其它 SDR 应用"这条错路上。
+                // 只有新开的句柄才还回去；复用路径的句柄要留着（native 侧可能已经
+                // 把它复位丢弃了，这里关 Java 连接是安全的）。
+                if (!reuse) {
+                    runCatching { handle?.connection?.close() }
+                    if (usbHandle === handle) { usbHandle = null }
+                }
                 reportError(ConnectionError.SourceStartFailed)
                 return@launch
             }
@@ -2852,18 +2966,21 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             selectedVfoId = -1
         )
 
-        val handle = usbHandle
-        usbHandle = null
-        viewModelScope.launch(Dispatchers.IO) {
+        // 注意：这里**不释放 USB 句柄**。RSP1 复刻版关闭句柄后再打开，设备会停在
+        // 未配置状态（SET_INTERFACE 报 EPROTO）或直接 babble，实测只有拔插能恢复。
+        // 所以"断开设备"只结束会话（停流、拆解调链、收录制），句柄留着给下一次连接复用；
+        // 真正的释放放在 onCleared（退出应用）与换设备时。
+        //
+        // 释放是异步的（停读线程、拆链都要时间）。connect() 会先 join 这个 job，
+        // 避免"断开→立刻连接"时一边在收尾、另一边已经在起流。
+        releaseJob = viewModelScope.launch(Dispatchers.IO) {
             recorders.values.forEach { runCatching { it.stop() } }
             recorders.clear()
             audio.stop()
-            // 顺序：先关设备（hackrf_close，否则句柄一直占着，下次 open_by_fd 报"设备被占用"）
             if (SdrNative.available) {
                 runCatching { SdrNative.recordStop() }
-                runCatching { SdrNative.release() }
+                runCatching { SdrNative.stopSession() }
             }
-            runCatching { handle?.connection?.close() }
         }
     }
 
@@ -3210,6 +3327,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        runCatching { getApplication<Application>().unregisterReceiver(detachReceiver) }
         // 界面没了就把前台服务一起撤掉：不然通知栏还挂着"正在接收"，
         // 音频也还在响，而用户已经从最近任务里划掉了，会以为没关掉。
         runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }

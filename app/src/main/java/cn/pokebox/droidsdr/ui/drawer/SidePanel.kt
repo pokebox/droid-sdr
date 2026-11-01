@@ -529,7 +529,14 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
         if (state.connection == ConnectionState.Error) {
             Spacer(Modifier.height(6.dp))
             Text(
-                "检查 OTG 供电与 USB 权限。设备被占用时先关掉其它 SDR 应用。",
+                if (state.connectionError == ConnectionError.SourceStartFailed) {
+                    // 实测：驱动层报 errno=71 (EPROTO)——设备没有生效的 USB 配置，
+                    // 这是上一次异常退出（拔线/崩溃）留下的状态，APP 内无法复位。
+                    "设备停在异常状态（USB 无有效配置）。拔掉重插一次即可恢复；" +
+                        "若反复出现，检查 OTG 供电与线材。"
+                } else {
+                    "检查 OTG 供电与 USB 权限。设备被占用时先关掉其它 SDR 应用。"
+                },
                 style = t.hint,
                 color = c.textHint
             )

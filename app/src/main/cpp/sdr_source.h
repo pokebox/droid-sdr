@@ -40,6 +40,14 @@ public:
     /** 停流 + 关设备，把 fd 还给系统。可重复调用。 */
     virtual void close() = 0;
 
+    /**
+     * 丢弃设备句柄：不做任何 USB 操作，只释放自己的内存。
+     *
+     * 用于"设备已经被拔掉"——此时 fd 已失效，libusb_close 会撞已销毁的 mutex。
+     * 默认实现退回 [close]（HackRF/RTL-SDR 上关闭死句柄相对安全）。
+     */
+    virtual void abandon() { close(); }
+
     /** 起数据流。引擎在此之前已经 start() —— 它是 IQ 的消费者。 */
     virtual bool start() = 0;
 

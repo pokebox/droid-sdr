@@ -1,13 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 已支持设备的最小集合，用于系统在插拔时唤起本应用。
-     完整 VID/PID 表在 native 侧（android_backend.h 的 *_VIDPIDS），此处只列常用设备。 -->
+<!--
+    USB 设备热插拔白名单：插入这些设备时系统会提示/直接打开 droidSDR。
+
+    只列**本应用真正能驱动**的设备（对应 native 侧的三个源）：
+      HackRF      libhackrf（fork，open by fd）
+      RSP1 系列    libmirisdr（VID 0x1df7 下的 MSi2500 机型）
+      RTL-SDR     librtlsdr
+
+    VID/PID 必须是十进制：下面写的是 0x1d50:0x6089 这类十六进制值的十进制等价。
+    不再列 Airspy —— 应用里没有它的驱动，插上去只会得到"没有匹配的驱动"。
+-->
 <resources>
-    <!-- HackRF One -->
+    <!-- HackRF One / HackRF Pro：0x1d50:0x6089 -->
     <usb-device vendor-id="7504" product-id="24713" />
-    <!-- RTL-SDR (Realtek RTL2838) -->
+
+    <!-- RSP1 / MSi2500 复刻版：0x1df7:0x2500 -->
+    <usb-device vendor-id="7671" product-id="9472" />
+    <!-- RSP1A：0x1df7:0x3000（libmirisdr 同表，驱动可打开） -->
+    <usb-device vendor-id="7671" product-id="12288" />
+    <!-- RSP2：0x1df7:0x3010 -->
+    <usb-device vendor-id="7671" product-id="12296" />
+
+    <!-- RTL-SDR：0x0bda:0x2832 / 0x0bda:0x2838 -->
+    <usb-device vendor-id="3034" product-id="10290" />
     <usb-device vendor-id="3034" product-id="10296" />
-    <!-- Airspy R2 / Mini -->
-    <usb-device vendor-id="7973" product-id="20481" />
-    <!-- Airspy HF+ -->
-    <usb-device vendor-id="7973" product-id="20483" />
 </resources>
