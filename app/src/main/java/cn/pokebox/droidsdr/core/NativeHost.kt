@@ -198,6 +198,12 @@ object SdrNative {
      * 与录制抽头分开：一边听一边录一边解 SSTV 是正常用法，共用一个人环会互相偷样本。
      */
     external fun sstvTap(id: Int, on: Boolean)
+
+    /** 通用抽头开关：tapId 见 [cn.pokebox.droidsdr.core.channel.ChannelHub.TapId]。 */
+    external fun sstvTapOn(id: Int, tapId: Int, on: Boolean)
+
+    /** 通用抽头取数，返回帧数。 */
+    external fun tapPull(id: Int, tapId: Int, out: ShortArray): Int
     /** 取 SSTV 抽头的 PCM（交错立体声 int16，左右相同），返回帧数。 */
     external fun sstvPull(id: Int, out: ShortArray): Int
     /** 当前通道功率（dBFS），界面上显示与设门限用。 */

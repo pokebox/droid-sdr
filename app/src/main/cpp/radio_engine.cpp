@@ -221,6 +221,28 @@ struct AudioRing {
     }
 };
 
+/**
+ * 通用音频抽头（对照 SDR++ 的 Sink）。
+ *
+ * 以前每个消费者（录音、SSTV）都在 Vfo 里占一个固定环 + 一对 JNI 函数，
+ * 再加一种消费者就要再写一遍。现在统一成 Tap：一个环 + 开关 + 可选重采样，
+ * 消费者按 id 挂/摘/取数，native 只负责"往每个开着的抽头里推一份"。
+ *
+ * 抽头位置固定在**静噪之后、音量与静音之前**：静音只影响扬声器，
+ * 抽头拿到的永远是解调结果（所以通道静音时 SSTV 照样能解）。
+ */
+struct Tap {
+    int id = 0;
+    AudioRing ring;
+    std::atomic<bool> on{false};
+    /** 0 = 直接用 48 kHz；>0 = 重采样到这个采样率（录音用）。 */
+    int rate = 0;
+    dsp::multirate::RationalResampler<dsp::stereo_t>* resamp = nullptr;
+    std::vector<dsp::stereo_t> out;
+    std::mutex mtx;      // 只保护 resamp 指针的替换
+};
+
+
 /** int8 → float 查表。-128..127 只有 256 种取值，省掉每秒数百万次除法。 */
 float kIqToFloat[256];
 
@@ -608,15 +630,12 @@ struct Engine::Vfo {
 
     AudioRing audio;                 // 播放环（静音时写静音）
     DelayLine delay;                 // 扬声器输出延迟（录音不受影响）
-    AudioRing record;                // 录制环：**不受静音影响**，静噪之后的解调结果
-    AudioRing sstv;                  // SSTV 解码环：同样在静噪之后、静音之前
-    std::atomic<bool> sstvOn{false};
-    std::atomic<bool> recEnabled{false};
+    // 通用抽头表：录音、SSTV、以后的 FT8 之类都挂在这里
+    std::vector<std::unique_ptr<Tap>> taps;
+    std::mutex tapMtx;
+    int nextTapId = 1;
+
     std::atomic<bool> muted{false};
-    int recRate = 48000;
-    dsp::multirate::RationalResampler<dsp::stereo_t>* recResamp = nullptr;
-    std::vector<dsp::stereo_t> recOut;
-    std::mutex recMtx;               // 只保护 recResamp 指针的替换
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};      // 输出电平（音量之后）
     std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
@@ -648,12 +667,15 @@ struct Engine::Vfo {
         // 解码器必须在 rdsSink 停掉（线程已 join）之后才能删
         delete rdsDec;
         rdsDec = nullptr;
-        sstvOn.store(false);
         {
-            std::lock_guard<std::mutex> lk(recMtx);
-            recEnabled.store(false);
-            if (recResamp) { delete recResamp; recResamp = nullptr; }
+            std::lock_guard<std::mutex> lk(tapMtx);
+            for (auto& t : taps) {
+                t->on.store(false);
+                if (t->resamp) { delete t->resamp; t->resamp = nullptr; }
+            }
+            taps.clear();
         }
+
         if (deemp) { delete deemp; deemp = nullptr; }
         if (hpf) { delete hpf; hpf = nullptr; }
         if (afResamp) { delete afResamp; afResamp = nullptr; }
@@ -1508,24 +1530,69 @@ void Engine::setVfoMuted(int id, bool muted) {
     }
 }
 
+namespace {
+/** 抽头 id 约定：1 = 录音，2 = SSTV。以后新增消费者往后排。 */
+constexpr int TAP_RECORD = 1;
+constexpr int TAP_SSTV = 2;
+}
+
 void Engine::setVfoRecord(int id, bool on, int rate) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
-        std::lock_guard<std::mutex> rl(v->recMtx);
-        v->recEnabled.store(false);
-        if (v->recResamp) { delete v->recResamp; v->recResamp = nullptr; }
-        v->recRate = rate > 0 ? rate : 48000;
-        if (on && v->recRate != AUDIO_SAMPLE_RATE) {
+        std::lock_guard<std::mutex> tl(v->tapMtx);
+        auto findTap = [&](int tapId) -> Tap* {
+            for (auto& t : v->taps) { if (t->id == tapId) { return t.get(); } }
+            return nullptr;
+        };
+        auto ensureTap = [&](int tapId, int r) -> Tap* {
+            if (Tap* t = findTap(tapId)) { return t; }
+            auto up = std::make_unique<Tap>();
+            up->id = tapId; up->rate = r;
+            Tap* t = up.get();
+            v->taps.push_back(std::move(up));
+            return t;
+        };
+        Tap* t = ensureTap(TAP_RECORD, rate);
+        std::lock_guard<std::mutex> rl(t->mtx);
+        t->on.store(false);
+        if (t->resamp) { delete t->resamp; t->resamp = nullptr; }
+        t->rate = rate > 0 ? rate : 48000;
+        if (on && t->rate != AUDIO_SAMPLE_RATE) {
             auto* rs = new dsp::multirate::RationalResampler<dsp::stereo_t>();
-            rs->init(nullptr, (double)AUDIO_SAMPLE_RATE, (double)v->recRate);
-            // 只借用它的 process()，不参与流式调度，把流缓冲还回去省内存
-            rs->out.free();
-            v->recResamp = rs;
+            rs->init(nullptr, (double)AUDIO_SAMPLE_RATE, (double)t->rate);
+            rs->out.free();     // 只借用 process()，不参与流式调度
+            t->resamp = rs;
         }
-        v->recOut.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f});
-        v->record.flush();
-        v->recEnabled.store(on);
+        t->out.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f});
+        t->ring.flush();
+        t->on.store(on);
+        LOGI("vfo %d 录制抽头 %s（%d Hz）", id, on ? "打开" : "关闭", t->rate);
+        return;
+    }
+}
+
+void Engine::setVfoTap(int id, int tapId, bool on) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        std::lock_guard<std::mutex> tl(v->tapMtx);
+        auto findTap = [&](int wanted) -> Tap* {
+            for (auto& t : v->taps) { if (t->id == wanted) { return t.get(); } }
+            return nullptr;
+        };
+        Tap* t = findTap(tapId);
+        if (!t) {
+            if (!on) { return; }
+            auto up = std::make_unique<Tap>();
+            up->id = tapId;
+            up->rate = AUDIO_SAMPLE_RATE;
+            t = up.get();
+            v->taps.push_back(std::move(up));
+        }
+        t->ring.flush();
+        t->on.store(on);
+        LOGI("vfo %d 抽头 %d %s", id, tapId, on ? "打开" : "关闭");
         return;
     }
 }
@@ -1534,27 +1601,45 @@ void Engine::setVfoSstvTap(int id, bool on) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
-        v->sstv.flush();
-        v->sstvOn.store(on);
+        std::lock_guard<std::mutex> tl(v->tapMtx);
+        auto findTap = [&](int tapId) -> Tap* {
+            for (auto& t : v->taps) { if (t->id == tapId) { return t.get(); } }
+            return nullptr;
+        };
+        Tap* t = findTap(TAP_SSTV);
+        if (!t) {
+            auto up = std::make_unique<Tap>();
+            up->id = TAP_SSTV; up->rate = AUDIO_SAMPLE_RATE;
+            t = up.get();
+            v->taps.push_back(std::move(up));
+        }
+        t->ring.flush();
+        t->on.store(on);
         LOGI("vfo %d SSTV 抽头 %s", id, on ? "打开" : "关闭");
         return;
     }
 }
 
-int Engine::sstvPull(int id, int16_t* out, int maxFrames) {
+int Engine::tapPull(int id, int tapId, int16_t* out, int maxFrames) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
-        if (v->id == id) { return v->sstv.read(out, maxFrames); }
+        if (v->id == id) {
+            std::lock_guard<std::mutex> tl(v->tapMtx);
+            for (auto& t : v->taps) {
+                if (t->id == tapId) { return t->ring.read(out, maxFrames); }
+            }
+            return 0;
+        }
     }
     return 0;
 }
 
+int Engine::sstvPull(int id, int16_t* out, int maxFrames) {
+    return tapPull(id, TAP_SSTV, out, maxFrames);
+}
+
 int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
-    std::lock_guard<std::mutex> lk(_vfoMtx);
-    for (auto& v : _vfos) {
-        if (v->id == id) { return v->record.read(out, maxFrames); }
-    }
-    return 0;
+    return tapPull(id, TAP_RECORD, out, maxFrames);
 }
 
 /**
@@ -1904,21 +1989,21 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     // 位置：静噪之后、音量与静音之前。
     //   静音(mute) 只影响扬声器，录下来的内容不变；
     //   静噪(squelch) 是解调级的决定，录下来自然也静音 —— 两者不是一回事。
-    if (v->recEnabled.load(std::memory_order_relaxed)) {
-        std::lock_guard<std::mutex> lk(v->recMtx);
-        if (v->recResamp) {
-            if (v->recOut.empty()) { v->recOut.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f}); }
-            int outN = v->recResamp->process(count, norm.data(), v->recOut.data());
-            if (outN > 0) { v->record.pushStereo(v->recOut.data(), outN); }
-        } else {
-            v->record.pushStereo(norm.data(), count);
+    // 每个开着的抽头各推一份（录音、SSTV，以后还有别的）。
+    // 位置固定：静噪之后、音量与静音之前——静音不影响抽头。
+    if (!v->taps.empty()) {
+        std::lock_guard<std::mutex> tl(v->tapMtx);
+        for (auto& t : v->taps) {
+            if (!t->on.load(std::memory_order_relaxed)) { continue; }
+            if (t->resamp) {
+                std::lock_guard<std::mutex> rl(t->mtx);
+                if (t->out.empty()) { t->out.assign(STREAM_BUFFER_SIZE, dsp::stereo_t{0.0f, 0.0f}); }
+                int outN = t->resamp->process(count, norm.data(), t->out.data());
+                if (outN > 0) { t->ring.pushStereo(t->out.data(), outN); }
+            } else {
+                t->ring.pushStereo(norm.data(), count);
+            }
         }
-    }
-
-    // ---- SSTV 抽头 ----
-    // 与录制同一位置（静噪之后、音量与静音之前），但独立成环。
-    if (v->sstvOn.load(std::memory_order_relaxed)) {
-        v->sstv.pushStereo(norm.data(), count);
     }
 
     // ---- 播放 ----

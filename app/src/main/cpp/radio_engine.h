@@ -185,6 +185,16 @@ public:
     void setVfoRecord(int id, bool on, int rate);
     /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
     int vfoRecordPull(int id, int16_t* out, int maxFrames);
+
+    /**
+     * 通用抽头取数：id = 通道，tapId = 消费者（1 录音 / 2 SSTV / 以后往后排）。
+     *
+     * 加一种新消费者只要申请一个 tapId，native 不用再改。
+     */
+    int tapPull(int id, int tapId, int16_t* out, int maxFrames);
+
+    /** 打开/关闭某个通道上的指定抽头（通用版）。 */
+    void setVfoTap(int id, int tapId, bool on);
     /**
      * SSTV 解码抽头。
      *

@@ -6,6 +6,10 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.util.Log
+import cn.pokebox.droidsdr.core.channel.AudioConsumer
+import cn.pokebox.droidsdr.core.channel.ChannelHub
+import cn.pokebox.droidsdr.core.channel.ChannelSource
+import cn.pokebox.droidsdr.core.channel.VfoAudioBackend
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -42,6 +46,13 @@ class ChannelRecorder(private val ctx: Context) {
     private var running = false
 
     private var sink: Sink? = null
+
+    /** 通道消费者（挂在电台通道上，由通道的取数线程驱动）。 */
+    private var consumer: AudioConsumer? = null
+    private var sinkRef: Sink? = null
+    private var outRef: File? = null
+    private var treeRef: Uri? = null
+    private var skipSilenceRef = false
     var file: File? = null
         private set
 
@@ -139,59 +150,42 @@ class ChannelRecorder(private val ctx: Context) {
         framesWritten = 0
         startedAt = System.currentTimeMillis()
 
-        // 先开 native 抽头，再起消费者：反过来的话前几毫秒会丢
+        // 先配 native 抽头（要带重采样率），再挂消费者：反过来的话前几毫秒会丢
         SdrNative.vfoSetRecord(vfoId, true, this.sampleRate)
         running = true
+        sinkRef = s
+        outRef = out
+        treeRef = treeUri
+        skipSilenceRef = skipSilence
 
-        thread = Thread({
-            val buf = ShortArray(PULL_FRAMES * 2)
-            while (running) {
-                val frames = try {
-                    SdrNative.vfoRecordPull(vfoId, buf)
-                } catch (t: Throwable) {
-                    0
-                }
-                if (frames <= 0) {
-                    Thread.sleep(5)
-                    continue
-                }
-                if (skipSilence) {
-                    if (ChannelAudio.isDigitalSilence(buf, frames)) {
+        // 录音也只是"电台通道"上的一个消费者，和 SSTV、扬声器同构
+        consumer = object : AudioConsumer {
+            override val name = "rec-$vfoId"
+            override fun onAudio(pcm: ShortArray, frames: Int) {
+                if (!running) return
+                if (skipSilenceRef) {
+                    if (ChannelAudio.isDigitalSilence(pcm, frames)) {
                         // 整块数字静音：不写。时间轴会因此"压缩"（上游同样行为），
                         // 这是这个功能的定义，不是 bug——界面要说明。
                         paused = true
                         skippedFrames += frames
-                        continue
+                        return
                     }
                 }
                 paused = false
                 try {
-                    s.write(buf, frames)
+                    sinkRef?.write(pcm, frames)
                     framesWritten += frames
                 } catch (t: Throwable) {
                     Log.e(TAG, "write failed: ${t.message}")
-                    break
+                    running = false
                 }
             }
-            try {
-                s.close()
-            } catch (t: Throwable) {
-                Log.e(TAG, "close failed: ${t.message}")
-            }
-            // 收工：选了自定义目录就搬过去。搬失败也不删暂存，location 仍指向暂存文件
-            if (treeUri != null) {
-                val bytes = out.length()   // 搬完源就删了，大小得先记下来
-                val published = RecordStorage.publish(ctx, out, treeUri)
-                if (published != null) {
-                    location = published.toString()
-                    // 记一笔：Android 11+ 下 SAF 查不出目录内容，列表只能靠这份索引
-                    RecordIndex.record(ctx, treeUri, published, out.name, bytes)
-                } else {
-                    copyFailed = true
-                    Log.w(TAG, "publish failed, kept ${out.absolutePath}")
-                }
-            }
-        }, "ch-rec-$vfoId").apply { start() }
+        }.also { c ->
+            ChannelHub.audio(ChannelSource.Vfo(vfoId)) {
+                VfoAudioBackend(vfoId, ChannelHub.TapId.RECORD)
+            }.attach(c)
+        }
 
         Log.i(TAG, "start vfo=$vfoId fmt=$format rate=${this.sampleRate} -> ${out.name}")
         return true
@@ -200,10 +194,35 @@ class ChannelRecorder(private val ctx: Context) {
     fun stop() {
         if (!running) return
         running = false
+        consumer?.let { c ->
+            ChannelHub.existing(ChannelSource.Vfo(vfoId))?.detach(c)
+        }
+        consumer = null
         thread?.join(1500)
         thread = null
         if (SdrNative.available) {
             runCatching { SdrNative.vfoSetRecord(vfoId, false, sampleRate) }
+        }
+        val s = sinkRef
+        sinkRef = null
+        try {
+            s?.close()
+        } catch (t: Throwable) {
+            Log.e(TAG, "close failed: ${t.message}")
+        }
+        // 收工：选了自定义目录就搬过去。搬失败也不删暂存，location 仍指向暂存文件
+        val out = outRef
+        val tree = treeRef
+        if (out != null && tree != null) {
+            val bytes = out.length()
+            val published = RecordStorage.publish(ctx, out, tree)
+            if (published != null) {
+                location = published.toString()
+                RecordIndex.record(ctx, tree, published, out.name, bytes)
+            } else {
+                copyFailed = true
+                Log.w(TAG, "publish failed, kept ${out.absolutePath}")
+            }
         }
         sink = null
         Log.i(TAG, "stop vfo=$vfoId frames=$framesWritten")

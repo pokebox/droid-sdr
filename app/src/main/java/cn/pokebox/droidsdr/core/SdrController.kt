@@ -730,6 +730,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.vfos.none { it.id == id }) return
         _uiState.value = st.copy(selectedVfoId = id, editingVfoId = id)
+        // 监听中的消费者（SSTV 等）要跟着换通道，否则会一直解上一个频点
+        sstv.retargetRadioChannel()
     }
 
     /**

@@ -18,6 +18,11 @@ import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.core.RecordStorage
 import cn.pokebox.droidsdr.core.SdrNative
 import cn.pokebox.droidsdr.core.Settings
+import cn.pokebox.droidsdr.core.channel.AudioConsumer
+import cn.pokebox.droidsdr.core.channel.ChannelHub
+import cn.pokebox.droidsdr.core.channel.ChannelSource
+import cn.pokebox.droidsdr.core.channel.MicAudioBackend
+import cn.pokebox.droidsdr.core.channel.VfoAudioBackend
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -192,6 +197,17 @@ class SstvEngine(
     @Volatile private var txCancel = false
 
     private var rxThread: Thread? = null
+
+    /** 电台接收的消费者（挂在通道上，由通道的取数线程驱动）。 */
+    private var rxConsumer: AudioConsumer? = null
+    /** 当前挂着的通道 id。 */
+    private var tappedVfo = -1
+
+    /** 通道回调里复用的单声道缓冲。 */
+    private val mono = FloatArray(4096)
+
+    /** 麦克风通道累计帧数（收尾日志用）。 */
+    private var micFrames = 0L
     @Volatile private var rxRun = false
     private var decoder: SstvDecoder? = null
 
@@ -573,42 +589,24 @@ class SstvEngine(
 
         val dec = makeDecoder(RATE)
         decoder = dec
-
-        SdrNative.sstvTap(vfoId, true)
         rxRun = true
         _state.value = _state.value.copy(rxRunning = true, error = null)
 
-        var tapVfo = vfoId
-        rxThread = Thread({
-            val buf = ShortArray(PULL_FRAMES * 2)
-            val mono = FloatArray(PULL_FRAMES)
-            var pulled = 0L
-            var lastLevelAt = 0L
-            while (rxRun) {
-                // 用户换了通道：抽头跟着换，否则会一直解上一个频点的声音
-                val want = host.selectedVfoId()
-                if (want != null && want != tapVfo) {
-                    runCatching { SdrNative.sstvTap(tapVfo, false) }
-                    runCatching { SdrNative.sstvTap(want, true) }
-                    tapVfo = want
-                }
-                val frames = try {
-                    SdrNative.sstvPull(tapVfo, buf)
-                } catch (t: Throwable) {
-                    0
-                }
-                if (frames <= 0) {
-                    Thread.sleep(5)
-                    continue
-                }
+        // 走通用音频通道：SSTV 只是"电台通道"上的一个消费者。
+        // 以后要再加一个消费者（FT8 之类），不用动这里，也不用动 native。
+        rxConsumer = object : AudioConsumer {
+            override val name = "sstv-rx"
+            private var lastLevelAt = 0L
+
+            override fun onAudio(pcm: ShortArray, frames: Int) {
+                if (!rxRun) return
                 var peak = 0f
                 for (i in 0 until frames) {
-                    val v = buf[i * 2] / 32768f
+                    val v = pcm[i * 2] / 32768f
                     mono[i] = v
                     if (abs(v) > peak) peak = abs(v)
                 }
                 dec.feed(mono, frames)
-                pulled += frames
                 val now = System.currentTimeMillis()
                 if (now - lastLevelAt > 150) {
                     lastLevelAt = now
@@ -621,9 +619,34 @@ class SstvEngine(
                     pollAutoSave()
                 }
             }
-            runCatching { SdrNative.sstvTap(tapVfo, false) }
-            Log.i(TAG, "RX stop: $pulled frames")
-        }, "sstv-rx").apply { start() }
+        }.also { consumer ->
+            attachRadioConsumer(vfoId, consumer)
+        }
+    }
+
+    /** 把消费者挂到当前选中通道；用户换通道时由 [retargetRadioChannel] 迁移。 */
+    private fun attachRadioConsumer(vfoId: Int, consumer: AudioConsumer) {
+        val ch = ChannelHub.audio(ChannelSource.Vfo(vfoId)) {
+            VfoAudioBackend(vfoId, ChannelHub.TapId.SSTV)
+        }
+        ch.attach(consumer)
+        tappedVfo = vfoId
+    }
+
+    /**
+     * 用户在监听途中切了选中通道：把 SSTV 消费者迁到新通道。
+     *
+     * 以前是在取数循环里发现 `selectedVfoId` 变了就换抽头，现在通道层负责，
+     * 这里只需要在选中通道变化时调一次。
+     */
+    fun retargetRadioChannel() {
+        if (!_state.value.rxRunning) return
+        val want = host.selectedVfoId() ?: return
+        if (want == tappedVfo) return
+        val c = rxConsumer ?: return
+        ChannelHub.existing(ChannelSource.Vfo(tappedVfo))?.detach(c)
+        attachRadioConsumer(want, c)
+        Log.i(TAG, "RX 通道切换到 vfo=$want")
     }
 
     /**
@@ -634,14 +657,14 @@ class SstvEngine(
      */
     private fun startRxMic() {
         val raw = _state.value.rawMic
-        val rec = openMic(raw)
-        if (rec == null) {
+        val backend = MicAudioBackend(raw)
+        if (!backend.prepare()) {
             fail("麦克风打不开：检查录音权限，或换一台设备")
             return
         }
         // 按**实际**速率解码：设备给 44.1k 而我们按 48k 解释的话，
         // 1500 Hz 会变成 1378 Hz，VIS 与灰度全部错位——电平看着有，图就是出不来。
-        val rate = rec.sampleRate.takeIf { it > 0 } ?: RATE
+        val rate = backend.sampleRate
         val srcName = if (raw) "UNPROCESSED" else "MIC"
         val dec = makeDecoder(rate)
         decoder = dec
@@ -658,46 +681,31 @@ class SstvEngine(
         )
         Log.i(TAG, "RX(麦克风) start: $srcName @ $rate Hz")
 
-        rxThread = Thread({
-            val buf = FloatArray(MIC_CHUNK)
-            var total = 0L
-            var peak = 0f
-            var lastLevelAt = 0L
-            var lastLevelAt2 = 0L
-            while (rxRun) {
-                val n = try {
-                    rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
-                } catch (t: Throwable) {
-                    -1
-                }
-                if (n <= 0) {
-                    if (n < 0) break
-                    // 0 不一定是结束，可能只是这一拍没数据；空转会烧满一个核
-                    Thread.sleep(2)
-                    continue
-                }
+        // 麦克风也是通道：SSTV 只是挂在上面的消费者，和电台通道完全同构
+        val micBuf = FloatArray(4096)
+        rxConsumer = object : AudioConsumer {
+            override val name = "sstv-mic"
+            private var lastLevelAt = 0L
+            private var lastLevelAt2 = 0L
+            private var peak = 0f
+
+            override fun onAudio(pcm: ShortArray, frames: Int) {
+                if (!rxRun) return
+                backend.toFloat(pcm, frames, micBuf)
                 var blockPeak = 0f
-                for (i in 0 until n) {
-                    val a = abs(buf[i])
+                for (i in 0 until frames) {
+                    val a = abs(micBuf[i])
                     if (a > blockPeak) blockPeak = a
                 }
-                if (recordInput) {
-                    runCatching { micWav?.write(buf, n) }
-                }
-                // 原始样本直接进解码器，**不做任何增益**。
-                //
-                // 曾经在解码前加过自动增益（把 -30 dBFS 拉到 -6），结果反而解不出来：
-                // 安静时 AGC 顶到上限 ×64，信号一进来立刻削波，削出来的谐波正好盖掉
-                // VIS 头——同一段音频存成 WAV 离线解是好的，实时就是不行。
-                // 鉴频器对幅度本来就不敏感（-60 dBFS 都能解），增益纯属帮倒忙。
-                dec.feed(buf, n)
-                total += n
+                if (recordInput) runCatching { micWav?.write(micBuf, frames) }
+                // 原始样本直接进解码器，**不做任何增益**（见旧实现的踩坑记录）
+                dec.feed(micBuf, frames)
+                micFrames += frames
 
                 if (blockPeak > peak) peak = blockPeak
                 val now = System.currentTimeMillis()
                 if (BuildConfig.DEBUG && now - lastLevelAt > 1000) {
                     lastLevelAt = now
-                    // 排查用：解不出图时一眼看出是"没有同步脉冲"还是"脉冲有了但不认"
                     Log.i(
                         TAG, "rx: pulses=${dec.syncPulses} early=${dec.syncDroppedEarly} " +
                             "rows=${dec.rowsDone} mode=${dec.mode?.label} " +
@@ -719,18 +727,25 @@ class SstvEngine(
                     pollAutoSave()
                 }
             }
-            runCatching { rec.stop() }
-            runCatching { rec.release() }
-            val wav = micWav
-            micWav = null
-            runCatching { wav?.close() }
-            if (wav != null) {
-                micWavFile?.let { f -> publishMicRecording(f) }
-                micWavFile = null
-            }
-            _state.value = _state.value.copy(micRate = 0)
-            Log.i(TAG, "RX(麦克风) stop: $total frames")
-        }, "sstv-mic").apply { start() }
+        }.also { c ->
+            tappedVfo = -1        // 标记"当前是麦克风通道"
+            ChannelHub.audio(ChannelSource.Mic) { backend }.attach(c)
+        }
+    }
+
+    /** 麦克风通道收尾：关 WAV、发布录音、清状态。由 stopRx 调用。 */
+    private fun finishMicRx() {
+        val total = micFrames
+        micFrames = 0
+        val wav = micWav
+        micWav = null
+        runCatching { wav?.close() }
+        if (wav != null) {
+            micWavFile?.let { f -> publishMicRecording(f) }
+            micWavFile = null
+        }
+        _state.value = _state.value.copy(micRate = 0)
+        Log.i(TAG, "RX(麦克风) stop: $total frames")
     }
 
     /**
@@ -778,8 +793,19 @@ class SstvEngine(
     }
 
     fun stopRx() {
-        if (!_state.value.rxRunning && rxThread == null) return
+        if (!_state.value.rxRunning && rxThread == null && rxConsumer == null) return
         rxRun = false
+        val wasMic = tappedVfo < 0
+        rxConsumer?.let { c ->
+            if (wasMic) {
+                ChannelHub.existing(ChannelSource.Mic)?.detach(c)
+            } else {
+                ChannelHub.existing(ChannelSource.Vfo(tappedVfo))?.detach(c)
+            }
+        }
+        rxConsumer = null
+        tappedVfo = -1
+        if (wasMic) finishMicRx()
         rxThread?.join(800)
         rxThread = null
         decoder?.flush()
