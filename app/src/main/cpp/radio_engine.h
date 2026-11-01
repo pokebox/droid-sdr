@@ -53,6 +53,26 @@ enum DeempModeId {
     DEEMP_MODE_COUNT = 4
 };
 
+/**
+ * IQ 通道的消费者（对照 SDR++ 的 Sink）。
+ *
+ * 设备线程每收一块原始 IQ 就按槽位分发给所有消费者：IQ 录制、ADS-B、
+ * 以后要再加（比如 raw dump、其他解码器）只需占一个槽位，不用改设备线程。
+ *
+ * 回调跑在**设备线程**上，实现里不能阻塞。
+ */
+struct IqConsumer {
+    virtual ~IqConsumer() = default;
+    virtual void onIq(const float (*iq)[2], int count) = 0;
+};
+
+/** 消费者 id（与 Kotlin 侧 IqChannel.Consumer 对应）。 */
+enum IqConsumerId {
+    IQ_RECORD = 1,
+    IQ_ADSB = 2,
+    IQ_SLOT_COUNT = 4
+};
+
 struct VfoParams {
     int mode = DEMOD_NFM;
     double freqHz = 100000000.0;
@@ -359,6 +379,20 @@ private:
      */
     std::mutex _preMtx;
     std::vector<std::unique_ptr<Vfo>> _vfos;
+
+    /** IQ 消费者槽位：设备线程无锁遍历，注册/注销用原子指针。 */
+    std::atomic<IqConsumer*> _iqSlots[IQ_SLOT_COUNT]{};
+
+    /** 内置的两个 IQ 消费者。设备线程直接调它们，Kotlin 侧只负责挂/摘。 */
+    struct RecordIq : IqConsumer {
+        void onIq(const float (*iq)[2], int count) override;
+    };
+    struct AdsbIq : IqConsumer {
+        void onIq(const float (*iq)[2], int count) override;
+        uint32_t ticks = 0;      // 每秒打一次统计
+    };
+    RecordIq _recordIq;
+    AdsbIq _adsbIq;
     /**
      * 音频时间轴（已播出的帧序号）。各 VFO 链是独立线程，产出节奏不同，
      * 混音必须按"累计产出帧序号"对齐，否则同频的两条通道会错位成回声。

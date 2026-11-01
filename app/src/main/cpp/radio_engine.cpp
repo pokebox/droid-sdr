@@ -974,7 +974,6 @@ void Engine::stop() {
 void Engine::workerLoop() {
     auto& q = *_impl;
     std::vector<float> block((size_t)FEED_BLOCK * 2, 0.0f);
-    uint32_t _adsbTicks = 0;
     while (true) {
         int n = 0;
         {
@@ -994,21 +993,14 @@ void Engine::workerLoop() {
         }
         const float(*iqRaw)[2] = reinterpret_cast<const float(*)[2]>(block.data());
 
-        // 录制吃**原始**全带宽 IQ（不抽取、不去直流）：录下来的文件才能原样发回去，
-        // 也不会因为改了抽取比就让老文件与新文件的采样率对不上。
-        writeRecord(iqRaw, n);
-
-        // ADS-B 同样吃原始 IQ：1 Mbit/s 的 PPM 抽取后每比特不足一个样本。
-        // 放在抽取之前，与 Decimation 设置解耦。
-        if (_adsbOn.load()) {
-            _impl->adsb.process(reinterpret_cast<const float*>(iqRaw), n);
-            // 每秒打一次解调统计：候选数（前导码命中）为 0 说明根本没信号，
-            // 有候选但 decoded 为 0 才是解调/校验的问题。现场排查只能靠这一行。
-            if ((++_adsbTicks % 600) == 0) {
-                const auto s = _impl->adsb.stats();
-                LOGI("adsb: cand=%llu dec=%llu phase=%llu noise=%.1fdB peak=%.1fdB",
-                     (unsigned long long)s.candidates, (unsigned long long)s.decoded,
-                     (unsigned long long)s.phaseFixed, s.noiseDb, s.peakDb);
+        // IQ 通道：原始全带宽 IQ 按槽位分发给所有消费者。
+        //
+        // 放在抽取之前是为了让每个消费者拿到的都是原始速率：IQ 录制才能原样发回去，
+        // ADS-B 的 1 Mbit/s PPM 抽取后每比特也不足一个样本。
+        // 槽位是原子指针，设备线程遍历不加锁。
+        for (int k = 0; k < IQ_SLOT_COUNT; k++) {
+            if (auto* c = _iqSlots[k].load(std::memory_order_acquire)) {
+                c->onIq(iqRaw, n);
             }
         }
 
@@ -2186,11 +2178,13 @@ bool Engine::startRecord(const std::string& path) {
     }
     _recFrames.store(0);
     _recActive.store(true);
+    _iqSlots[IQ_RECORD - 1].store(&_recordIq, std::memory_order_release);
     LOGI("record start: %s @ %.0f Hz", path.c_str(), _sampleRate.load());
     return true;
 }
 
 void Engine::stopRecord() {
+    _iqSlots[IQ_RECORD - 1].store(nullptr, std::memory_order_release);
     if (!_recActive.exchange(false)) { return; }
     if (!_impl) { return; }
     FILE* f = nullptr;
@@ -2219,6 +2213,7 @@ void Engine::setAdsbEnabled(bool on) {
         _impl->adsb.configure(_sampleRate.load());
     }
     _adsbOn.store(on);
+    _iqSlots[IQ_ADSB - 1].store(on ? &_adsbIq : nullptr, std::memory_order_release);
     LOGI("adsb %s (sr=%.0f)", on ? "on" : "off", _sampleRate.load());
 }
 
@@ -2244,6 +2239,24 @@ std::string Engine::adsbStatsJson() {
                   (unsigned long long)s.badCrc,
                   s.noiseDb, s.peakDb, s.rateOk ? "true" : "false");
     return std::string(buf);
+}
+
+void Engine::RecordIq::onIq(const float (*iq)[2], int count) {
+    Engine::get().writeRecord(iq, count);
+}
+
+void Engine::AdsbIq::onIq(const float (*iq)[2], int count) {
+    Engine& e = Engine::get();
+    if (!e._impl) { return; }
+    e._impl->adsb.process(reinterpret_cast<const float*>(iq), count);
+    // 每秒打一次解调统计：候选数（前导码命中）为 0 说明根本没信号，
+    // 有候选但 decoded 为 0 才是解调/校验的问题。现场排查只能靠这一行。
+    if ((++ticks % 600) == 0) {
+        const auto s = e._impl->adsb.stats();
+        LOGI("adsb: cand=%llu dec=%llu phase=%llu noise=%.1fdB peak=%.1fdB",
+             (unsigned long long)s.candidates, (unsigned long long)s.decoded,
+             (unsigned long long)s.phaseFixed, s.noiseDb, s.peakDb);
+    }
 }
 
 void Engine::writeRecord(const float (*iq)[2], int count) {
