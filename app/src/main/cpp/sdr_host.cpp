@@ -128,6 +128,8 @@ static void applyRxFreq(int64_t logicalHz) {
         std::deque<float> pcm;        // 48k 单声道，已调理（预加重+AGC+限幅）的语音
         std::vector<int8_t> iq;       // 2M 交错 I/Q（int8），待发
         size_t iqR = 0;
+        /** 因为 IQ 队列空而被补零的样本数（诊断欠载用）。 */
+        std::atomic<long long> zeroFilled{0};
         double phase = 0.0;           // 载波相位
         double ipos = 0.0;            // 插值位置（相对 pcm 头）
         double auxPhase = 0.0;        // 19k 导频相位（38k/57k 由它倍频得到）
@@ -161,84 +163,142 @@ static void applyRxFreq(int64_t logicalHz) {
         const int block = 40000;          // 20ms
         const double wfm = 19000.0 / kOut; // 19k 每样本的相位增量（0..1 归一）
 
+        // 本地输入缓冲：一"块"最多吃掉 960 个 48k 样本，留一点余量给插值的分数位。
+        // 关键点是它**在锁外**使用：生成 20 ms IQ 要跑 40000 次 sin 查表，
+        // 一直握着锁的话，Java 的 pttPushRaw 和 libhackrf 的 TX 回调都得排队等它，
+        // 队列一空就补零——空中就是断续。锁里只留 memcpy 和几个下标。
+        float inBuf[1024];
+        std::vector<int8_t> chunk;
+        chunk.reserve((size_t)block * 2);
+
         while (g_ptt.on.load()) {
-            std::vector<int8_t> chunk;
+            int inN = 0;
+            int nOut = 0;
+            double frac = 0.0;
+            bool starved = false;
+            // 先看未播 IQ 有多深：worker 的产能远高于 2 MS/s，不卡住它就会把
+            // 整个 36 秒一次转完，pcm 队列永远是空的——上层拿 pcm.size 做流控就没意义了，
+            // 而且 native 那个 1 秒上限会把中段的音频直接丢掉（听感就是"跳了一段"）。
+            // 卡在 240 ms：既给 USB 回调留足余量，又让 pcm 成为真正的积压信号。
+            bool tooDeep = false;
+            {
+                std::lock_guard<std::mutex> lk(g_ptt.mtx);
+                const size_t unplayed = g_ptt.iq.size() > g_ptt.iqR
+                                        ? g_ptt.iq.size() - g_ptt.iqR : 0;
+                tooDeep = unplayed > 960000;   // 240 ms @ 2 MS/s，int8 交错 = 4 MB/s
+            }
+            if (tooDeep) {
+                // 睡在锁**外面**：握着锁睡等于把生产者和 USB 回调一起饿死，
+                // 那比不节流还糟（实测补零反而变多）。
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
             {
                 std::lock_guard<std::mutex> lk(g_ptt.mtx);
                 // 测试音不看麦克风：它的意义就是"链路能不能通"，麦克风坏了也得发得出去
-                if (g_ptt.pcm.size() < 2400 && !g_ptt.testTone) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(4));   // 50ms 就够，别攒太多（延迟）
-                    continue;
-                }
-                chunk.reserve((size_t)block * 2);
-                const Profile& p = g_ptt.profile;
-                const double k = p.fm ? (2.0 * M_PI * p.deviation / kOut) : 0.0;
-                const double pilotAmp = p.stereo ? 0.09 : 0.0;   // 导频占 9%（标准 8~10%）
-                const double toneInc = g_ptt.toneInc;
-                const float toneAmp = g_ptt.toneAmp;
-                const bool testTone = g_ptt.testTone;
-                const double testInc = 1000.0 / kOut;            // 1 kHz
-
-                for (int n = 0; n < block; n++) {
-                    size_t i0 = (size_t)g_ptt.ipos;
-                    float v = 0.0f;
-                    if (i0 + 1 < g_ptt.pcm.size()) {
-                        const float frac = (float)(g_ptt.ipos - (double)i0);
-                        const float a = g_ptt.pcm[i0];
-                        const float b = g_ptt.pcm[i0 + 1];
-                        v = a + (b - a) * frac;
-                        g_ptt.ipos += step;
-                    }
-                    float x;
-                    if (testTone) {
-                        // 调试用：不经过麦克风，直接发 1kHz 单音（70% 频偏）。
-                        // 对讲机听不到"嘟——"就是链路问题（频率/亚音/模式），
-                        // 听得见就说明链路通，问题在麦克风或语音调理。
-                        g_ptt.testPhase += testInc;
-                        if (g_ptt.testPhase >= 1.0) { g_ptt.testPhase -= 1.0; }
-                        x = 0.7f * g_sin.at(g_ptt.testPhase);
-                    } else if (p.stereo) {
-                        // 手机只有一个麦克风，L == R，所以 38k 差信号为 0；
-                        // 但导频照发，接收端才会切到立体声模式（两声道内容相同）
-                        g_ptt.auxPhase += wfm;
-                        if (g_ptt.auxPhase >= 1.0) { g_ptt.auxPhase -= 1.0; }
-                        const float pilot = g_sin.at(g_ptt.auxPhase);
-                        x = v * (1.0f - pilotAmp) + pilotAmp * pilot;
+                //
+                // 门槛 480(=10ms)：定得高（原来 2400=50ms）会在"其实还有 20ms 余量"时
+                // 干脆一个块都不做，那段时间 IQ 队列只出不进，只能补零。
+                if (g_ptt.testTone) {
+                    nOut = block;
+                } else if (g_ptt.pcm.size() < 480) {
+                    starved = true;
+                } else {
+                    const size_t base = (size_t)g_ptt.ipos;
+                    const size_t avail = g_ptt.pcm.size() - base;
+                    inN = (int)std::min((size_t)1024, avail);
+                    frac = g_ptt.ipos - (double)base;
+                    // 这段输入最多能产出多少个输出样本
+                    nOut = (int)(((double)(inN - 1) - frac) / step) + 1;
+                    if (nOut > block) { nOut = block; }
+                    if (nOut <= 0) {
+                        starved = true;
                     } else {
-                        x = v;
+                        for (int i = 0; i < inN; i++) { inBuf[i] = g_ptt.pcm[base + i]; }
+                        // 下标和队头清理都在锁内定死，锁外只读 inBuf
+                        g_ptt.ipos += (double)nOut * step;
+                        const size_t consumed = (size_t)g_ptt.ipos;
+                        if (consumed > 2400) {
+                            g_ptt.pcm.erase(g_ptt.pcm.begin(),
+                                            g_ptt.pcm.begin() + (long)consumed);
+                            g_ptt.ipos -= (double)consumed;
+                        }
                     }
-                    // 亚音单独叠在最后：测试音也**必须**带亚音，否则对讲机照样静音，
-                    // 这个诊断就白做了（它是 67~250Hz，在语音带通 300Hz 之外，互不干扰）。
-                    if (toneAmp > 0.0f) {
-                        g_ptt.tonePhase += toneInc;
-                        if (g_ptt.tonePhase >= 1.0) { g_ptt.tonePhase -= 1.0; }
-                        x = x * (1.0f - toneAmp) + toneAmp * g_sin.at(g_ptt.tonePhase);
-                    }
+                }
+            }
+            if (starved) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
 
-                    float ii, qq;
-                    if (p.fm) {
-                        g_ptt.phase += k * x;
-                        if (g_ptt.phase > 2.0 * M_PI) { g_ptt.phase -= 2.0 * M_PI; }
-                        if (g_ptt.phase < 0.0) { g_ptt.phase += 2.0 * M_PI; }
-                        const double ph = g_ptt.phase / (2.0 * M_PI);
-                        ii = g_sin.at(ph + 0.25);      // cos = sin(θ+π/2)
-                        qq = g_sin.at(ph);
-                    } else {
-                        ii = 1.0f + p.amDepth * x;
-                        qq = 0.0f;
+            chunk.clear();
+            const Profile& p = g_ptt.profile;
+            const double k = p.fm ? (2.0 * M_PI * p.deviation / kOut) : 0.0;
+            const double pilotAmp = p.stereo ? 0.09 : 0.0;   // 导频占 9%（标准 8~10%）
+            const double toneInc = g_ptt.toneInc;
+            const float toneAmp = g_ptt.toneAmp;
+            const bool testTone = g_ptt.testTone;
+            const double testInc = 1000.0 / kOut;            // 1 kHz
+            double ip = frac;
+
+            for (int n = 0; n < nOut; n++) {
+                float v = 0.0f;
+                if (!testTone && inN >= 2) {
+                    const int i0 = (int)ip;
+                    if (i0 >= 0 && i0 + 1 < inN) {
+                        const float a = inBuf[i0];
+                        const float b = inBuf[i0 + 1];
+                        v = a + (b - a) * (float)(ip - (double)i0);
                     }
-                    int vi = (int)(ii * 100.0f);
-                    int vq = (int)(qq * 100.0f);
-                    chunk.push_back((int8_t)(vi > 127 ? 127 : (vi < -127 ? -127 : vi)));
-                    chunk.push_back((int8_t)(vq > 127 ? 127 : (vq < -127 ? -127 : vq)));
+                }
+                ip += step;
+
+                float x;
+                if (testTone) {
+                    // 调试用：不经过麦克风，直接发 1kHz 单音（70% 频偏）。
+                    // 对讲机听不到"嘟——"就是链路问题（频率/亚音/模式），
+                    // 听得见就说明链路通，问题在麦克风或语音调理。
+                    g_ptt.testPhase += testInc;
+                    if (g_ptt.testPhase >= 1.0) { g_ptt.testPhase -= 1.0; }
+                    x = 0.7f * g_sin.at(g_ptt.testPhase);
+                } else if (p.stereo) {
+                    // 手机只有一个麦克风，L == R，所以 38k 差信号为 0；
+                    // 但导频照发，接收端才会切到立体声模式（两声道内容相同）
+                    g_ptt.auxPhase += wfm;
+                    if (g_ptt.auxPhase >= 1.0) { g_ptt.auxPhase -= 1.0; }
+                    const float pilot = g_sin.at(g_ptt.auxPhase);
+                    x = v * (1.0f - pilotAmp) + pilotAmp * pilot;
+                } else {
+                    x = v;
+                }
+                // 亚音单独叠在最后：测试音也**必须**带亚音，否则对讲机照样静音，
+                // 这个诊断就白做了（它是 67~250Hz，在语音带通 300Hz 之外，互不干扰）。
+                if (toneAmp > 0.0f) {
+                    g_ptt.tonePhase += toneInc;
+                    if (g_ptt.tonePhase >= 1.0) { g_ptt.tonePhase -= 1.0; }
+                    x = x * (1.0f - toneAmp) + toneAmp * g_sin.at(g_ptt.tonePhase);
                 }
 
-                const size_t consumed = (size_t)g_ptt.ipos;
-                if (consumed > 2400) {
-                    g_ptt.pcm.erase(g_ptt.pcm.begin(), g_ptt.pcm.begin() + (long)consumed);
-                    g_ptt.ipos -= (double)consumed;
+                float ii, qq;
+                if (p.fm) {
+                    g_ptt.phase += k * x;
+                    if (g_ptt.phase > 2.0 * M_PI) { g_ptt.phase -= 2.0 * M_PI; }
+                    if (g_ptt.phase < 0.0) { g_ptt.phase += 2.0 * M_PI; }
+                    const double ph = g_ptt.phase / (2.0 * M_PI);
+                    ii = g_sin.at(ph + 0.25);      // cos = sin(θ+π/2)
+                    qq = g_sin.at(ph);
+                } else {
+                    ii = 1.0f + p.amDepth * x;
+                    qq = 0.0f;
                 }
+                int vi = (int)(ii * 100.0f);
+                int vq = (int)(qq * 100.0f);
+                chunk.push_back((int8_t)(vi > 127 ? 127 : (vi < -127 ? -127 : vi)));
+                chunk.push_back((int8_t)(vq > 127 ? 127 : (vq < -127 ? -127 : vq)));
+            }
 
+            {
+                std::lock_guard<std::mutex> lk(g_ptt.mtx);
                 const size_t capIq = 2000000 / 2 * 2;   // 400ms 上限
                 if (g_ptt.iq.size() > capIq && g_ptt.iqR > 0) {
                     g_ptt.iq.erase(g_ptt.iq.begin(), g_ptt.iq.begin() + (long)g_ptt.iqR);
@@ -251,17 +311,20 @@ static void applyRxFreq(int64_t logicalHz) {
 
     int pttTxCallback(hackrf_transfer* t) {
         if (!g_ptt.on.load()) { return -1; }
-        size_t need = (size_t)t->buffer_length;
-        size_t avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
-        size_t n = need < avail ? need : avail;
+        const size_t need = (size_t)t->buffer_length;
+        size_t n = 0;
         {
             std::lock_guard<std::mutex> lk(g_ptt.mtx);
-            avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
+            const size_t avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
             n = need < avail ? need : avail;
             if (n > 0) { memcpy(t->buffer, g_ptt.iq.data() + g_ptt.iqR, n); }
             g_ptt.iqR += n;
         }
-        if (n < need) { memset(t->buffer + n, 0, need - n); }
+        if (n < need) {
+            // 队列空了：只能补零，但这是**可听的断续**，必须记下来
+            memset(t->buffer + n, 0, need - n);
+            g_ptt.zeroFilled.fetch_add((long long)(need - n), std::memory_order_relaxed);
+        }
         return 0;
     }
 
@@ -488,6 +551,10 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         std::lock_guard<std::mutex> lk(g_ptt.mtx);
         g_ptt.pcm.clear();
         g_ptt.iq.clear();
+        // 一次性留够：IQ 队列 400ms 上限 2 MB，再加两个 20ms 块。
+        // 不预留的话，append 时 vector 扩容要在持锁状态下 memcpy 上兆字节，
+        // hackrf 的 TX 回调会被卡住，一样是欠载。
+        g_ptt.iq.reserve(2000000 + 2 * 40000 * 2);
         g_ptt.iqR = 0;
         g_ptt.phase = 0.0;
         g_ptt.ipos = 0.0;
@@ -595,7 +662,15 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttPushRaw(
         for (int i = 0; i < n; i++) { g_ptt.pcm.push_back(softLimit(tmp[i])); }
         done += n;
     }
-    while (g_ptt.pcm.size() > 48000) { g_ptt.pcm.pop_front(); }
+    // 超上限时宁可不要**新来的**：丢队头等于把时间轴剪掉一段，SSTV 的行同步立刻错乱
+    // （接收端看到的是"图像突然跳过几行"）；丢尾部只是最后几行没发出去。
+    while (g_ptt.pcm.size() > 48000) { g_ptt.pcm.pop_back(); }
+}
+
+/** 因 IQ 队列空而补零的样本数（只增不减，调用方算差值）。 */
+JNIEXPORT jlong JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_pttZeroFilled(JNIEnv*, jobject) {
+    return (jlong)g_ptt.zeroFilled.load(std::memory_order_relaxed);
 }
 
 /** 发射队列里还没播出去的样本数（SSTV 收尾时要等它放完再停）。 */
@@ -615,6 +690,10 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
         std::lock_guard<std::mutex> lk(g_ptt.mtx);
         g_ptt.pcm.clear();
         g_ptt.iq.clear();
+        // 一次性留够：IQ 队列 400ms 上限 2 MB，再加两个 20ms 块。
+        // 不预留的话，append 时 vector 扩容要在持锁状态下 memcpy 上兆字节，
+        // hackrf 的 TX 回调会被卡住，一样是欠载。
+        g_ptt.iq.reserve(2000000 + 2 * 40000 * 2);
         g_ptt.iqR = 0;
     }
     // 恢复接收：频率和采样率都还原成通话前的值

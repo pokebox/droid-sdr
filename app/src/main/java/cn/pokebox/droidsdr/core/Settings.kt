@@ -264,6 +264,30 @@ class Settings(context: Context) {
         get() = sp.getFloat("sstvSpkGain", 0.9f).coerceIn(0.2f, 1f)
         set(v) = sp.edit().putFloat("sstvSpkGain", v.coerceIn(0.2f, 1f)).apply()
 
+    /**
+     * 持续解码：不等 VIS，按当前模式一直解。
+     *
+     * 默认关（只在收到 VIS 时解码），因为这是最不容易出错的行为；
+     * 半途开始听、或者前导码被噪声吃掉时才需要打开。
+     */
+    var sstvFreeRun: Boolean
+        get() = sp.getBoolean("sstvFreeRun", false)
+        set(v) = sp.edit().putBoolean("sstvFreeRun", v).apply()
+
+    /**
+     * 自动识别模式：按同步脉冲宽度分档 + 行间隔统计反推。
+     *
+     * 默认开。它和"持续解码"是两件事：这个负责认出是哪个模式，那个负责认不出也先解。
+     */
+    var sstvAutoDetect: Boolean
+        get() = sp.getBoolean("sstvAutoDetect", true)
+        set(v) = sp.edit().putBoolean("sstvAutoDetect", v).apply()
+
+    /** 收完一幅自动存到 Music/droidSDR/SSTV。 */
+    var sstvAutoSave: Boolean
+        get() = sp.getBoolean("sstvAutoSave", false)
+        set(v) = sp.edit().putBoolean("sstvAutoSave", v).apply()
+
     var colormap: String
         get() = sp.getString("colormap", "turbo") ?: "turbo"
         set(v) = sp.edit().putString("colormap", v).apply()

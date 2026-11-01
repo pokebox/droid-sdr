@@ -151,6 +151,14 @@ object SdrNative {
     /** 发射队列里还没播出去的样本数。 */
     external fun pttQueued(): Int
 
+    /**
+     * 因 IQ 队列空而被补零的样本数（只增不减，调用方算差值）。
+     *
+     * 补零 = 这一刻没有调制信号发出去，接收端听到的就是"断一下"。
+     * 实时发射时盯住它的增量，就能判断断续到底出在供数还是别处。
+     */
+    external fun pttZeroFilled(): Long
+
     /** 发射过程中改音量：AGC 在几十毫秒内跟到新目标。 */
     external fun pttSetLevel(level: Int)
 

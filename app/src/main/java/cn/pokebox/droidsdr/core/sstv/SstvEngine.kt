@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.core.RecordStorage
 import cn.pokebox.droidsdr.core.SdrNative
 import cn.pokebox.droidsdr.core.Settings
@@ -59,6 +60,24 @@ data class SstvUiState(
     val rxMode: SstvMode? = null,
     val rxRows: Int = 0,
     val rxLevel: Float = 0f,
+
+    /**
+     * 持续解码：不等 VIS，按 [mode] 一直解。
+     *
+     * 关掉时只在收到 VIS 时解码（最稳）；打开时半途开始听也能把后面的行解出来。
+     */
+    val freeRun: Boolean = false,
+
+    /**
+     * 自动识别模式：按同步脉冲宽度分档 + 行间隔统计反推。
+     *
+     * 和 [freeRun] 是两件独立的事：自动识别负责"认出是哪个模式"，
+     * 持续解码负责"认不出也先按选定的模式解"。
+     */
+    val autoDetect: Boolean = true,
+
+    /** 收完一幅就自动存到 Music/droidSDR/SSTV。 */
+    val autoSave: Boolean = false,
 
     /** 麦克风实际采样率（0 = 没在采集）：与 48k 不同时必须按实际值解码。 */
     val micRate: Int = 0,
@@ -129,11 +148,22 @@ class SstvEngine(
         private const val TAG = "SstvEngine"
         private const val RATE = 48_000
 
-        /** 一次推给 native 的量（100 ms）。 */
-        private const val TX_CHUNK = 4_800
+        /**
+         * 一次推给 native 的量（20 ms）。
+         *
+         * 用小块不是因为 JNI 开销（一次 960 个 float 的拷贝只有几微秒），
+         * 而是块越大、队列深度波动越大：100 ms 一块时队列在 20~180 ms 之间跳，
+         * 一跌到 native 的下限就断流，空中就是"断续"。
+         */
+        private const val TX_CHUNK = 960
 
-        /** 发射时允许领先播放进度的量：太小会断，太大会被 native 的 1 s 上限丢掉。 */
-        private const val TX_LEAD_SAMPLES = 9_600L
+        /**
+         * 让 native 里始终囤着这么多未播样本（240 ms）。
+         *
+         * 这是唯一需要盯的数：native 的 IQ 队列空一次，接收端就丢一段同步。
+         * 400 ms 足够吃掉一次 GC 或调度的抖动，又远低于 native 那边 1 s 的硬上限。
+         */
+        private const val TX_QUEUE_HIGH = 11_520
 
         private const val PULL_FRAMES = 3_840
 
@@ -149,7 +179,10 @@ class SstvEngine(
             txRoute = prefs.sstvTxRoute,
             spkGain = prefs.sstvSpkGain,
             loopback = prefs.sstvLoopback,
-            rawMic = prefs.sstvRawMic
+            rawMic = prefs.sstvRawMic,
+            freeRun = prefs.sstvFreeRun,
+            autoDetect = prefs.sstvAutoDetect,
+            autoSave = prefs.sstvAutoSave
         )
     )
     val state: StateFlow<SstvUiState> = _state.asStateFlow()
@@ -171,6 +204,13 @@ class SstvEngine(
     private var micWav: SstvWav.Writer? = null
     private var micWavFile: File? = null
 
+    // 自动保存
+    /** 最近一次"行数有变化"的时刻；连续 3 秒不长就当作这幅解完了。 */
+    private var lastGrowAt = 0L
+    private var lastGrowRows = 0
+    /** 这一幅已经存过了，别重复存。 */
+    private var autoSaved = false
+
     // ---------------------------------------------------------------- 选图
 
     fun setMode(mode: SstvMode) {
@@ -179,6 +219,39 @@ class SstvEngine(
         // 换模式要把图重新适配到新尺寸：320×256 与 800×616 的黑边不一样
         val img = st.image?.let { SstvImage.fit(it.argb, it.width, it.height, mode.width, mode.height) }
         _state.value = withPreview(st.copy(mode = mode, image = img))
+        // 持续解码时换模式要立刻生效，否则用户选了新模式还在用旧模式解
+        decoder?.setFallback(mode)
+    }
+
+    /**
+     * 持续解码开关。正在监听时改，立刻生效（解码器会重新起一张图）。
+     */
+    fun setFreeRun(on: Boolean) {
+        if (_state.value.freeRun == on) return
+        val st = _state.value.copy(freeRun = on, error = null)
+        _state.value = st
+        prefs.sstvFreeRun = on
+        decoder?.configure(on, st.autoDetect, st.mode)
+    }
+
+    /**
+     * 自动识别开关。正在监听时改，立刻生效。
+     *
+     * 关掉后不再按同步宽度/间隔改判，画面保持当前模式继续解。
+     */
+    fun setAutoDetect(on: Boolean) {
+        if (_state.value.autoDetect == on) return
+        val st = _state.value.copy(autoDetect = on, error = null)
+        _state.value = st
+        prefs.sstvAutoDetect = on
+        decoder?.configure(st.freeRun, on, st.mode)
+    }
+
+    /** 收完自动存图。 */
+    fun setAutoSave(on: Boolean) {
+        if (_state.value.autoSave == on) return
+        _state.value = _state.value.copy(autoSave = on)
+        prefs.sstvAutoSave = on
     }
 
     fun setImage(bmp: Bitmap) {
@@ -288,21 +361,25 @@ class SstvEngine(
             val started = System.currentTimeMillis()
             var pushed = 0L
             var lastReport = 0L
+            var lastZero = 0L
             try {
                 while (!txCancel) {
+                    // 以 native 的实际积压为准来供料，**不要**按墙钟算节拍。
+                    //
+                    // 旧写法是"pushed 领先 elapsed*48k 多少就睡多少"：Thread.sleep 一超时
+                    // （Android 上很常见），节拍就永久落后，实测每秒只喂 38.4k 而不是 48k，
+                    // 队列被越吃越浅，跌到 native 的下限就断流——听感就是断断续续，
+                    // 而接收端每一次断流都丢掉一段行同步，整幅图解不出来。
+                    // 改成看队列：不够就立刻补，够了就歇 5 ms，供多少由真实消费速度决定。
+                    if (SdrNative.pttQueued() >= TX_QUEUE_HIGH) {
+                        Thread.sleep(5)
+                        continue
+                    }
                     val n = enc.read(buf, buf.size)
                     if (n <= 0) break
                     SdrNative.pttPushRaw(buf, n)
                     pushed += n
-
-                    // 用墙钟给 native 喂料：pushed 领先播放位置一点点即可，
-                    // 喂太多会被 native 的 1 秒上限截断（听感是"中间吞字"）。
                     val elapsedMs = System.currentTimeMillis() - started
-                    val target = elapsedMs * RATE / 1000 + TX_LEAD_SAMPLES
-                    if (pushed > target) {
-                        val sleepMs = (pushed - target) * 1000 / RATE
-                        if (sleepMs > 0) Thread.sleep(sleepMs)
-                    }
                     if (System.currentTimeMillis() - lastReport > 500) {
                         lastReport = System.currentTimeMillis()
                         val p = pushed.toFloat() / enc.totalSamples
@@ -310,6 +387,14 @@ class SstvEngine(
                             txProgress = p.coerceIn(0f, 1f),
                             txSeconds = (elapsedMs / 1000).toInt()
                         )
+                        if (BuildConfig.DEBUG) {
+                            val zero = runCatching { SdrNative.pttZeroFilled() }.getOrDefault(0L)
+                            Log.i(
+                                TAG, "tx: queued=${SdrNative.pttQueued()} " +
+                                    "zero+${zero - lastZero} (总 $zero) pushed=$pushed"
+                            )
+                            lastZero = zero
+                        }
                     }
                 }
                 if (!txCancel) {
@@ -391,6 +476,7 @@ class SstvEngine(
             val started = System.currentTimeMillis()
             var pushed = 0L
             var lastReport = 0L
+            var lastZero = 0L
             try {
                 while (!txCancel) {
                     val n = enc.read(buf, buf.size)
@@ -446,12 +532,24 @@ class SstvEngine(
         if (_state.value.rxRoute == SstvRoute.SOUND) startRxMic() else startRxRadio()
     }
 
+    /**
+     * 新建实时接收用的解码器，并把面板上的两个开关配好。
+     *
+     * 电台和麦克风两条通路都走这里，否则"持续解码"只在其中一条生效，
+     * 换个通路行为就变了。（WAV 是离线解码，另有 VIS → 强制模式两遍的流程。）
+     */
+    private fun makeDecoder(rate: Int): SstvDecoder {
+        val st = _state.value
+        return SstvDecoder(rate, imageListener())
+            .apply { configure(st.freeRun, st.autoDetect, st.mode) }
+    }
+
     /** 走 HackRF：解当前选中通道的音频（静噪之后、音量之前）。 */
     private fun startRxRadio() {
         if (!SdrNative.available) { fail("native 库不可用"); return }
         val vfoId = host.selectedVfoId() ?: run { fail("先选中一个通道"); return }
 
-        val dec = SstvDecoder(RATE, imageListener())
+        val dec = makeDecoder(RATE)
         decoder = dec
 
         SdrNative.sstvTap(vfoId, true)
@@ -493,6 +591,7 @@ class SstvEngine(
                 if (now - lastLevelAt > 150) {
                     lastLevelAt = now
                     _state.value = _state.value.copy(rxLevel = meterOf(peak))
+                    pollAutoSave()
                 }
             }
             runCatching { SdrNative.sstvTap(tapVfo, false) }
@@ -517,7 +616,7 @@ class SstvEngine(
         // 1500 Hz 会变成 1378 Hz，VIS 与灰度全部错位——电平看着有，图就是出不来。
         val rate = rec.sampleRate.takeIf { it > 0 } ?: RATE
         val srcName = if (raw) "UNPROCESSED" else "MIC"
-        val dec = SstvDecoder(rate, imageListener())
+        val dec = makeDecoder(rate)
         decoder = dec
         rxRun = true
         val recordInput = _state.value.recMic
@@ -537,6 +636,7 @@ class SstvEngine(
             var total = 0L
             var peak = 0f
             var lastLevelAt = 0L
+            var lastLevelAt2 = 0L
             while (rxRun) {
                 val n = try {
                     rec.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
@@ -568,13 +668,23 @@ class SstvEngine(
 
                 if (blockPeak > peak) peak = blockPeak
                 val now = System.currentTimeMillis()
-                if (now - lastLevelAt > 100) {
+                if (BuildConfig.DEBUG && now - lastLevelAt > 1000) {
                     lastLevelAt = now
+                    // 排查用：解不出图时一眼看出是"没有同步脉冲"还是"脉冲有了但不认"
+                    Log.i(
+                        TAG, "rx: pulses=${dec.syncPulses} early=${dec.syncDroppedEarly} " +
+                            "rows=${dec.rowsDone} mode=${dec.mode?.label} " +
+                            "vis=${dec.modeConfirmed} w=${"%.1f".format(dec.lastSyncWidthMs)}"
+                    )
+                }
+                if (now - lastLevelAt2 > 100) {
+                    lastLevelAt2 = now
                     _state.value = _state.value.copy(
                         rxLevel = meterOf(peak),
                         micDbfs = dbfsOf(peak)
                     )
                     peak = 0f
+                    pollAutoSave()
                 }
             }
             runCatching { rec.stop() }
@@ -642,6 +752,12 @@ class SstvEngine(
         rxThread = null
         decoder?.flush()
         decoder = null
+        // 停止接收时也要补一次自动保存：pollAutoSave 是在采集循环里轮询的，
+        // 循环一停就再也不会跑。收了一半（比如 179/256）就点停止的话，
+        // 之前那张图会永远不落盘——而这恰恰是"中途加入"最常见的收尾方式。
+        if (_state.value.autoSave && !autoSaved && rxPaintedRows > 0) {
+            _state.value.rxMode?.let { autoSaveNow(it) }
+        }
         _state.value = _state.value.copy(rxRunning = false)
     }
 
@@ -782,6 +898,9 @@ class SstvEngine(
         override fun onMode(mode: SstvMode, image: SstvImage) {
             rxBitmap = Bitmap.createBitmap(mode.width, mode.height, Bitmap.Config.ARGB_8888)
             rxPaintedRows = 0
+            autoSaved = false
+            lastGrowRows = 0
+            lastGrowAt = System.currentTimeMillis()
             _state.value = _state.value.copy(
                 rxMode = mode, rxImage = rxBitmap, rxRows = 0,
                 rxVersion = _state.value.rxVersion + 1, mode = mode
@@ -797,6 +916,8 @@ class SstvEngine(
                 bmp.setPixels(image.argb, from * mode.width, mode.width, 0, from, mode.width, rows - from)
             }
             rxPaintedRows = rows
+            lastGrowRows = rows
+            lastGrowAt = System.currentTimeMillis()
             // 电平不在这里更新：解码进度几秒才来一次，而"对准麦克风"需要 10 Hz 的反馈，
             // 见两条采集循环里的电平计算。
             _state.value = _state.value.copy(
@@ -809,7 +930,47 @@ class SstvEngine(
             _state.value = _state.value.copy(
                 rxRows = mode.height, rxVersion = _state.value.rxVersion + 1
             )
+            autoSaveNow(mode)
         }
+    }
+
+    /**
+     * 自动保存当前这一幅（如果开着、且还没存过）。
+     *
+     * 触发有两处：解满 240 行（[onComplete]），以及"行数 3 秒没再增长"（见 [pollAutoSave]）。
+     * 后者是必需的——从空中收到 237/240 太常见了（开局晚了几百毫秒、或者末行被静噪吃掉），
+     * 只认"满行"的话用户会觉得自动保存根本不工作。
+     */
+    private fun autoSaveNow(mode: SstvMode) {
+        if (!_state.value.autoSave || autoSaved) return
+        val bmp = rxBitmap ?: return
+        if (rxPaintedRows <= 0) return
+        autoSaved = true
+        val name = "sstv_${mode.id}_" +
+            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
+        scope.launch(Dispatchers.IO) {
+            val where = runCatching { saveToShared("droidSDR/SSTV", name, bmp) }
+                .onFailure { Log.w(TAG, "自动保存失败: ${it.message}") }
+                .getOrNull()
+            if (where != null) {
+                Log.i(TAG, "自动保存: $where (${rxPaintedRows}/${mode.height})")
+                _state.value = _state.value.copy(message = "已存 $where")
+            } else {
+                Log.w(TAG, "自动保存返回空（MediaStore 拒绝了？）")
+                _state.value = _state.value.copy(error = "自动保存失败")
+            }
+        }    }
+
+    /** 采集循环里每 0.5 秒调一次：画面不再增长就当作收完了。 */
+    private fun pollAutoSave() {
+        val st = _state.value
+        if (!st.autoSave || autoSaved) return
+        val mode = st.rxMode ?: return
+        if (lastGrowRows <= 0) return
+        // 慢模式一行要 1 秒多，静音判定跟着行长走，不能一律 3 秒
+        val quietMs = maxOf(3000L, (mode.lineMs * 2.5).toLong())
+        if (System.currentTimeMillis() - lastGrowAt < quietMs) return
+        autoSaveNow(mode)
     }
 
     /** 把收到的图存到相册（Pictures/droidSDR）。返回给用户看的说明。 */
@@ -824,6 +985,65 @@ class SstvEngine(
             error = if (ok) null else "保存失败"
         )
         return if (ok) name else null
+    }
+
+    /**
+     * 存到共享目录：`Pictures/droidSDR/<subDir>`。
+     *
+     * 本来想跟着导出的 WAV 放到 `Music/droidSDR/SSTV`，让图和音频在一个树里，
+     * 但 Android 不允许：普通 App 往 `Music/` 下写**图片数据**会被 MediaProvider 挡掉
+     * （`MediaStore.Images` 直接 insert 返回 null；换 `MediaStore.Files` 建记录能过，
+     * 但 `openOutputStream` 写不进去。用 adb shell 能写是因为 shell 有特权）。
+     * 所以图片照平台的规矩落在 Pictures 下，和音频目录同名、结构一致：
+     *
+     *   Music/droidSDR/xxx.wav            导出的发射音频
+     *   Pictures/droidSDR/SSTV/xxx.png    自动保存的接收图像
+     */
+    private fun saveToShared(subDir: String, name: String, bmp: Bitmap): String? {
+        if (Build.VERSION.SDK_INT >= 29) {
+            return saveVia(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                "${Environment.DIRECTORY_PICTURES}/$subDir", name, bmp
+            )
+        }
+        // Android 8/9 没有 RELATIVE_PATH：先写 app 外部目录，再交给系统扫描
+        val dir = File(ctx.getExternalFilesDir(Environment.DIRECTORY_PICTURES), subDir).apply { mkdirs() }
+        val f = File(dir, name)
+        val ok = runCatching {
+            f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }.getOrDefault(false)
+        if (!ok) return null
+        notifyMedia(f)
+        return f.absolutePath
+    }
+
+    /** 往指定集合插一条图片记录并写入数据，成功返回给人看的路径。 */
+    private fun saveVia(collection: Uri, relPath: String, name: String, bmp: Bitmap): String? {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = runCatching { ctx.contentResolver.insert(collection, values) }.getOrNull()
+        if (uri == null) {
+            Log.w(TAG, "insert 被拒：$collection $relPath")
+            return null
+        }
+        val err = runCatching {
+            ctx.contentResolver.openOutputStream(uri)?.use {
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+            } ?: false
+        }.getOrNull()
+        if (err != true) {
+            // 半成品留在相册里比不存更糟
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            Log.w(TAG, "写入失败：$relPath/$name")
+            return null
+        }
+        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+        ctx.contentResolver.update(uri, done, null, null)
+        return "$relPath/$name"
     }
 
     private fun saveBitmap(bmp: Bitmap, name: String): Boolean {

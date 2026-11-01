@@ -149,7 +149,8 @@ fun SstvPanel(
             Box {
                 SmallChip(
                     "${s.mode.label} · ${formatDuration(s.mode.imageMs / 1000.0)}",
-                    enabled = !s.txRunning && !s.rxRunning
+                    // 持续解码时选的就是"按哪个模式硬解"，监听途中也允许改
+                    enabled = !s.txRunning && (!s.rxRunning || s.freeRun)
                 ) { menuOpen = true }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     SstvMode.all.forEach { m ->
@@ -255,6 +256,20 @@ fun SstvPanel(
                 controller.sstv.setRxRoute(if (sdr) SstvRoute.SDR else SstvRoute.SOUND)
             }
         }
+        Spacer(Modifier.height(6.dp))
+        // 三个开关各管一件事：认不认 VIS、认不认得出模式、要不要自动存
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            SmallChip(if (s.freeRun) "持续解·开" else "持续解") {
+                controller.sstv.setFreeRun(!s.freeRun)
+            }
+            SmallChip(if (s.autoDetect) "自动识·开" else "自动识") {
+                controller.sstv.setAutoDetect(!s.autoDetect)
+            }
+            SmallChip(if (s.autoSave) "自动存·开" else "自动存") {
+                controller.sstv.setAutoSave(!s.autoSave)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionChip(

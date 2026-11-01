@@ -49,8 +49,8 @@ android {
         applicationId = "cn.pokebox.droidsdr"
         minSdk = 26
         targetSdk = 35
-        versionCode = 111
-        versionName = "1.1.7"
+        versionCode = 112
+        versionName = "1.1.8"
 
         ndk {
             // 依赖 kit 只提供 arm64-v8a，其余 ABI 构建必然失败
