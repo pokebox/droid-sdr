@@ -78,6 +78,7 @@ import cn.pokebox.droidsdr.ui.panel.FftPanel
 import cn.pokebox.droidsdr.ui.panel.FrequencyHeader
 import cn.pokebox.droidsdr.ui.panel.ScannerPanel
 import cn.pokebox.droidsdr.ui.panel.RecordPanel
+import cn.pokebox.droidsdr.ui.panel.ChannelPanel
 import cn.pokebox.droidsdr.ui.panel.SstvPanel
 import cn.pokebox.droidsdr.ui.panel.LocalChannelEditable
 import cn.pokebox.droidsdr.ui.panel.VfoPanel
@@ -481,7 +482,7 @@ private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
 
     // 六个功能模块。用 ScrollableTabRow：360dp 的屏上六个等分只剩 60dp 一格，
     // "ADS-B" 会被截成 "ADS…"，滚动式至少能完整显示当前项。
-    val tabs = listOf("解调", "录制", "SSTV", "书签", "ADS-B", "FFT", "扫描")
+    val tabs = listOf("解调", "录制", "SSTV", "书签", "ADS-B", "FFT", "扫描", "通道")
 
     ScrollableTabRow(
         selectedTabIndex = tab,
@@ -523,7 +524,8 @@ private fun TabContent(
             3 -> BookmarkPanel(state, controller)
             4 -> AdsbPanel(state, controller)
             5 -> FftPanel(state, controller, prefs, onPrefsChange)
-            else -> ScannerPanel(state, controller)
+            6 -> ScannerPanel(state, controller)
+            else -> ChannelPanel(state, controller)
         }
     }
 }
