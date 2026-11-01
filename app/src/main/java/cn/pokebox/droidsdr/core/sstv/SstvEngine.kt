@@ -62,9 +62,10 @@ data class SstvUiState(
     val rxLevel: Float = 0f,
 
     /**
-     * 持续解码：不等 VIS，按 [mode] 一直解。
+     * 持续解码（瀑布模式）：开着一行一行往上滚，永不判帧边界，和 robot36 一样。
      *
-     * 关掉时只在收到 VIS 时解码（最稳）；打开时半途开始听也能把后面的行解出来。
+     * 关掉时按整幅刷：收满就停，有新的一幅再从第 0 行重新画。
+     * 无论开关如何，点"监听"都会按选定模式一直解（不是只等 VIS）。
      */
     val freeRun: Boolean = false,
 
@@ -206,6 +207,14 @@ class SstvEngine(
 
     // 自动保存
     /** 最近一次"行数有变化"的时刻；连续 3 秒不长就当作这幅解完了。 */
+    /** 瀑布模式的显示缓冲：整幅 ARGB，每来一行整体上移一行。 */
+    private var rollBuf: IntArray? = null
+
+    /** 最近一次检测到同步脉冲的时刻（毫秒）。自动保存用它判断"发送方停了"。 */
+    @Volatile private var lastSyncAt = 0L
+    /** 上一轮的同步计数，用来发现"又收到同步了"。 */
+    private var lastSyncSeen = 0
+
     private var lastGrowAt = 0L
     private var lastGrowRows = 0
     /** 这一幅已经存过了，别重复存。 */
@@ -231,7 +240,18 @@ class SstvEngine(
         val st = _state.value.copy(freeRun = on, error = null)
         _state.value = st
         prefs.sstvFreeRun = on
-        decoder?.configure(on, st.autoDetect, st.mode)
+        // 原来这里把 on 传给了 configure 的 freeRun 参数（那是"按模式硬解"，
+        // 现在恒为 true），roll 根本没变——所以按了开关没反应。
+        decoder?.setRoll(on)
+        val bmp = rxBitmap
+        rollBuf = if (on && bmp != null) {
+            // 从当前画面接上，切开关时不要黑屏
+            IntArray(bmp.width * bmp.height).also {
+                runCatching { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
+            }
+        } else {
+            null
+        }
     }
 
     /**
@@ -540,8 +560,10 @@ class SstvEngine(
      */
     private fun makeDecoder(rate: Int): SstvDecoder {
         val st = _state.value
+        // 监听一律按选定模式硬解（"打开监听就一直解"），
+        // 持续解码开关只决定**显示**是瀑布滚屏还是整幅刷图。
         return SstvDecoder(rate, imageListener())
-            .apply { configure(st.freeRun, st.autoDetect, st.mode) }
+            .apply { configure(freeRun = true, autoDetect = st.autoDetect, fallback = st.mode, roll = st.freeRun) }
     }
 
     /** 走 HackRF：解当前选中通道的音频（静噪之后、音量之前）。 */
@@ -591,6 +613,11 @@ class SstvEngine(
                 if (now - lastLevelAt > 150) {
                     lastLevelAt = now
                     _state.value = _state.value.copy(rxLevel = meterOf(peak))
+                    val sp = dec.syncPulses
+                    if (sp != lastSyncSeen) {
+                        lastSyncSeen = sp
+                        lastSyncAt = now
+                    }
                     pollAutoSave()
                 }
             }
@@ -684,6 +711,11 @@ class SstvEngine(
                         micDbfs = dbfsOf(peak)
                     )
                     peak = 0f
+                    val sp = dec.syncPulses
+                    if (sp != lastSyncSeen) {
+                        lastSyncSeen = sp
+                        lastSyncAt = now
+                    }
                     pollAutoSave()
                 }
             }
@@ -896,7 +928,18 @@ class SstvEngine(
      */
     private fun imageListener() = object : SstvDecoder.Listener {
         override fun onMode(mode: SstvMode, image: SstvImage) {
-            rxBitmap = Bitmap.createBitmap(mode.width, mode.height, Bitmap.Config.ARGB_8888)
+            // 瀑布模式：尺寸没变就**保留**已有画面，编码换了只换几何继续往上顶。
+            // 重建位图会把整屏清掉，用户明确不要这个。
+            // 两种模式都用同一块滚屏缓冲：整幅模式解满就停、等下一幅再清屏重开，
+            // 瀑布模式回绕继续。这样中途切开关画面对象不变，切换是无缝的。
+            val roll = _state.value.freeRun
+            val old = rxBitmap
+            val keep = roll && old != null &&
+                old.width == mode.width && old.height == mode.height && rollBuf != null
+            if (!keep) {
+                rxBitmap = Bitmap.createBitmap(mode.width, mode.height, Bitmap.Config.ARGB_8888)
+                rollBuf = IntArray(mode.width * mode.height)
+            }
             rxPaintedRows = 0
             autoSaved = false
             lastGrowRows = 0
@@ -908,13 +951,8 @@ class SstvEngine(
         }
 
         override fun onProgress(mode: SstvMode, image: SstvImage, rows: Int) {
-            val bmp = rxBitmap ?: return
-            if (rows <= rxPaintedRows) return
-            val from = rxPaintedRows
-            // 只刷新增的行：640×496 整幅拷贝一次 1.2 MB，每 4 行做一次太浪费
-            runCatching {
-                bmp.setPixels(image.argb, from * mode.width, mode.width, 0, from, mode.width, rows - from)
-            }
+            // 像素统一由 onLine 滚进去，这里只管进度数字。
+            // 两条路都画会互相打架（一条整体上移、一条按行覆盖）。
             rxPaintedRows = rows
             lastGrowRows = rows
             lastGrowAt = System.currentTimeMillis()
@@ -923,6 +961,23 @@ class SstvEngine(
             _state.value = _state.value.copy(
                 rxRows = rows,
                 rxVersion = _state.value.rxVersion + 1
+            )
+        }
+
+        override fun onLine(mode: SstvMode, image: SstvImage, row: Int) {
+            val bmp = rxBitmap ?: return
+            val buf = rollBuf ?: return
+            val w = mode.width
+            val h = mode.height
+            // 整体上移一行，新行补在底部——就是 robot36 的瀑布效果
+            System.arraycopy(buf, w, buf, 0, w * (h - 1))
+            System.arraycopy(image.argb, row * w, buf, w * (h - 1), w)
+            runCatching { bmp.setPixels(buf, 0, w, 0, 0, w, h) }
+            rxPaintedRows = h
+            lastGrowRows = h
+            lastGrowAt = System.currentTimeMillis()
+            _state.value = _state.value.copy(
+                rxRows = h, rxVersion = _state.value.rxVersion + 1
             )
         }
 
@@ -961,15 +1016,24 @@ class SstvEngine(
             }
         }    }
 
-    /** 采集循环里每 0.5 秒调一次：画面不再增长就当作收完了。 */
+    /**
+     * 采集循环里每 0.1~0.15 秒调一次：**发送方停了**就自动保存。
+     *
+     * 判据必须是"没有新的同步脉冲"，不能是"行数不再增长"——
+     * 瀑布模式和整幅模式都按样本时钟自由运行，没有信号时也在出噪声行，
+     * 行数永远在涨，原来那条"3 秒不长"的判据永远不会成立（所以存不下来）。
+     */
     private fun pollAutoSave() {
         val st = _state.value
         if (!st.autoSave || autoSaved) return
         val mode = st.rxMode ?: return
         if (lastGrowRows <= 0) return
-        // 慢模式一行要 1 秒多，静音判定跟着行长走，不能一律 3 秒
         val quietMs = maxOf(3000L, (mode.lineMs * 2.5).toLong())
-        if (System.currentTimeMillis() - lastGrowAt < quietMs) return
+        val now = System.currentTimeMillis()
+        val silentFor = now - lastSyncAt
+        if (silentFor < quietMs) return
+        // 只有"之前确实收到过同步"才存：纯噪声下不出图，别存一堆雪花
+        if (lastSyncAt <= 0L) return
         autoSaveNow(mode)
     }
 

@@ -32,6 +32,13 @@ class SstvDecoder(
 
         /** 一幅收完。 */
         fun onComplete(mode: SstvMode, image: SstvImage) {}
+
+        /**
+         * 瀑布模式：刚画完一行（[row] 是它在帧缓冲里的行号）。
+         *
+         * 滚屏是显示层的事，解码器只负责"这一行好了"。帧模式下这个回调不触发。
+         */
+        fun onLine(mode: SstvMode, image: SstvImage, row: Int) {}
     }
 
     companion object {
@@ -320,6 +327,23 @@ class SstvDecoder(
      */
     private var tooEarlyRun = 0
 
+    /**
+     * 瀑布模式：一行一行往上滚，永不判帧边界（robot36 的显示方式）。
+     *
+     * 帧模式下 `vpos` 到顶就停、等下一幅；瀑布模式下 `vpos` 回绕，
+     * 行号只用来告诉显示层"这一行写到哪了"。
+     */
+    private var roll = false
+
+    /** 瀑布模式累计解出多少行（用于进度显示）。 */
+    private var rollLines = 0
+
+    /** 瀑布模式：最近一个**被接受**的同步位置，用来挡行中间的假脉冲。 */
+    private var rollLastSync = -1L
+
+    /** 上一次估计器给出的、与当前模式不同的候选（要连续两次才认）。 */
+    private var pendingGuess: SstvMode? = null
+
 
     /** 测试用：每认出一个同步脉冲回调一次（宽度毫秒，后沿位置）。 */
     internal var syncProbe: ((Double, Long) -> Unit)? = null
@@ -366,7 +390,6 @@ class SstvDecoder(
         visValue = 0
         inSync = false
         pendingSync = -1L
-        vpos = 0
         rowsDone = 0
         lastNotifyRow = -1
         mode = null
@@ -407,10 +430,16 @@ class SstvDecoder(
      * 关掉持续解码时会丢掉"猜出来的"那幅图（它不是被 VIS 确认的），
      * 免得用户看到一张半截的图却不知道它是怎么来的。
      */
-    fun configure(freeRun: Boolean, autoDetect: Boolean, fallback: SstvMode) {
+    fun configure(
+        freeRun: Boolean,
+        autoDetect: Boolean,
+        fallback: SstvMode,
+        roll: Boolean = false
+    ) {
         this.freeRun = freeRun
         this.autoDetect = autoDetect
         this.fallback = fallback
+        setRoll(roll)
         if (freeRun) {
             if (mode == null) beginImage(fallback, confirmed = false)
         } else if (mode != null && !modeConfirmed) {
@@ -459,10 +488,29 @@ class SstvDecoder(
             // 同步没锁定时不画：那时候的 1200 Hz 抖动全是底噪。
             val m = mode
             if (m != null) {
-                val p = pendingSync
-                if (syncLocked && p >= 0 && pos >= pendingDecodeAt) {
-                    decodeLine(p, m)
-                    pendingSync = -1
+                if (roll) {
+                    // 瀑布模式：**由游标驱动，不等同步**。
+                    // 只要到了"该下一行"的时刻就解一行——没有同步也算一行，
+                    // 解出来是噪声（雪花）。这正是 robot36 的行为：信号丢了画面
+                    // 也不会停，一直往下滚。
+                    if (pendingSync < 0) pendingSync = pos
+                    val lineS = msToSamples(m.lineMs)
+                    var guard = 0
+                    while (pendingSync >= 0 && pos >= pendingSync + lineS && guard++ < 8) {
+                        decodeLine(pendingSync, m)
+                        pendingSync += lineS
+                    }
+                    // 落后太多就重新对齐：允许的最大滞后是一行 + 300 ms，
+                    // 再大就会读到环形缓冲外面的旧数据（缓冲只留 2.1 s）。
+                    if (pendingSync >= 0 && pos - pendingSync > lineS + msToSamples(300.0)) {
+                        pendingSync = pos
+                    }
+                } else {
+                    val p = pendingSync
+                    if (syncLocked && p >= 0 && pos >= pendingDecodeAt) {
+                        decodeLine(p, m)
+                        pendingSync = -1
+                    }
                 }
             }
             // 找同步。三种情况都要跑：
@@ -481,10 +529,13 @@ class SstvDecoder(
             // 概率不算低（1/30 量级），而那时画面已经是可信的了，
             // 为它冒"整幅被清掉"的风险不值得。
             val cur = mode
-            val wantVis = if (freeRun || autoDetect) {
-                cur == null || !syncLocked
-            } else {
-                cur == null || vpos >= cur.height
+            // 瀑布模式**始终**扫 VIS：robot36 的主循环就是每帧都跑 cal_header，
+            // 换编码完全靠 VIS 头识别。我们原来滚屏时不扫 VIS，所以对方换模式
+            // 永远发现不了，只能靠估计器猜——而估计器会被图像内容骗（Robot 36 → PD 90）。
+            val wantVis = when {
+                roll -> true
+                freeRun || autoDetect -> cur == null || !syncLocked
+                else -> cur == null || vpos >= cur.height
             }
             if (wantVis) trackVis()
             pos++
@@ -652,11 +703,80 @@ class SstvDecoder(
         inSync = false
     }
 
-    private fun beginImage(m: SstvMode, confirmed: Boolean) {
+    /**
+     * 监听途中切换瀑布/整幅模式。
+     *
+     * 开关必须能即时生效，不能等到下次 startRx——那正是"按了没反应"的原因。
+     * 关掉瀑布（回整幅）时把行游标归零，从第 0 行重新刷一张。
+     */
+    fun setRoll(on: Boolean) {
+        if (roll == on) return
+        roll = on
+        if (!on) {
+            vpos = 0
+            rowsDone = 0
+            lastNotifyRow = -1
+            pendingSync = -1
+            pendingDecodeAt = 0
+            awaitRestart = false
+        } else {
+            // 进瀑布：游标从当前位置接上，画面不清
+            pendingSync = -1
+            rollLastSync = -1
+            rollLines = rowsDone
+        }
+    }
+
+    internal fun beginImage(m: SstvMode, confirmed: Boolean) {
+        // 瀑布模式下换模式**不清屏**：用户要的是"一直往同一个缓冲区顶上顶"，
+        // 编码变了就接着按新几何往上解。只有尺寸变了（320×256 → 640×496）
+        // 才不得不重建缓冲，那时也把旧内容搬过去，视觉上不断档。
+        val keep = roll && image != null && image!!.width == m.width && image!!.height == m.height
+        // 瀑布模式下同一个模式再"开一次"（VIS 复述、估计器确认）什么都不做：
+        // 画面不清、游标不动、也不通知显示层。否则噪声里冒出的假 VIS 会一直重开。
+        if (keep && mode != null && mode!!.id == m.id) {
+            modeConfirmed = modeConfirmed || confirmed
+            return
+        }
         imageStarts++
         modeConfirmed = confirmed
         mode = m
+        if (keep) {
+            // 画面/游标保持不动，但**平面要按新家族重建**。
+            // Scottie(RGB) → PD(YUV) 时 yP 本来是 null，不重建的话
+            // decodeLine 里 `val y = yP ?: return` 直接返回——一行都不解，
+            // 现象就是"切过去了但瀑布停了"。
+            if (m.family != SstvFamily.RGB) {
+                val n = m.width * m.height
+                yP = ShortArray(n); uP = ShortArray(n); vP = ShortArray(n)
+            } else {
+                yP = null; uP = null; vP = null
+            }
+            syncLocked = confirmed
+            tooEarlyRun = 0
+            rollLastSync = -1
+            pendingGuess = null
+            if (confirmed) estimator.reset()
+            // 总是通知：界面的"收 xxx"标签要跟着变，否则用户以为没切成功
+            listener?.onMode(m, image!!)
+            return
+        }
         val img = SstvImage(m.width, m.height)
+        // 尺寸变了：把能对上的部分搬过去（左上角对齐），别让画面突然全黑
+        if (roll) {
+            val old = image
+            if (old != null) {
+                val w = minOf(old.width, m.width)
+                val h = minOf(old.height, m.height)
+                for (y in 0 until h) {
+                    System.arraycopy(old.argb, y * old.width, img.argb, y * m.width, w)
+                }
+                // 行游标按比例带过去，视觉上接着滚
+                vpos = (vpos * m.height / old.height).coerceIn(0, m.height - 1)
+            }
+        } else {
+            vpos = 0
+        }
         image = img
         if (m.family != SstvFamily.RGB) {
             val n = m.width * m.height
@@ -666,7 +786,6 @@ class SstvDecoder(
         } else {
             yP = null; uP = null; vP = null
         }
-        vpos = 0
         rowsDone = 0
         lastNotifyRow = -1
         pendingSync = -1
@@ -675,6 +794,8 @@ class SstvDecoder(
         syncLocked = confirmed
         lockRun = 0
         tooEarlyRun = 0
+        rollLastSync = -1
+        pendingGuess = null
         if (confirmed) estimator.reset()
         listener?.onMode(m, img)
     }
@@ -750,7 +871,21 @@ class SstvDecoder(
         // 还早就到来的脉冲只可能是噪声或图像内容（深色块被失真压到 1200 Hz 附近）。
         // 不丢掉它的话，一个假脉冲就会把 1050 ms 的一行切成 700 ms，
         // 于是 Scottie DX 被判成 PD 90——这正是用户碰到的那个 bug。
-        if (syncLocked && m != null && pendingSync >= 0) {
+        // 瀑布模式：用"距上一个被接受的同步"来挡行中间的假脉冲。
+        //
+        // 不能拿游标 pendingSync 比——游标一直在往前走，真同步会正好落在它脚下，
+        // 每个都会被误判成"太早"。但也不能完全不挡：图像里的深色块会掉到 1200 Hz
+        // 附近，凑出 20 ms 宽的假脉冲，攒够 4 个 ~700 ms 的间隔就把 Robot 36
+        // 判成 PD 90（用户实测就是这样）。
+        if (roll && m != null && rollLastSync >= 0) {
+            if (ref - rollLastSync < msToSamples(m.lineMs * 0.6)) {
+                syncDroppedEarly++
+                return
+            }
+        }
+        if (roll) rollLastSync = ref
+
+        if (!roll && syncLocked && m != null && pendingSync >= 0) {
             if (ref - pendingSync < msToSamples(m.lineMs * 0.85)) {
                 syncDroppedEarly++
                 if (++tooEarlyRun < 5) return
@@ -767,14 +902,23 @@ class SstvDecoder(
         }
 
         // ── 自动识别：宽度分档 + 4 个间隔的均值/方差 ──────────────────────
-        if (autoDetect && !modeConfirmed) {
+        // 瀑布模式不猜模式——上游 robot36 压根没有这层，模式只认 VIS。
+        // 猜错的代价是整幅图按错误几何解，比"慢一点发现"严重得多。
+        if (autoDetect && !modeConfirmed && !roll) {
             val guess = estimator.onSync(widthMs, ref)
             if (guess != null) {
+                // 已经有模式时，改判要**连续两次**都指向同一模式才动手：
+                // 一次误判就把整幅图换掉太贵了（用户看到的"Robot 36 变成 PD 90"）。
                 if (guess != mode) {
-                    estimator.reset()
-                    estimator.onSync(widthMs, ref)
-                    beginImage(guess, confirmed = false)
-                    syncLocked = true
+                    if (pendingGuess?.id == guess.id) {
+                        pendingGuess = null
+                        estimator.reset()
+                        estimator.onSync(widthMs, ref)
+                        beginImage(guess, confirmed = false)
+                        syncLocked = true
+                    } else {
+                        pendingGuess = guess   // 第一次：先记下，不动画面
+                    }
                 } else if (!syncLocked) {
                     beginImage(guess, confirmed = false)
                     syncLocked = true
@@ -825,9 +969,27 @@ class SstvDecoder(
         // 早先的写法是"下一个同步来了再画上一行"，丢一个脉冲就两行错位，
         // 而且末行永远等不到触发点——现象是图越往下越花、最后一行空白。
         val after = mode
-        if (syncLocked && after != null && pendingSync >= 0) decodeLine(pendingSync, after)
-        pendingSync = ref
-        pendingDecodeAt = ref + msToSamples(after?.lineMs ?: 0.0)
+        if (roll) {
+            // 瀑布模式：同步只用来**慢慢纠正**游标，不能每来一个就硬跳。
+            // 硬跳会让"这一行"的间隔忽长忽短，肉眼就是滚速时快时慢——
+            // 尤其丢了一个同步再补回来的时候，会明显顿一下。
+            val m2 = after
+            if (m2 != null && pendingSync >= 0) {
+                val lineS = msToSamples(m2.lineMs)
+                val err = ref - pendingSync
+                if (abs(err) > lineS / 2) {
+                    pendingSync = ref                       // 差得太多，重新捕获
+                } else {
+                    pendingSync += err / 4                  // 每行最多纠 1/4，平滑收敛
+                }
+            } else {
+                pendingSync = ref
+            }
+        } else {
+            if (syncLocked && after != null && pendingSync >= 0) decodeLine(pendingSync, after)
+            pendingSync = ref
+            pendingDecodeAt = ref + msToSamples(after?.lineMs ?: 0.0)
+        }
     }
 
     private fun decodeLine(syncPos: Long, m: SstvMode) {
@@ -835,7 +997,8 @@ class SstvDecoder(
         // 照着它再画一行会滚回第 0 行、把整幅好图冲掉（现象是"收完变全黑"）。
         // freeRun 下留个记号，等同步间隔断档（下一幅真的开始了）再重开画面。
         if (vpos >= m.height) {
-            if (freeRun || autoDetect) awaitRestart = true
+            // 瀑布模式 vpos 会回绕，正常走不到这里；帧模式收满就等下一幅
+            if (!roll && (freeRun || autoDetect)) awaitRestart = true
             return
         }
 
@@ -858,8 +1021,7 @@ class SstvDecoder(
                         }
                     }
                 }
-                vpos++
-                notifyRows(m)
+                advance(m)
             }
 
             SstvFamily.YUV -> {
@@ -878,8 +1040,7 @@ class SstvDecoder(
                     }
                 }
                 emitYuvRow(vpos, m)
-                vpos++
-                notifyRows(m)
+                advance(m)
             }
 
             SstvFamily.ROBOT36 -> {
@@ -911,8 +1072,7 @@ class SstvDecoder(
                     if (vpos - 1 >= 0) emitYuvRow(vpos - 1, m)
                     emitYuvRow(vpos, m)
                 }
-                vpos++
-                notifyRows(m)
+                advance(m)
             }
 
             SstvFamily.PD -> {
@@ -941,8 +1101,7 @@ class SstvDecoder(
                 }
                 emitYuvRow(vpos, m)
                 if (vpos + 1 < m.height) emitYuvRow(vpos + 1, m)
-                vpos += 2
-                notifyRows(m)
+                advance(m, 2)
             }
         }
     }
@@ -1002,6 +1161,32 @@ class SstvDecoder(
      * 496 行的 PD 120 报到 495 就算完，`onComplete` 因此从不触发——
      * 自动保存只能靠"3 秒不长"那条超时兜底，收满一幅也不会立刻落盘。
      */
+    /**
+     * 一行（PD 是两行）画完之后推进游标。
+     *
+     * 帧模式：vpos 自增 + 合并上报进度（每 4 行）。
+     * 瀑布模式：逐行回调给显示层滚屏，vpos 回绕，永不 onComplete。
+     */
+    private fun advance(m: SstvMode, step: Int = 1) {
+        val img = image
+        // 显示层统一走逐行回调：两种模式都是"从下往上出图"，
+        // 差别只在解满之后——瀑布模式回绕继续，整幅模式停住等下一幅。
+        if (img != null) {
+            for (k in 0 until step) {
+                if (!roll && vpos + k >= m.height) break
+                listener?.onLine(m, img, (vpos + k) % m.height)
+            }
+        }
+        rollLines += step
+        if (roll) {
+            vpos = (vpos + step) % m.height
+            rowsDone = rollLines.coerceAtMost(m.height)
+        } else {
+            vpos += step
+            notifyRows(m)
+        }
+    }
+
     private fun notifyRows(m: SstvMode) {
         rowsDone = vpos.coerceAtMost(m.height)
         // 每 4 行通知一次：640×496 是 248 次同步，全通知会让 UI 每秒重组几十次

@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr.core.sstv
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -325,6 +326,259 @@ class SstvFreeRunTest {
             dec.rowsDone > firstRows + 20
         )
         assertEquals(m.id, dec.mode?.id)
+    }
+
+    /**
+     * 瀑布模式（持续解码开）：每解一行就回调一次，永不触发"收完"。
+     *
+     * 这是 robot36 的显示方式——一行一行往上滚，没有帧边界。
+     */
+    @Test
+    fun rollModeEmitsEveryLineAndNeverCompletes() {
+        val m = SstvMode.ROBOT_36
+        val lines = ArrayList<Int>()
+        var completes = 0
+        var starts = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onMode(mode: SstvMode, image: SstvImage) { starts++ }
+            override fun onComplete(mode: SstvMode, image: SstvImage) { completes++ }
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines += row }
+        }).apply {
+            configure(freeRun = true, autoDetect = true, fallback = m, roll = true)
+        }
+
+        // 3 秒：VIS 910 ms 之后约 14 行
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 3 * RATE)
+
+        assertTrue("瀑布模式没有逐行回调：${lines.size}", lines.size >= 10)
+        assertEquals("瀑布模式不该报收完", 0, completes)
+        // 开局会有两次 onMode：configure 先按选定模式开一张，
+        // 估计器锁定后再确认一次（都是空的，看不到差别）。之后不该再重开。
+        assertTrue("画面被反复重开：$starts", starts <= 2)
+        // 行号必须是 0,1,2... 递增（显示层按它滚动）
+        assertEquals((0 until lines.size).toList(), lines)
+        assertTrue("进度应停在满格附近：${dec.rowsDone}", dec.rowsDone <= m.height)
+    }
+
+    /**
+     * 瀑布模式：**信号断了也要继续滚**（robot36 的行为）。
+     *
+     * 没有同步脉冲时按估计行长继续推进，解出来是噪声行——画面不会停。
+     */
+    @Test
+    fun rollModeKeepsScrollingWithoutSignal() {
+        val m = SstvMode.ROBOT_36
+        var lines = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines++ }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = m, roll = true) }
+
+        // 先给 2 秒真信号，再给 3 秒纯噪声（没有同步）
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 2 * RATE)
+        val afterSignal = lines
+        assertTrue("真信号阶段应该在滚：$afterSignal", afterSignal >= 6)
+
+        val rnd = java.util.Random(7)
+        val noise = FloatArray(3 * RATE) { (rnd.nextGaussian() * 0.2).toFloat() }
+        dec.feed(noise, noise.size)
+
+        assertTrue(
+            "断信号后瀑布停了：$afterSignal → $lines",
+            lines > afterSignal + 10
+        )
+    }
+
+    /**
+     * 瀑布模式下换模式不清屏：画面继续往上顶。
+     */
+    @Test
+    fun rollModeKeepsScreenWhenModeChanges() {
+        // 用两个**同尺寸**的模式：几何一变本来就得重建缓冲（物理限制），
+        // 这条用例管的是"同尺寸换编码不许清屏"。
+        val a = SstvMode.MARTIN_M1
+        val b = SstvMode.SCOTTIE_S1
+        var resets = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onMode(mode: SstvMode, image: SstvImage) {
+                // 尺寸变化才重建；同尺寸视为"不清屏"
+                if (image.width != mode.width || image.height != mode.height) resets++
+            }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = a, roll = true) }
+
+        feed(SstvEncoder(a, pattern(a.width, a.height), RATE), dec, limit = 2 * RATE)
+        val imgBefore = dec.image
+        dec.beginImage(b, true)
+        assertSame("换模式后画面对象被换掉了（会清屏）", imgBefore, dec.image)
+    }
+
+    /**
+     * 监听途中切换瀑布开关必须立刻生效（原来按了没反应）。
+     *
+     * 现在是"两种模式都滚"，区别只在解满之后：瀑布回绕继续，整幅停住等下一幅。
+     * 所以判据换成"关掉后行游标归零、重新从第 0 行往上顶"。
+     */
+    @Test
+    fun rollToggleTakesEffectWhileRunning() {
+        val m = SstvMode.ROBOT_36
+        var lines = 0
+        val rows = ArrayList<Int>()
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines++; rows += row }
+        })
+        dec.configure(freeRun = true, autoDetect = true, fallback = m, roll = false)
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 2 * RATE)
+        assertTrue("整幅模式也该从下往上出图：$lines", lines > 5)
+        val beforeRoll = dec.rowsDone
+
+        // 中途打开瀑布：继续往上顶
+        dec.setRoll(true)
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 2 * RATE)
+        assertTrue("打开瀑布后没继续出图", lines > beforeRoll + 5)
+
+        // 再关掉：回到整幅，游标归零重新刷
+        dec.setRoll(false)
+        assertEquals("关掉瀑布后行游标应归零", 0, dec.rowsDone)
+        val rowsAtOff = rows.size
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 2 * RATE)
+        assertTrue("关掉后应该重新开始出图", rows.size > rowsAtOff)
+        assertEquals("重新刷要从第 0 行开始", 0, rows[rowsAtOff])
+    }
+
+    /**
+     * 瀑布的滚速要稳：带噪声时行数不能明显偏离标称。
+     *
+     * 原实现在每个同步上把游标硬跳过去，丢一个同步再补回来就会顿一下，
+     * 肉眼是"时快时慢"。
+     */
+    @Test
+    fun rollCadenceStaysSteadyUnderNoise() {
+        val m = SstvMode.ROBOT_36
+        var lines = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines++ }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = m, roll = true) }
+
+        val rnd = java.util.Random(3)
+        val src = SstvEncoder(m, pattern(m.width, m.height), RATE)
+        val buf = FloatArray(4096)
+        var fed = 0
+        while (fed < 5 * RATE) {
+            val n = src.read(buf, buf.size)
+            if (n <= 0) break
+            for (i in 0 until n) buf[i] += (rnd.nextGaussian() * 0.06).toFloat()
+            dec.feed(buf, n)
+            fed += n
+        }
+        // 5 秒：VIS 910 ms 之后约 27 行
+        assertTrue("行数偏离太多（滚速不稳）：$lines", lines in 22..33)
+    }
+
+    /**
+     * 用户实测场景：RGB（Scottie S2）发完改发 YUV（PD 50）。
+     *
+     * 两条都必须成立：自动识别要改判，改判之后**瀑布还得继续滚**。
+     * 早先 keep 分支没重建 YUV 平面，`yP` 还是 null，decodeLine 直接 return，
+     * 表现就是"没切换成功 + 瀑布停了"。
+     */
+    @Test
+    fun rollSwitchesFromRgbToYuvAndKeepsScrolling() {
+        val rgb = SstvMode.SCOTTIE_S2
+        val yuv = SstvMode.PD_50
+        var lines = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines++ }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = rgb, roll = true) }
+
+        feed(SstvEncoder(rgb, pattern(rgb.width, rgb.height), RATE), dec, skip = 300_000, limit = 4 * RATE)
+        val linesBefore = lines
+        assertTrue("RGB 阶段应该在滚：$linesBefore", linesBefore >= 8)
+
+        // 换成 PD 50：**必须带上 VIS 头**——滚屏模式下模式只认 VIS（和 robot36 一致），
+        // 不再靠估计器猜
+        val linesAtSwitch = lines
+        feed(SstvEncoder(yuv, pattern(yuv.width, yuv.height), RATE), dec, limit = 8 * RATE)
+
+        assertEquals("没自动改判成 PD 50：${dec.mode?.label}", yuv.id, dec.mode?.id)
+        assertTrue(
+            "改判后瀑布停了：$linesAtSwitch → $lines",
+            lines > linesAtSwitch + 10
+        )
+    }
+
+    /**
+     * 手动换模式后瀑布不能停（setFallback 走 beginImage 的 keep 分支）。
+     */
+    @Test
+    fun rollSurvivesManualModeSwitch() {
+        val rgb = SstvMode.SCOTTIE_S2
+        val yuv = SstvMode.PD_50
+        var lines = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { lines++ }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = rgb, roll = true) }
+
+        feed(SstvEncoder(rgb, pattern(rgb.width, rgb.height), RATE), dec, limit = 4 * RATE)
+        val before = lines
+
+        dec.setFallback(yuv)
+        val after = lines
+        feed(SstvEncoder(yuv, pattern(yuv.width, yuv.height), RATE), dec, skip = 300_000, limit = 6 * RATE)
+
+        assertEquals(yuv.id, dec.mode?.id)
+        assertTrue("手动换模式后瀑布停了", lines > after + 8)
+        assertTrue(before > 0)
+    }
+
+    /**
+     * 用户实测：Robot 36 的信号被自动识别成 PD 90。
+     *
+     * 图像里的深色块会掉到 1200 Hz 附近，凑出 ~20 ms 宽的假脉冲；
+     * 攒够 4 个 ~700 ms 的间隔，估计器就给出 PD 90。瀑布模式里必须挡住这些
+     * 行中间的假脉冲，而且改判要连续两次才认。
+     */
+    @Test
+    fun robot36IsNotMisdetectedAsPd90InRoll() {
+        val m = SstvMode.ROBOT_36
+        val dec = SstvDecoder(RATE).apply {
+            configure(freeRun = true, autoDetect = true, fallback = SstvMode.PD_90, roll = true)
+        }
+        val rnd = java.util.Random(5)
+        val enc = SstvEncoder(m, pattern(m.width, m.height), RATE)
+        val buf = FloatArray(4096)
+        var fed = 0
+        while (fed < 12 * RATE) {
+            val n = enc.read(buf, buf.size)
+            if (n <= 0) break
+            for (i in 0 until n) buf[i] += (rnd.nextGaussian() * 0.05).toFloat()
+            dec.feed(buf, n)
+            fed += n
+        }
+        assertEquals("自动识别跑偏了：${dec.mode?.label}", m.id, dec.mode?.id)
+        assertTrue("行数太少：${dec.rowsDone}", dec.rowsDone >= 30)
+    }
+
+    /**
+     * 整幅模式（持续解关）也要"从下往上"出图，且解满就停。
+     *
+     * 这样中途切持续解才能无缝接上：两种模式共用同一块滚屏缓冲。
+     */
+    @Test
+    fun frameModeAlsoScrollsBottomUp() {
+        val m = SstvMode.ROBOT_36
+        val rows = ArrayList<Int>()
+        var completes = 0
+        val dec = SstvDecoder(RATE, object : SstvDecoder.Listener {
+            override fun onLine(mode: SstvMode, image: SstvImage, row: Int) { rows += row }
+            override fun onComplete(mode: SstvMode, image: SstvImage) { completes++ }
+        }).apply { configure(freeRun = true, autoDetect = true, fallback = m, roll = false) }
+
+        // 收满一整幅（240 行 × 150 ms ≈ 36 s）；这里只喂到刚过 40 行，看逐行回调
+        feed(SstvEncoder(m, pattern(m.width, m.height), RATE), dec, limit = 8 * RATE)
+
+        assertTrue("整幅模式没有逐行回调：${rows.size}", rows.size >= 20)
+        // 行号必须是 0,1,2… 递增（从第 0 行往上顶）
+        assertEquals((0 until rows.size).toList(), rows)
+        assertEquals("没解满不该报完成", 0, completes)
     }
 
     /**
