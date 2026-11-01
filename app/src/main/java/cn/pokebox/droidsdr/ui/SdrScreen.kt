@@ -482,7 +482,7 @@ private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
 
     // 六个功能模块。用 ScrollableTabRow：360dp 的屏上六个等分只剩 60dp 一格，
     // "ADS-B" 会被截成 "ADS…"，滚动式至少能完整显示当前项。
-    val tabs = listOf("解调", "录制", "SSTV", "书签", "ADS-B", "FFT", "扫描", "通道")
+    val tabs = listOf("解调", "录制", "SSTV", "书签", "ADS-B", "FFT", "扫描", "链路")
 
     ScrollableTabRow(
         selectedTabIndex = tab,
