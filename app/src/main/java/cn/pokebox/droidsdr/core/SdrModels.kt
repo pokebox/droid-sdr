@@ -225,6 +225,11 @@ enum class ConnectionError {
     AudioFailure,
     /** 设备打开了但起流拿不到数据（驱动层没样本，与"被别的程序占用"是两回事）。 */
     SourceStartFailed,
+    /**
+     * `libsdrhost.so` 没加载成功——通常是打包时漏了 `-PwithNative`，
+     * APK 里根本没有这个库。和"设备打不开"是两回事，混在一起只会误导。
+     */
+    NativeMissing,
     Unknown
 }
 
@@ -450,7 +455,15 @@ data class ChannelRecording(
      * 也就是静噪关断、静音、或解调输出全零的那些块。这也是它真正的用途：
      * 守候一个中继台 8 小时，静默时不要写几个 GB 的空白进去。
      */
-    val skipSilence: Boolean = false
+    val skipSilence: Boolean = false,
+    /**
+     * 设备被拔掉时自动收尾保存完成（与 [active] 互斥）。
+     *
+     * 为 true 时卡片显示绿色「已自动保存 mm:ss」，[elapsedMs] 定格在拔线那一刻。
+     * 一直留到下次开始录制或重新连上设备——拔线那一刻用户多半在看波形、抽屉可能
+     * 还收着，闪几秒就等于没提示。
+     */
+    val autoSaved: Boolean = false
 )
 
 data class RecordingState(
@@ -462,8 +475,25 @@ data class RecordingState(
     /** 正在把成品复制到用户选的目录（IQ 体积大，这一步可能持续几秒到几十秒）。 */
     val saving: Boolean = false,
     /** IQ 复制到所选目录失败，文件留在 app 私有目录。 */
-    val copyFailed: Boolean = false
+    val copyFailed: Boolean = false,
+    /**
+     * 设备被拔掉时自动收尾保存完成。
+     *
+     * 与 [active] 互斥：为 true 时界面显示绿色"已自动保存"徽标，[elapsedMs] 定格在
+     * 拔线那一刻的时长。一直留到下次开始录制或重新连上设备（见 `SdrController.connect`），
+     * 不闪几秒就消失。
+     */
+    val autoSaved: Boolean = false
 )
+
+/** 录制时长文案（mm:ss / h:mm:ss）。徽标与录制卡片共用同一份格式。 */
+fun recordingElapsed(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val h = total / 3600
+    val m = (total % 3600) / 60
+    val s = total % 60
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+}
 
 /**
  * 一个书签。

@@ -587,6 +587,7 @@ private fun errorText(err: ConnectionError?): String = when (err) {
     ConnectionError.DeviceBusy -> "设备被占用"
     ConnectionError.SourceStartFailed -> "设备没有数据（起流失败）"
     ConnectionError.AudioFailure -> "音频输出失败"
+    ConnectionError.NativeMissing -> "原生库未加载（APK 不完整）"
     ConnectionError.Unknown -> "打开失败"
     null -> "未连接"
 }

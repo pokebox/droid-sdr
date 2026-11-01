@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.Divider
@@ -66,6 +67,7 @@ import cn.pokebox.droidsdr.core.BandEntry
 import cn.pokebox.droidsdr.core.Settings
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
+import cn.pokebox.droidsdr.core.recordingElapsed
 import cn.pokebox.droidsdr.ui.chart.SpectrumWaterfall
 import cn.pokebox.droidsdr.ui.drawer.ControlSidePanel
 import cn.pokebox.droidsdr.ui.drawer.UiPrefs
@@ -576,7 +578,25 @@ private fun TopBar(
 
         Spacer(Modifier.weight(1f))
 
-        if (state.recording.active) {
+        // 录制状态：拔线自动收尾后显示绿色"已自动保存 + 定格时长"，
+        // 正常录制中是红色 REC。两者都不占位时右侧自然收窄。
+        if (state.recording.autoSaved) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = "已自动保存",
+                    tint = c.success,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "已自动保存 ${recordingElapsed(state.recording.elapsedMs)}",
+                    style = t.caption,
+                    color = c.success
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+        } else if (state.recording.active) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Default.FiberManualRecord,

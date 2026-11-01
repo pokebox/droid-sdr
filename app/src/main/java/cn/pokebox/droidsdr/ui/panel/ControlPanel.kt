@@ -125,6 +125,7 @@ import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.DemodMode
 import cn.pokebox.droidsdr.core.DeempMode
 import cn.pokebox.droidsdr.core.FreqFormat
+import cn.pokebox.droidsdr.core.recordingElapsed
 import cn.pokebox.droidsdr.core.Kind
 import cn.pokebox.droidsdr.core.RecordingFiles
 import cn.pokebox.droidsdr.core.RecordStorage
@@ -1533,7 +1534,7 @@ private fun DomainBox(
 
 /** 域标题右侧的状态位。空字符串时什么都不画，保持标题行的位置稳定。 */
 @Composable
-private fun DomainStatus(text: String, mono: Boolean = true) {
+private fun DomainStatus(text: String, mono: Boolean = true, saved: Boolean = false) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     if (text.isEmpty()) return
@@ -1541,7 +1542,8 @@ private fun DomainStatus(text: String, mono: Boolean = true) {
         text,
         style = t.caption,
         fontFamily = if (mono) NumericFontFamily else null,
-        color = c.danger,
+        // saved = 拔线自动保存：绿色；其余（录制中/发射中）沿用红色告警色
+        color = if (saved) c.success else c.danger,
         maxLines = 1
     )
 }
@@ -1670,7 +1672,14 @@ private fun AudioDomain(
         title = "录音频",
         icon = Icons.Default.Mic,
         status = {
-            DomainStatus(if (rec.active) "录制中 ${elapsed(rec.elapsedMs)}" else "")
+            // 拔线自动收尾：绿色「已自动保存 + 定格时长」；正常录制中是红色计时
+            when {
+                rec.autoSaved -> DomainStatus(
+                    "已自动保存 ${recordingElapsed(rec.elapsedMs)}", saved = true
+                )
+                rec.active -> DomainStatus("录制中 ${elapsed(rec.elapsedMs)}")
+                else -> DomainStatus("")
+            }
         }
     ) {
         // 当前通道：跟着选中通道走，不可点（要换通道就回「解调」页）
@@ -1853,6 +1862,9 @@ private fun IqDomain(
                     DomainStatus("发射中 ${(state.tx.progress * 100).toInt()}%")
                 } else if (rec.active) {
                     DomainStatus("录制中 ${elapsed(rec.elapsedMs)}")
+                } else if (rec.autoSaved) {
+                    // 拔线自动收尾：绿色已保存 + 定格时长（与顶栏徽标同一份数据）
+                    DomainStatus("已自动保存 ${recordingElapsed(rec.elapsedMs)}", saved = true)
                 }
                 Box(
                     modifier = Modifier

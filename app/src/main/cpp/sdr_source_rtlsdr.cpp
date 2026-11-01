@@ -70,6 +70,18 @@ public:
         }
     }
 
+    /**
+     * 设备已被拔掉：不调用 rtlsdr_close（它内部会 libusb_close 失效句柄）。
+     * 只把读线程收掉、指针摘掉。
+     */
+    void abandon() override {
+        running_.store(false);
+        if (dev_) { rtlsdr_cancel_async(dev_); }   // 只置标志，不做 USB 操作
+        if (reader_.joinable()) { reader_.join(); }
+        dev_ = nullptr;
+        LOGI("rtlsdr abandoned (device unplugged)");
+    }
+
     bool start() override {
         if (!dev_) {
             LOGE("start: device not open");

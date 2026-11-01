@@ -93,26 +93,144 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             } else {
                 @Suppress("DEPRECATION")
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
-            } ?: return
-            val h = usbHandle ?: return
-            if (h.device.deviceName != dev.deviceName) return
+            }
+            val h = usbHandle
+            // 日志放在最前面：这条不出现，说明广播根本没到；出现了再往下看匹配结果。
+            Log.i(
+                "SdrController",
+                "detach broadcast: dev=${dev?.deviceName ?: "null"} vid/pid=" +
+                    "${dev?.vendorId}:${dev?.productId} handle=${h?.device?.deviceName ?: "null"}"
+            )
+            if (h == null) {
+                Log.i("SdrController", "detach ignored: no open handle")
+                return
+            }
+            // 匹配按 VID/PID，不按设备名：部分 ROM 的 detach intent 里 deviceName 为空，
+            // 或者重新枚举后名字已经变了，按名字比会直接把事件丢掉（实测踩过）。
+            if (dev != null &&
+                (dev.vendorId != h.device.vendorId || dev.productId != h.device.productId)
+            ) {
+                Log.i("SdrController", "detach ignored: not our device")
+                return
+            }
+            Log.i("SdrController", "device detached: ${dev?.deviceName ?: "unknown"}")
 
-            Log.i("SdrController", "device detached: ${dev.deviceName}")
+            // 先断数据源：abandonDevice 会停流、拆解调链，并在内部收掉 IQ 录制
+            // （engine.stopRecord 会回填 WAV 头，半截文件也是可播的）。
+            val frozen = _uiState.value.recording
             runCatching { SdrNative.abandonDevice() }
             runCatching { h.connection.close() }
             usbHandle = null
             openedDeviceKey = null
             val st = _uiState.value
-            if (st.connection != ConnectionState.Disconnected) {
-                _uiState.value = st.copy(
-                    connection = ConnectionState.Disconnected,
-                    vfos = emptyList(),
-                    selectedVfoId = -1,
-                    adsbMode = false
-                )
-            }
+            _uiState.value = st.copy(
+                connection = ConnectionState.Disconnected,
+                // 这里先把 active 清掉：界面要立刻能操作，不能停在"录制中"。
+                // 真正的"已自动保存"终态在 IO 协程里补（要等文件落盘）。
+                recording = RecordingState(),
+                vfos = emptyList(),
+                selectedVfoId = -1,
+                adsbMode = false
+            )
             runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
+
+            // 再把"正在落盘"的东西收干净。这些操作要 join 线程 / 写文件，
+            // 不能在广播接收器的主线程上做，扔到 IO。
+            viewModelScope.launch(Dispatchers.IO) {
+                // 通道录音：先按 framesWritten 算出定格时长（比 200ms 一次的 UI 计时更准），
+                // 再 join 采集线程 + 关文件（WAV 头在 close 时回填）。
+                val frozenCh = _uiState.value.channelRec
+                var frozenMs = frozenCh.elapsedMs
+                val savedNames = mutableListOf<String>()
+                recorders.values.forEach { r ->
+                    val ms = r.framesWritten * 1000L / r.sampleRate.coerceAtLeast(8_000)
+                    if (ms > frozenMs) frozenMs = ms
+                    r.file?.name?.let { savedNames += it }
+                    runCatching { r.stop() }
+                }
+                recorders.clear()
+                val savedCount = savedNames.size
+                if (savedCount > 0) {
+                    Log.i(
+                        "SdrController",
+                        "channel rec auto-saved: ${frozenMs}ms, files=$savedCount $savedNames"
+                    )
+                    withContext(Dispatchers.Main) {
+                        _uiState.value = _uiState.value.copy(
+                            channelRec = frozenCh.copy(
+                                active = false,
+                                elapsedMs = frozenMs,   // 定格在拔线那一刻
+                                autoSaved = true
+                            )
+                        )
+                    }
+                } else {
+                    Log.i("SdrController", "channel rec: nothing to save")
+                }
+                // SSTV：接收中会在这里补一次自动存图（收了一半的图也落盘），
+                // 发射中就立刻停发，避免留下半张发出去的图。
+                runCatching { sstv.stopRx() }
+                runCatching { if (sstv.state.value.txRunning) sstv.stopTx() }
+                runCatching { if (SdrNative.available) SdrNative.pttStop() }
+                // ADS-B 的轮询协程独立于设备，必须一起停
+                adsb.stop()
+                adsb.clear()
+                // IQ 录制的收尾 + "已自动保存"终态（时长定格在拔线那一刻）
+                finishRecordingOnDetach(frozen)
+                Log.i("SdrController", "detach cleanup done")
+            }
         }
+    }
+
+    /**
+     * 拔线后的 IQ 录制收尾。
+     *
+     * 与 [toggleRecording] 的停止路径同构：补 sidecar、必要时复制到用户选的目录、
+     * 刷新文件列表。区别只有一个——终态是 [RecordingState.autoSaved]，
+     * 界面显示绿色"已自动保存"并把时长定格。
+     *
+     * 不再定时把徽标清掉：拔线那一刻用户可能正在看波形、甚至抽屉是收起来的，
+     * 6 秒一闪而过等于没提示（实测就是"看不到绿色"）。终态一直留到下一次录制
+     * 开始或重新连上设备为止——那时 [connect] / [toggleRecording] 会覆写这个状态。
+     *
+     * WAV 头不在这里回填：native 的 `engine.stopRecord()` 已经在 abandonDevice
+     * 里做过了（否则半截文件不能播）。
+     */
+    private suspend fun finishRecordingOnDetach(frozen: RecordingState) {
+        if (!frozen.active && frozen.fileName.isEmpty()) return
+        val staged = frozen.path
+        val name = frozen.fileName
+        if (staged.isNotEmpty() && File(staged).exists()) {
+            runCatching {
+                writeSidecar(File(staged).name, _uiState.value.hwCenterHz, _uiState.value.sampleRateHz)
+            }
+        }
+        var dest = staged
+        val tree = treeUri()
+        if (tree != null && staged.isNotEmpty()) {
+            val f = File(staged)
+            if (f.exists()) {
+                val uri = runCatching { RecordStorage.publish(app, f, tree) }.getOrNull()
+                if (uri != null) {
+                    dest = uri.toString()
+                    val bytes = f.length()
+                    runCatching { RecordIndex.record(app, tree, uri, f.name, bytes) }
+                    runCatching { publishSidecar(app, tree, f.name) }
+                }
+            }
+        }
+        withContext(Dispatchers.Main) {
+            _uiState.value = _uiState.value.copy(
+                recording = RecordingState(
+                    active = false,
+                    elapsedMs = frozen.elapsedMs,   // 定格在拔线那一刻
+                    fileName = name,
+                    path = dest,
+                    autoSaved = true
+                )
+            )
+        }
+        refreshTxFiles()
     }
 
     /** 调谐目标值，跨线程读写；-1 表示没有待发目标。 */
@@ -359,6 +477,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
                 val pollRds = (rdsTick++ % 3 == 0)
                 // 发射是 native 线程跑的，运行状态靠轮询同步回来
+                // native 没加载（打 APK 时漏了 -PwithNative 就是这样）时，
+                // 下面每一次调用都会抛 UnsatisfiedLinkError 并在 logcat 里印一行
+                // "No implementation found"，25fps 刷起来直接把真正的原因埋掉。
+                // 源不在，发射根本不可能在跑，直接跳过这一拍。
+                if (!SdrNative.available) continue
                 val txNow = runCatching { SdrNative.txRunning() }.getOrDefault(false)
                 val txProg = if (txNow) runCatching { SdrNative.txProgress() }.getOrDefault(0f) else 0f
                 val tx = _uiState.value.tx
@@ -405,8 +528,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         path = active.file?.absolutePath ?: chRec.path,
                         format = active.format.label,
                         sampleRate = active.sampleRate,
-                        elapsedMs = active.framesWritten * 1000L / active.sampleRate.coerceAtLeast(8000)
+                        elapsedMs = active.framesWritten * 1000L / active.sampleRate.coerceAtLeast(8000),
+                        autoSaved = false
                     )
+                } else if (chRec.autoSaved) {
+                    // 拔线自动收尾的绿色态：别在这里清掉，交给收尾协程的计时器
+                    chRec
                 } else {
                     chRec.copy(active = false, elapsedMs = 0L)
                 }
@@ -2653,10 +2780,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             releaseJob = null
 
             if (!SdrNative.available) {
-                _uiState.value = _uiState.value.copy(
-                    connection = ConnectionState.Error,
-                    connectionError = ConnectionError.Unknown
-                )
+                // 单独一类错误：这个分支和 USB 一点关系都没有，报"打开失败"会把人
+                // 引去拔插设备。实际原因几乎总是打包漏了 -PwithNative。
+                reportError(ConnectionError.NativeMissing)
                 return@launch
             }
 
@@ -2915,6 +3041,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 connectionError = null,
                 vfos = vfos,
                 selectedVfoId = sel?.id ?: -1,
+                // 新会话开始：上一轮拔线留下的"已自动保存"绿色徽标到此为止，
+                // 否则它会一直挂在顶栏和录音卡片上，看起来像这次也在自动保存。
+                recording = if (st.recording.autoSaved) RecordingState() else st.recording,
+                channelRec = if (st.channelRec.autoSaved) {
+                    st.channelRec.copy(active = false, elapsedMs = 0L, autoSaved = false)
+                } else st.channelRec,
                 // 连上就选中第一条通道：不给默认选中，用户还得先点一下才能调，
                 // 而频谱上已经画着它的标记线了，容易以为调不动。
                 editingVfoId = sel?.id ?: -1,
@@ -2962,6 +3094,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             adsbMode = false,
             connection = ConnectionState.Disconnected,
             recording = RecordingState(),
+            // 通道录音也要一起落回空闲：只停 recorder 而不清 active 的话，
+            // 卡片会永远停在"录制中 mm:ss"，而停止按钮在未连接时是空转的
+            // （toggleChannelRecording 开头直接 return），界面就卡成一个点不动的死状态。
+            channelRec = cur.channelRec.copy(active = false, elapsedMs = 0L, autoSaved = false),
             vfos = emptyList(),
             selectedVfoId = -1
         )

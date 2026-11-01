@@ -87,6 +87,18 @@ public:
         }
     }
 
+    /**
+     * 设备已被拔掉：**不调用任何 libusb API**。
+     *
+     * hackrf_close 内部会 libusb_close，对已失效的句柄可能撞到已销毁的 mutex
+     * （RSP1 上实测过 abort）。这里只把指针摘掉，句柄随进程退出回收。
+     */
+    void abandon() override {
+        running_.store(false);
+        g_dev = nullptr;
+        LOGI("hackrf abandoned (device unplugged)");
+    }
+
     bool start() override {
         if (!g_dev) {
             LOGE("start: device not open");
