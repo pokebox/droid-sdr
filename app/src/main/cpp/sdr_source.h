@@ -1,0 +1,113 @@
+/**
+ * 接收设备的统一接口。
+ *
+ * 三套硬件在 USB 层完全不相干：
+ *   HackRF     —— libhackrf，收发半双工，2–20 MS/s
+ *   RSP1 系列   —— MSi2500 + MSi001（libmirisdr），收only，1.3–15 MS/s
+ *   RTL-SDR    —— RTL2832U + R820T/E4000（librtlsdr），收only，0.9–3.2 MS/s
+ *
+ * 但上层只关心这几件事：开设备、起停数据流、调频率/采样率/带宽、转增益旋钮。
+ * 三条路径都在各自的回调里把样本转成 **8 bit 交错 IQ**（int8），
+ * 直接喂给 sdr::Engine::onIq —— 引擎与解调链因此完全不感知硬件差异。
+ */
+#pragma once
+
+/** libhackrf 的不透明句柄（hackrf.h 里的同名结构）。 */
+struct hackrf_device;
+
+namespace sdrsrc {
+
+class Source {
+public:
+    virtual ~Source() = default;
+
+    /** 与 Kotlin 侧 SourceKind.id 一致的标识。 */
+    virtual const char* id() const = 0;
+
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false。 */
+    virtual bool canTx() const = 0;
+
+    /* ---- 生命周期 ---- */
+
+    /**
+     * 用 Java 层打开的 USB fd 取设备。
+     *
+     * Android 不允许 libusb 枚举 /dev/bus/usb，三条实现都靠
+     * libusb_wrap_sys_device()（libhackrf 里是 hackrf_open_by_fd）绕过。
+     */
+    virtual bool openFd(int fd, int vid, int pid) = 0;
+
+    /** 停流 + 关设备，把 fd 还给系统。可重复调用。 */
+    virtual void close() = 0;
+
+    /** 起数据流。引擎在此之前已经 start() —— 它是 IQ 的消费者。 */
+    virtual bool start() = 0;
+
+    /** 只停数据流，句柄仍开着（改采样率、发射前都会用到）。 */
+    virtual void stop() = 0;
+
+    /* ---- 参数 ---- */
+
+    /** 硬件中心频率（已含调谐偏移）。 */
+    virtual void setCenter(double hz) = 0;
+
+    /**
+     * 采样率。
+     *
+     * RSP1 / RTL-SDR 改采样率必须停流再起流（驱动要重写 ADC/基带寄存器），
+     * 实现内部会自己处理；调用方只需要保证不要从 USB 回调线程里调。
+     */
+    virtual void setSampleRate(double hz) = 0;
+
+    /** 模拟基带滤波器带宽。`0` = Auto（HackRF）；RSP1 走档位表；RTL-SDR 无此旋钮。 */
+    virtual void setBasebandBw(int hz) = 0;
+
+    /* ---- 增益 ---- */
+    //
+    // 各硬件的增益结构完全不同，这里按硬件分组，没实现的保持空操作。
+    // 刻意不做"总增益"：合成参数会让两个入口互相覆盖，SDR++ 也是分开暴露的。
+
+    /** HackRF：LNA，0–40 dB 步进 8 dB。 */
+    virtual void setLnaGain(int) {}
+
+    /** HackRF：VGA（基带），0–62 dB 步进 2 dB。 */
+    virtual void setVgaGain(int) {}
+
+    /** HackRF：RF 放大器 +14 dB。 */
+    virtual void setAmp(bool) {}
+
+    /** 天线端口供电：HackRF antenna enable / RTL-SDR Blog 的 bias tee。 */
+    virtual void setBiasTee(bool) {}
+
+    /**
+     * RSP1（MSi2500 + MSi001）的三段增益。
+     *
+     * @param basebandDb 基带增益 0–59 dB（连续）
+     * @param lnaRed     0 = 不衰减，1 = -24 dB
+     * @param mixerRed   0 = 不衰减，1 = -19 dB
+     *
+     * 三段之和就是 EEPROM 里那条 0–102 dB 的增益链；分开是因为它们对噪声系数
+     * 的影响不同：LNA 在射频端（决定灵敏度），基带在 ADC 前（只影响底噪）。
+     */
+    virtual void setRsp1Gain(int, int, int) {}
+
+    /** RTL-SDR：手动 tuner 增益（0.1 dB）。返回实际生效值，驱动会吸附到最近档。 */
+    virtual int setRtlTunerGain(int) { return 0; }
+
+    /** RTL-SDR：自动增益（R820T 内部 AGC）。 */
+    virtual void setRtlGainAuto(bool) {}
+};
+
+Source* createHackRf();
+Source* createRsp1();
+Source* createRtlSdr();
+
+/**
+ * HackRF 的 device handle。
+ *
+ * 只有 HackRF 源非空；sdr_host.cpp 的发射/PTT 路径要用它（hackrf_start_tx 这一组
+ * 跟接收参数面无关，没必要为了拿句柄去扩接口）。其它源返回 nullptr。
+ */
+hackrf_device* hackrfHandle();
+
+}  // namespace sdrsrc

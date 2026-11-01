@@ -41,16 +41,47 @@ class UsbAccess(private val context: Context) {
     companion object {
         const val ACTION_USB_PERMISSION = "cn.pokebox.droidsdr.USB_PERMISSION"
 
-        /** 已知 SDR 厂商 ID。HackRF = 0x1d50，RTL-SDR = 0x0bda，Airspy = 0x1d50/0x03eb。 */
-        private val KNOWN_VIDS = setOf(0x1d50, 0x0bda, 0x1d50, 0x03eb, 0x0456)
+        /**
+         * 已知 SDR 厂商 ID。
+         *
+         * 只列真正接进来的三种：
+         *   0x1d50 HackRF（greatscottgadgets 的项目 VID）
+         *   0x1df7 SDRplay / MSi2500（RSP1 正品与国内复刻版共用 2500 这个 PID）
+         *   0x0bda Realtek（RTL2832U）
+         *
+         * 不认识的设备一律不列：拿错误的驱动去 open 一台无关的 USB 设备，
+         * 比"没找到设备"更难排查。
+         */
+        private val KNOWN_VIDS = setOf(0x1d50, 0x1df7, 0x0bda)
     }
 
     private val manager: UsbManager =
         context.getSystemService(Context.USB_SERVICE) as UsbManager
 
-    /** 列出当前插着的、看起来像 SDR 的设备。 */
-    fun findDevices(): List<UsbDevice> =
-        manager.deviceList.values.filter { it.vendorId in KNOWN_VIDS }
+    /** 列出当前插着的、能认出来的 SDR 设备（带源类型）。 */
+    fun findDevices(): List<UsbSourceDevice> =
+        manager.deviceList.values
+            .filter { it.vendorId in KNOWN_VIDS }
+            .mapNotNull { d ->
+                val kind = SourceKind.fromVendorId(d.vendorId) ?: return@mapNotNull null
+                UsbSourceDevice(
+                    kind = kind,
+                    vendorId = d.vendorId,
+                    productId = d.productId,
+                    deviceName = d.deviceName
+                )
+            }
+            .sortedBy { it.kind.ordinal }
+
+    /**
+     * 按 [UsbSourceDevice.key] 找系统里的 UsbDevice。
+     *
+     * 不缓存 UsbDevice 对象：设备拔插后旧对象就失效了，每次连接都重新查一遍。
+     */
+    fun findDevice(key: String): UsbDevice? =
+        manager.deviceList.values.firstOrNull { d ->
+            "${d.vendorId}:${d.productId}@${d.deviceName}" == key
+        }
 
     /**
      * 申请权限并打开设备。挂起直到用户回应系统对话框。

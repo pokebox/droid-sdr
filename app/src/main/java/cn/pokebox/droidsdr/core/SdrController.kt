@@ -1046,6 +1046,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private fun pttMode(): Pair<Int, String?>? {
         val st = _uiState.value
         if (st.connection != ConnectionState.Connected) { return null }
+        if (!st.source.canTransmit) {
+            return 0 to "${st.source.kind.displayName} 只能接收，不支持发射"
+        }
         val mode = st.selectedVfo?.mode ?: return null
         return when (mode) {
             DemodMode.NFM -> 0 to null
@@ -1255,6 +1258,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun startTx() {
         val st = _uiState.value
+        // RSP1 / RTL-SDR 是纯接收设备，发射链路根本不存在。界面已经把入口禁掉了，
+        // 这里再挡一层：录制页的按钮状态可能来自旧状态（例如刚换过设备）。
+        if (!st.source.canTransmit) {
+            _uiState.value = st.copy(tx = st.tx.copy(error = "${st.source.kind.displayName} 只能接收，不支持发射"))
+            return
+        }
         val name = st.tx.selected
         if (name == null) {
             _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
@@ -1920,13 +1929,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         mutedBeforeAdsb = st.vfos.associate { it.id to it.muted }
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
+        // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
+        // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
+        // RTL-SDR 直接交给 tuner AGC —— 1090M 的脉冲信号强度变化很大。
+        val gainPreset = when (st.source.kind) {
+            SourceKind.HACKRF -> st.source.copy(
+                lnaGainDb = 40, vgaGainDb = 40, ampEnabled = true
+            )
+            SourceKind.RSP1 -> st.source.copy(
+                rsp1BasebandGainDb = 55, rsp1LnaReduced = false, rsp1MixerReduced = false
+            )
+            SourceKind.RTLSDR -> st.source.copy(rtlGainAuto = true)
+        }
         _uiState.value = st.copy(
-            source = st.source.copy(
+            source = gainPreset.copy(
                 sampleRateHz = ADSB_SAMPLE_RATE,
-                decimation = 1,
-                lnaGainDb = 40,
-                vgaGainDb = 40,
-                ampEnabled = true
+                decimation = 1
             ),
             hwCenterHz = ADSB_FREQ_HZ,
             view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
@@ -1940,9 +1958,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 runCatching {
                     SdrNative.setSampleRate(ADSB_SAMPLE_RATE)
                     SdrNative.setDecimation(1)
-                    SdrNative.setLnaGain(40)
-                    SdrNative.setVgaGain(40)
-                    SdrNative.setAmpEnable(true)
+                    when (st.source.kind) {
+                        SourceKind.HACKRF -> {
+                            SdrNative.setLnaGain(40)
+                            SdrNative.setVgaGain(40)
+                            SdrNative.setAmpEnable(true)
+                        }
+                        SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
+                        SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+                    }
                     SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
                 }
                 _uiState.value.vfos.forEach {
@@ -1987,9 +2011,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     runCatching {
                         SdrNative.setSampleRate(src.sampleRateHz)
                         SdrNative.setDecimation(src.decimation)
-                        SdrNative.setLnaGain(src.lnaGainDb)
-                        SdrNative.setVgaGain(src.vgaGainDb)
-                        SdrNative.setAmpEnable(src.ampEnabled)
+                        when (src.kind) {
+                            SourceKind.HACKRF -> {
+                                SdrNative.setLnaGain(src.lnaGainDb)
+                                SdrNative.setVgaGain(src.vgaGainDb)
+                                SdrNative.setAmpEnable(src.ampEnabled)
+                            }
+                            SourceKind.RSP1 -> SdrNative.setRsp1Gain(
+                                src.rsp1BasebandGainDb, src.rsp1LnaReduced, src.rsp1MixerReduced
+                            )
+                            SourceKind.RTLSDR -> {
+                                SdrNative.setRtlGainAuto(src.rtlGainAuto)
+                                if (!src.rtlGainAuto) {
+                                    SdrNative.setRtlTunerGain(src.rtlTunerGainTenthDb)
+                                }
+                            }
+                        }
                         SdrNative.setCenterFrequency(center)
                     }
                 }
@@ -1999,63 +2036,144 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- 信号源
 
+    /** 扫描 USB 设备。断开状态下进菜单时调一次，插拔后由用户再点一次刷新。 */
+    fun refreshDevices() {
+        val list = runCatching { usb.findDevices() }.getOrDefault(emptyList())
+        val st = _uiState.value
+        // 选中的设备拔掉了就退回第一台，别让界面上停在一个不存在的选项
+        val keep = st.selectedDeviceKey?.takeIf { key -> list.any { it.key == key } }
+        _uiState.value = st.copy(
+            devices = list,
+            selectedDeviceKey = keep ?: list.firstOrNull()?.key
+        )
+        Log.i("SdrController", "devices: " + list.joinToString { "${it.kind.id}@${it.deviceName}" })
+    }
+
+    fun selectDevice(key: String) {
+        _uiState.value = _uiState.value.copy(selectedDeviceKey = key)
+    }
+
     fun setSampleRate(hz: Int) {
         val st = _uiState.value
-        val span = clampSpan(st.view.spanHz.coerceAtMost(hz.toLong()), hz)
+        // 档位是硬件决定的：RSP1 没有 20M，RTL-SDR 没有 4M。不在表里就用默认档，
+        // 否则驱动会自己夹到一个用户没选的速率，界面与硬件悄悄不一致。
+        val v = if (hz in st.source.kind.sampleRates) hz else st.source.kind.defaultSampleRate
+        val span = clampSpan(st.view.spanHz.coerceAtMost(v.toLong()), v)
         _uiState.value = st.copy(
-            source = st.source.copy(sampleRateHz = hz),
+            source = st.source.copy(sampleRateHz = v),
             view = ViewState(hwCenterFallback(st), span)
         )
         persist()
         if (!SdrNative.available) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
-            SdrNative.setSampleRate(hz)
+            SdrNative.setSampleRate(v)
             SdrNative.setCenterFrequency(_uiState.value.hwCenterHz)
         }
     }
 
     private fun hwCenterFallback(st: SdrUiState): Long = st.hwCenterHz
 
+    /** HackRF 专用。其它源上界面不显示这一项。 */
     fun setLnaGain(db: Int) {
         val st = _uiState.value
+        if (st.source.kind != SourceKind.HACKRF) return
         val v = (db / 8 * 8).coerceIn(0, 40)
         _uiState.value = st.copy(source = st.source.copy(lnaGainDb = v))
         persist()
         if (SdrNative.available) SdrNative.setLnaGain(v)
     }
 
+    /** HackRF 专用。 */
     fun setVgaGain(db: Int) {
         val st = _uiState.value
+        if (st.source.kind != SourceKind.HACKRF) return
         val v = (db / 2 * 2).coerceIn(0, 62)
         _uiState.value = st.copy(source = st.source.copy(vgaGainDb = v))
         persist()
         if (SdrNative.available) SdrNative.setVgaGain(v)
     }
 
+    /** HackRF 专用。 */
     fun setAmpEnabled(on: Boolean) {
         val st = _uiState.value
+        if (st.source.kind != SourceKind.HACKRF) return
         _uiState.value = st.copy(source = st.source.copy(ampEnabled = on))
         persist()
         if (SdrNative.available) SdrNative.setAmpEnable(on)
     }
 
+    /** 天线端口供电：HackRF 的 antenna enable / RTL-SDR Blog 的 bias tee。 */
     fun setBiasTee(on: Boolean) {
         val st = _uiState.value
+        if (!st.source.kind.hasBiasTee) return
         _uiState.value = st.copy(source = st.source.copy(biasTee = on))
         persist()
         if (SdrNative.available) SdrNative.setBiasTee(on)
     }
 
     /**
-     * 模拟基带滤波器带宽。`0` = Auto。
+     * RSP1 的三段增益。
      *
-     * 热改，不重启数据流（`hackrf_set_baseband_filter_bandwidth` 只写寄存器），
-     * 所以可以在听的过程中来回比较。与 SDR++ 的 Bandwidth 下拉同一语义。
+     * 分开而不是合成"总增益"：LNA 在射频端决定灵敏度，基带在 ADC 前只影响底噪，
+     * 两者的噪声系数完全不同。上游 miri_sdr 也是这三项分开给的。
+     */
+    fun setRsp1Gain(basebandDb: Int = -1, lnaReduced: Boolean? = null, mixerReduced: Boolean? = null) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.RSP1) return
+        val s = st.source
+        val next = s.copy(
+            rsp1BasebandGainDb = if (basebandDb >= 0) basebandDb.coerceIn(0, 59) else s.rsp1BasebandGainDb,
+            rsp1LnaReduced = lnaReduced ?: s.rsp1LnaReduced,
+            rsp1MixerReduced = mixerReduced ?: s.rsp1MixerReduced
+        )
+        _uiState.value = st.copy(source = next)
+        persist()
+        if (SdrNative.available) {
+            SdrNative.setRsp1Gain(next.rsp1BasebandGainDb, next.rsp1LnaReduced, next.rsp1MixerReduced)
+        }
+    }
+
+    /**
+     * RTL-SDR tuner 增益（0.1 dB）。
+     *
+     * 驱动只有离散档位，返回值是它实际吸附到的那个——用返回值覆盖界面状态，
+     * 免得滑块停在"28.0 dB"而硬件其实在 27.4 dB。
+     */
+    fun setRtlTunerGain(tenthDb: Int) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.RTLSDR) return
+        val applied = if (SdrNative.available) {
+            runCatching { SdrNative.setRtlTunerGain(tenthDb) }.getOrDefault(tenthDb)
+        } else tenthDb
+        _uiState.value = _uiState.value.copy(
+            source = _uiState.value.source.copy(
+                rtlTunerGainTenthDb = if (applied > 0) applied else tenthDb,
+                rtlGainAuto = false
+            )
+        )
+        persist()
+    }
+
+    fun setRtlGainAuto(on: Boolean) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.RTLSDR) return
+        _uiState.value = st.copy(source = st.source.copy(rtlGainAuto = on))
+        persist()
+        if (SdrNative.available) SdrNative.setRtlGainAuto(on)
+    }
+
+    /**
+     * 模拟基带滤波器带宽。HackRF 的 `0` = Auto。
+     *
+     * 热改，不重启数据流（HackRF 只写 MAX2837 寄存器），所以可以在听的过程中来回比较。
+     * RSP1 走 MSi001 的 8 档带通；RTL-SDR 没有这个旋钮，整段跳过。
      */
     fun setBasebandBw(hz: Int) {
         val st = _uiState.value
-        val v = if (hz in BASEBAND_BW_HZ) hz else 0
+        val table = st.source.kind.basebandBws
+        if (table.isEmpty()) return
+        val v = if (hz in table) hz else table.first()
         _uiState.value = st.copy(source = st.source.copy(basebandBwHz = v))
         persist()
         if (SdrNative.available) SdrNative.setBasebandFilter(v)
@@ -2484,9 +2602,38 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 reportError(ConnectionError.NoDevice)
                 return@launch
             }
+            // 选中的那台优先；没选（或它被拔了）就取第一台
+            val chosen = devices.firstOrNull { it.key == _uiState.value.selectedDeviceKey }
+                ?: devices.first()
+            val usbDevice = usb.findDevice(chosen.key)
+            if (usbDevice == null) {
+                reportError(ConnectionError.NoDevice)
+                return@launch
+            }
 
-            _uiState.value = _uiState.value.copy(connection = ConnectionState.Connecting)
-            val opened = usb.requestAndOpen(devices.first())
+            // 先切源类型再算参数：采样率/带宽档位是硬件决定的，
+            // 从 HackRF 换到 RSP1 时 20 MS/s 这一档根本不存在。
+            val kind = chosen.kind
+            val st0 = _uiState.value
+            val sr = if (st0.source.sampleRateHz in kind.sampleRates) {
+                st0.source.sampleRateHz
+            } else {
+                kind.defaultSampleRate
+            }
+            val bw = when {
+                kind.basebandBws.isEmpty() -> 0
+                st0.source.basebandBwHz in kind.basebandBws -> st0.source.basebandBwHz
+                // 换源后原档位不存在：取**最宽**那档。RSP1 的 200kHz 档在 100MHz
+                // 上听广播会窄得离谱，用户第一耳朵就是"连上了但什么都听不到"。
+                else -> kind.basebandBws.last()
+            }
+            _uiState.value = st0.copy(
+                connection = ConnectionState.Connecting,
+                source = st0.source.copy(kind = kind, sampleRateHz = sr, basebandBwHz = bw),
+                devices = devices,
+                selectedDeviceKey = chosen.key
+            )
+            val opened = usb.requestAndOpen(usbDevice)
             if (opened.isFailure) {
                 reportError(
                     when (opened.exceptionOrNull()) {
@@ -2529,8 +2676,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 val s = stBefore.source
                 val st = stBefore
 
-                // 必须**先打开设备**再下发参数：native 每个 setter 都有 `if (!g_dev) return`，
+                // 必须**先打开设备**再下发参数：native 每个 setter 都有 `if (!g_src) return`，
                 // 顺序反了不会报错，参数被静默丢弃、硬件用上电默认值。
+                if (!SdrNative.selectSource(kind.id)) {
+                    Log.e("SdrController", "selectSource(${kind.id}) 失败")
+                    return@withContext false
+                }
                 if (!SdrNative.setUsbDevice(handle.fd, handle.device.vendorId, handle.device.productId)) {
                     return@withContext false
                 }
@@ -2542,10 +2693,22 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // 顺序反了会让每条链按错误的速率重采样（听感是音调不对）。
                 SdrNative.setDecimation(s.decimation)
                 SdrNative.setIqCorrection(s.iqCorrection)
-                SdrNative.setLnaGain(s.lnaGainDb)
-                SdrNative.setVgaGain(s.vgaGainDb)
-                SdrNative.setAmpEnable(s.ampEnabled)
-                SdrNative.setBiasTee(s.biasTee)
+                when (kind) {
+                    SourceKind.HACKRF -> {
+                        SdrNative.setLnaGain(s.lnaGainDb)
+                        SdrNative.setVgaGain(s.vgaGainDb)
+                        SdrNative.setAmpEnable(s.ampEnabled)
+                        SdrNative.setBiasTee(s.biasTee)
+                    }
+                    SourceKind.RSP1 -> SdrNative.setRsp1Gain(
+                        s.rsp1BasebandGainDb, s.rsp1LnaReduced, s.rsp1MixerReduced
+                    )
+                    SourceKind.RTLSDR -> {
+                        SdrNative.setRtlGainAuto(s.rtlGainAuto)
+                        if (!s.rtlGainAuto) { SdrNative.setRtlTunerGain(s.rtlTunerGainTenthDb) }
+                        SdrNative.setBiasTee(s.biasTee)
+                    }
+                }
                 SdrNative.setCenterFrequency(hwCenter)
                 SdrNative.setFftSize(st.display.fftSize)
                 SdrNative.setFftRate(st.display.fftRateHz)
@@ -2554,7 +2717,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             }
 
             if (!started) {
-                reportError(ConnectionError.DeviceBusy)
+                // 设备打开了但一个样本都没来：与"被别的程序占用"不同，
+                // 报 DeviceBusy 会把人引到"关掉其它 SDR 应用"这条错路上。
+                reportError(ConnectionError.SourceStartFailed)
                 return@launch
             }
 

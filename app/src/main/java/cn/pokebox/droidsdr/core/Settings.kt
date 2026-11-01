@@ -23,6 +23,38 @@ class Settings(context: Context) {
         get() = sp.getInt("sampleRate", 2_000_000)
         set(v) = sp.edit().putInt("sampleRate", v).apply()
 
+    /**
+     * 上次用的信号源。
+     *
+     * 存的是 id 而不是序号：枚举加成员时序号会变，存序号会让"上次用的 RSP1"
+     * 变成别的源。连不上时也会照着它显示参数面板（用户可能只是还没插设备）。
+     */
+    var sourceKind: SourceKind
+        get() = SourceKind.fromId(sp.getString("sourceKind", "").orEmpty()) ?: SourceKind.HACKRF
+        set(v) = sp.edit().putString("sourceKind", v.id).apply()
+
+    /** RSP1 基带增益（0–59 dB）。 */
+    var rsp1BasebandGain: Int
+        get() = sp.getInt("rsp1BbGain", 43).coerceIn(0, 59)
+        set(v) = sp.edit().putInt("rsp1BbGain", v.coerceIn(0, 59)).apply()
+
+    var rsp1LnaReduced: Boolean
+        get() = sp.getBoolean("rsp1LnaRed", false)
+        set(v) = sp.edit().putBoolean("rsp1LnaRed", v).apply()
+
+    var rsp1MixerReduced: Boolean
+        get() = sp.getBoolean("rsp1MixRed", false)
+        set(v) = sp.edit().putBoolean("rsp1MixRed", v).apply()
+
+    /** RTL-SDR tuner 增益（0.1 dB）。 */
+    var rtlTunerGainTenthDb: Int
+        get() = sp.getInt("rtlGain", 280)
+        set(v) = sp.edit().putInt("rtlGain", v).apply()
+
+    var rtlGainAuto: Boolean
+        get() = sp.getBoolean("rtlGainAuto", true)
+        set(v) = sp.edit().putBoolean("rtlGainAuto", v).apply()
+
     var lnaGain: Int
         get() = sp.getInt("lnaGain", 24)
         set(v) = sp.edit().putInt("lnaGain", v).apply()
@@ -375,11 +407,17 @@ class Settings(context: Context) {
         // 调谐粒度也一起存：它属于通道，但启动时是新建通道，只能从这里恢复
         state.selectedVfo?.let { sp.putLong("lastStepHz", it.stepHz) }
         sp.putInt("sampleRate", state.source.sampleRateHz)
+        sp.putString("sourceKind", state.source.kind.id)
         sp.putInt("lnaGain", state.source.lnaGainDb)
         sp.putInt("vgaGain", state.source.vgaGainDb)
         sp.putBoolean("ampEnabled", state.source.ampEnabled)
         sp.putBoolean("biasTee", state.source.biasTee)
         sp.putInt("basebandBw", state.source.basebandBwHz)
+        sp.putInt("rsp1BbGain", state.source.rsp1BasebandGainDb)
+        sp.putBoolean("rsp1LnaRed", state.source.rsp1LnaReduced)
+        sp.putBoolean("rsp1MixRed", state.source.rsp1MixerReduced)
+        sp.putInt("rtlGain", state.source.rtlTunerGainTenthDb)
+        sp.putBoolean("rtlGainAuto", state.source.rtlGainAuto)
         sp.putInt("decimation", state.source.decimation)
         sp.putBoolean("iqCorrection", state.source.iqCorrection)
         sp.putInt("fftSize", state.display.fftSize)
@@ -432,20 +470,36 @@ class Settings(context: Context) {
     /** 启动时把存下来的参数还原成初始状态。 */
     fun toInitialState(): SdrUiState {
         val freq = lastFreqHz
+        // 档位表是按源变化的：上次在 HackRF 上选的 20 MS/s，换到 RSP1 上根本不存在，
+        // 这里按源夹一次，避免启动后立刻显示一个硬件不支持的采样率。
+        val kind = sourceKind
+        val sr = if (sampleRate in kind.sampleRates) sampleRate else kind.defaultSampleRate
+        val bw = when {
+            kind.basebandBws.isEmpty() -> 0
+            basebandBwHz in kind.basebandBws -> basebandBwHz
+            // 换过源之后旧档位可能不存在：取最宽那档，别一启动就落在最窄的滤波器上
+            else -> kind.basebandBws.last()
+        }
         return SdrUiState(
             source = SourceConfig(
-                sampleRateHz = sampleRate,
+                kind = kind,
+                sampleRateHz = sr,
                 lnaGainDb = lnaGain,
                 vgaGainDb = vgaGain,
                 ampEnabled = ampEnabled,
                 biasTee = biasTee,
-                basebandBwHz = basebandBwHz,
+                basebandBwHz = bw,
+                rsp1BasebandGainDb = rsp1BasebandGain,
+                rsp1LnaReduced = rsp1LnaReduced,
+                rsp1MixerReduced = rsp1MixerReduced,
+                rtlTunerGainTenthDb = rtlTunerGainTenthDb,
+                rtlGainAuto = rtlGainAuto,
                 tuningOffsetHz = tuningOffsetHz,
                 decimation = decimation,
                 iqCorrection = iqCorrection
             ),
             hwCenterHz = freq,
-            view = ViewState(centerHz = freq, spanHz = sampleRate.toLong()),
+            view = ViewState(centerHz = freq, spanHz = sr.toLong()),
             display = DisplayConfig(
                 fftSize = fftSize,
                 fftRateHz = fftRate,

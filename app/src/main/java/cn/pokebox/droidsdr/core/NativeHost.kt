@@ -8,8 +8,9 @@ import android.util.Log
  * 设计要点：native 库加载失败不能导致应用启动失败，[available] 是运行时算出来的，
  * 不是编译期常量。
  *
- * native 侧（`sdr_host.cpp` + `radio_engine.cpp`）负责：libhackrf 收发、FFT、每条 VFO 的
- * 解调链、音频混音、IQ 录制。Kotlin 侧只做参数转发、手势、绘制。
+ * native 侧（`sdr_host.cpp` + `sdr_source_*.cpp` + `radio_engine.cpp`）负责：
+ * 三套设备驱动（HackRF / RSP1 / RTL-SDR）、FFT、每条 VFO 的解调链、音频混音、IQ 录制。
+ * Kotlin 侧只做参数转发、手势、绘制。
  */
 object SdrNative {
 
@@ -23,9 +24,11 @@ object SdrNative {
     init {
         var err: String? = null
         try {
-            // 顺序不能反：libsdrhost 依赖 libusb-1.0 与 libhackrf
+            // 顺序不能反：libsdrhost 依赖 libusb-1.0 / libhackrf / libmirisdr / librtlsdr
             System.loadLibrary("usb-1.0")
             System.loadLibrary("hackrf")
+            System.loadLibrary("mirisdr")
+            System.loadLibrary("rtlsdr")
             System.loadLibrary("sdrhost")
         } catch (t: Throwable) {
             err = t.message ?: t.javaClass.simpleName
@@ -36,6 +39,8 @@ object SdrNative {
     }
 
     external fun initialize(root: String, resDir: String): Boolean
+
+    /** 编进库里的源 id 列表（`hackrf_source` / `rsp1_source` / `rtlsdr_source`）。 */
     external fun availableSources(): Array<String>
 
     /**
@@ -43,27 +48,61 @@ object SdrNative {
      *
      * Android 不允许 native 枚举 /dev/bus/usb，必须先由 Kotlin 侧
      * UsbManager.requestPermission → openDevice → getFileDescriptor，
-     * 再把 fd 交给 libusb_wrap_sys_device。
+     * 再把 fd 交给 libusb_wrap_sys_device（三套驱动各自包装）。
+     *
+     * 具体走哪套驱动由 VID/PID 决定（复刻版 RSP1 与正品同为 1df7:2500）。
      */
     external fun setUsbDevice(fd: Int, vid: Int, pid: Int): Boolean
 
+    /** 选择信号源（在 [setUsbDevice] 之前调用）。参数是 [SourceKind.id]。 */
     external fun selectSource(moduleName: String): Boolean
+
+    /** 当前打开的源 id；空串 = 没有设备。 */
+    external fun currentSource(): String
+
+    /** 当前源能不能发射。RSP1 / RTL-SDR 恒为 false。 */
+    external fun canTransmit(): Boolean
+
     external fun start(): Boolean
 
     /** 只停 rx，设备句柄仍开着；要真正释放设备必须调 [release]。 */
     external fun stop()
 
-    /** stop_rx + hackrf_close。断开连接时必须调，否则下次 open_by_fd 会报"设备被占用"。 */
+    /** stop_rx + 关设备。断开连接时必须调，否则下次 open_by_fd 会报"设备被占用"。 */
     external fun release()
 
     external fun setCenterFrequency(hz: Long)
     external fun setSampleRate(hz: Int)
 
-    // 三个独立控件，与 HackRF 模块一一对应，不存在"总增益"
+    // ---------------- HackRF 的三个独立增益 ----------------
+    // 与 HackRF 模块一一对应，不存在"总增益"。非 HackRF 源上是空操作。
     external fun setLnaGain(db: Int)
     external fun setVgaGain(db: Int)
     external fun setAmpEnable(on: Boolean)
     external fun setBiasTee(on: Boolean)
+
+    // ---------------- RSP1（MSi2500 + MSi001）----------------
+
+    /**
+     * 三段增益。
+     *
+     * @param basebandDb 基带增益 0–59 dB（连续）
+     * @param lnaReduced LNA 衰减 24 dB（射频端，直接影响灵敏度）
+     * @param mixerReduced 混频器衰减 19 dB
+     */
+    external fun setRsp1Gain(basebandDb: Int, lnaReduced: Boolean, mixerReduced: Boolean)
+
+    // ---------------- RTL-SDR ----------------
+
+    /**
+     * tuner 增益（0.1 dB）。驱动只有离散档位，会吸附到"最接近且不超过"的值，
+     * 返回实际生效值——界面照实显示，不假装连续可调。
+     */
+    external fun setRtlTunerGain(tenthDb: Int): Int
+
+    /** tuner 自动增益（R820T 内部 AGC）。 */
+    external fun setRtlGainAuto(on: Boolean)
+
     /** 抽取比（1/2/4/8/16/32/64）。返回实际生效值。 */
     external fun setDecimation(ratio: Int): Int
     /** IQ 校正（直流抑制）。 */
@@ -71,8 +110,8 @@ object SdrNative {
     /** 抽取后的有效采样率（Hz）。 */
     external fun effectiveSampleRate(): Double
     /**
-     * 模拟基带滤波器带宽。传 0 = Auto（按当前采样率由 libhackrf 计算）。
-     * 与 SDR++ `hackrf_source` 的 Bandwidth 下拉是同一个硬件设置。
+     * 模拟基带滤波器带宽。传 0 = Auto（仅 HackRF 有 Auto）。
+     * HackRF 走 MAX2837 的 17 档；RSP1 走 MSi001 的 8 档；RTL-SDR 无此旋钮。
      */
     external fun setBasebandFilter(hz: Int)
 

@@ -576,15 +576,16 @@ fun VfoPanel(
 ) {
     val vfo = state.selectedVfo
     if (vfo == null) {
-        EmptyHint("未连接设备。展开右上角菜单 → 连接 HackRF。")
+        EmptyHint("未连接设备。展开右上角菜单 → 设备 → 连接。")
         return
     }
 
     Column(modifier = modifier.verticalScroll(rememberScrollState())) {
         // 发射放最上面：按住说话是最"即时"的动作，用户不看别的参数也要先能按到它。
-        // 只在对讲类模式（NFM/WFM/AM/DSB）下出现——USB/LSB/CW/RAW 没有对应的调制器，
+        // 只在对讲类模式（NFM/WFM/AM/DSB）**且源能发射**时出现——
+        // USB/LSB/CW/RAW 没有对应的调制器，RSP1/RTL-SDR 没有发射链路，
         // 显示一个必然失败的按钮比不显示更糟。
-        if (supportsTx(vfo.mode)) {
+        if (supportsTx(vfo.mode) && state.source.canTransmit) {
             TxSectionVfo(state, controller)
         }
         PanelSection("解调模式") {
@@ -622,6 +623,13 @@ fun VfoPanel(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "USB/LSB/CW/RAW 只能接收，不支持发射",
+                    style = SdrTheme.type.hint,
+                    color = SdrTheme.colors.textHint
+                )
+            } else if (!state.source.canTransmit) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "${state.source.kind.displayName} 只能接收，不支持发射",
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.textHint
                 )
@@ -1915,7 +1923,18 @@ private fun IqDomain(
         FileEntryRow(count, bytes) { showList = true }
 
         Spacer(Modifier.height(4.dp))
-        ReplayBlock(state, controller) { showPick = true }
+        if (state.source.canTransmit) {
+            ReplayBlock(state, controller) { showPick = true }
+        } else {
+            // 重放是把 IQ 发回空中，RSP1 / RTL-SDR 没有发射链路。
+            // 直接不显示按钮，比显示一个灰按钮更省得用户去点它、猜为什么没反应。
+            Text(
+                "${state.source.kind.displayName} 只能接收：IQ 录制照常可用，" +
+                    "把录制重放回空中需要带发射链路的设备（HackRF）。",
+                style = t.hint,
+                color = c.textHint
+            )
+        }
     }
 
     if (showList) {

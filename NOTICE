@@ -84,6 +84,31 @@ Corresponding source is available from the URLs above at the revision pinned
 in `tools/build_native.sh` (`HACKRF_REF` / `LIBUSB_VER`). Rebuilding from
 source: run `tools/build_native.sh` (requires WSL + Android NDK).
 
+RSP1 (MSi2500) and RTL-SDR drivers
+----------------------------------
+`app/src/main/jniLibs/arm64-v8a/libmirisdr.so` and `librtlsdr.so` are
+prebuilt binaries (arm64-v8a, Android API 26) built from:
+
+    libmirisdr  https://github.com/f4exb/libmirisdr-4
+                (MSi2500 + MSi001 — SDRplay RSP1 and its clones. The official
+                SDRplay API refuses clone hardware, so the open driver is used)
+                License: GPL-2.0-or-later
+
+    librtlsdr   https://gitea.osmocom.org/sdr/rtl-sdr  (v2.0.2)
+                (RTL2832U + R820T/R828D/E4000)
+                License: GPL-2.0-or-later
+
+Both are patched to add an open-by-file-descriptor entry point
+(`mirisdr_open_fd` / `rtlsdr_open_fd`), because Android does not allow libusb
+to enumerate `/dev/bus/usb`. The patches are in `tools/patches/` and are
+applied at build time; revisions are pinned in `tools/build_radio_libs.sh`
+(`MIRISDR_REF` / `RTLSDR_REF`). Rebuilding: run `tools/build_radio_libs.sh`
+(works in Git Bash + Android NDK, no WSL required).
+
+Source for the patched trees: the URLs above at the pinned revisions, plus
+the two patch files in this repository.
+
+
 SSTV (slow-scan television)
 ---------------------------
 The mode tables in `app/src/main/java/cn/pokebox/droidsdr/core/sstv/SstvModes.kt`

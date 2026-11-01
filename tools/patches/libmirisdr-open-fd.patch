@@ -1,0 +1,322 @@
+--- a/include/mirisdr.h
++++ b/include/mirisdr.h
+@@ -57,7 +57,11 @@
+ 
+ /* main */
+ MIRISDR_API int mirisdr_open (mirisdr_dev_t **p, uint32_t index);
++/* Android/Linux：从已打开的 USB fd 取设备（本仓库补丁，上游没有）。 */
++MIRISDR_API int mirisdr_open_fd (mirisdr_dev_t **p, int fd);
+ MIRISDR_API int mirisdr_close (mirisdr_dev_t *p);
++/* 强制关闭（本仓库补丁）：async 失败后也能释放句柄，不做控制传输。 */
++MIRISDR_API int mirisdr_close_forced (mirisdr_dev_t *p);
+ MIRISDR_API int mirisdr_reset (mirisdr_dev_t *p);                       /* extra */
+ MIRISDR_API int mirisdr_reset_buffer (mirisdr_dev_t *p);
+ MIRISDR_API int mirisdr_get_usb_strings (mirisdr_dev_t *dev, char *manufact, char *product, char *serial);
+--- a/src/async.c
++++ b/src/async.c
+@@ -93,6 +93,18 @@
+ 
+     if (!p) goto failed;
+ 
++    /* 诊断：前几次传输的回调状况。
++     * "完全没回调"（日志一条都没有）与"回调了但 actual=0"是两种完全不同的故障：
++     * 前者是 URB 没提交/接口没切过去，后者是设备没在出数。 */
++    {
++        static int logged = 0;
++        if (logged < 8) {
++            fprintf(stderr, "xfer status=%d type=%d actual=%d iso_packets=%d\n",
++                    xfer->status, xfer->type, xfer->actual_length, xfer->num_iso_packets);
++            logged++;
++        }
++    }
++
+     /* zpracujeme pouze kompletní přenos */
+     if (xfer->status == LIBUSB_TRANSFER_COMPLETED) {
+         /*
+@@ -201,6 +213,15 @@
+             fprintf( stderr, "error re-submitting URB on device %u\n", p->index);
+             goto failed;
+         }
++    } else if (xfer->status == LIBUSB_TRANSFER_OVERFLOW) {
++        /* 设备这一包比缓冲区大：丢掉这包数据、把 URB 重投即可继续收。
++         * 原来的实现把 OVERFLOW 当致命错误，整条流就此中断 —— 实测刚从上一
++         * 个会话切过来时（设备还在往外吐缓存数据）就是这个现象。 */
++        fprintf( stderr, "overflow on device %u, dropping buffer and resubmitting\n", p->index);
++        if (libusb_submit_transfer(xfer) < 0) {
++            fprintf( stderr, "error re-submitting URB on device %u\n", p->index);
++            goto failed;
++        }
+     } else if (xfer->status != LIBUSB_TRANSFER_CANCELLED) {
+         fprintf( stderr, "error async transfer status %d on device %u\n", xfer->status, p->index);
+         goto failed;
+@@ -380,6 +401,8 @@
+ #endif
+         if ((r = libusb_set_interface_alt_setting(p->dh, 0, 3)) < 0) {
+             fprintf( stderr, "failed to use alternate setting for Bulk mode on miri usb device %u with code %d\n", p->index, r);
++        } else {
++            fprintf( stderr, "alt setting 3 (bulk) ok\n");
+         }
+         break;
+     case MIRISDR_TRANSFER_ISOC:
+@@ -388,6 +411,8 @@
+ #endif
+         if ((r = libusb_set_interface_alt_setting(p->dh, 0, 1)) < 0) {
+             fprintf( stderr, "failed to use alternate setting for Isochronous mode on miri usb device %u with code %d\n", p->index, r);
++        } else {
++            fprintf( stderr, "alt setting 1 (isoc) ok\n");
+         }
+         break;
+     default:
+@@ -440,6 +465,9 @@
+ 
+     p->async_status = MIRISDR_ASYNC_RUNNING;
+ 
++    fprintf(stderr, "async running: transfer=%d bufs=%u out_len=%u\n",
++            p->transfer, p->xfer_buf_num, p->xfer_out_len);
++
+     while (p->async_status != MIRISDR_ASYNC_INACTIVE) {
+         /* počkáme na další událost */
+         if ((r = libusb_handle_events_timeout(p->ctx, &tv)) < 0) {
+--- a/src/async.h
++++ b/src/async.h
+@@ -20,7 +20,7 @@
+ #define DEFAULT_ISO_PACKETS     8
+ #define DEFAULT_ISO_TIMEOUT     1000
+ 
+-#define DEFAULT_BULK_BUFFER     16384
++#define DEFAULT_BULK_BUFFER     65536   /* 16 KB 会 OVERFLOW：MSi2500 一次突发可超过 16 KB */
+ #define DEFAULT_BULK_TIMEOUT    1000
+ 
+ #define DEFAULT_BUF_NUMBER      32
+--- a/src/libmirisdr.c
++++ b/src/libmirisdr.c
+@@ -34,6 +34,16 @@
+ #define LIBUSB_CALL
+ #endif
+ 
++/*
++ * Android：应用进程的 stderr 是 /dev/null，库里的诊断信息全被吞掉，
++ * 出问题只能看到"没数据"这一个现象。这里把所有 fprintf(stderr, ...)
++ * 改道 logcat —— 只影响诊断输出，逻辑一行没动。
++ */
++#if defined(__ANDROID__)
++#include <android/log.h>
++#define fprintf(stream, ...) __android_log_print(ANDROID_LOG_INFO, "libmirisdr", __VA_ARGS__)
++#endif
++
+ /* hlavní hlavičkový soubor */
+ #include "mirisdr.h"
+ 
+@@ -53,55 +63,21 @@
+ #include "soft.c"
+ #include "sync.c"
+ 
+-int mirisdr_open (mirisdr_dev_t **p, uint32_t index) {
+-    mirisdr_dev_t *dev = NULL;
+-    libusb_device **list, *device = NULL;
+-    struct libusb_device_descriptor dd;
+-    ssize_t i, i_max;
+-    size_t count = 0;
++/* 设备拿到 dh 之后的公共初始化：停流、claim 接口、写初始寄存器。
++ *
++ * 抽出来是为了让 mirisdr_open（按索引枚举）和 mirisdr_open_fd（Android 传 fd）
++ * 走同一套初始化，避免两边的默认值悄悄分叉。
++ * do_reset：枚举路径需要 libusb_reset_device 把设备叫醒；fd 路径不能做——
++ * Android 上 USBDEVFS_RESET 之后 Java 侧持有的 UsbDeviceConnection 会失效。
++ */
++static int mirisdr_init_device (mirisdr_dev_t *dev, int do_reset) {
+     int r;
+ 
+-    *p = NULL;
+-
+-    if (!(dev = malloc(sizeof(*dev)))) return -ENOMEM;
+-
+-    memset(dev, 0, sizeof(*dev));
+-
+-    /* ostatní parametry */
+-    dev->index = index;
+-
+-    libusb_init(&dev->ctx);
+-    i_max = libusb_get_device_list(dev->ctx, &list);
+-
+-    for (i = 0; i < i_max; i++) {
+-        libusb_get_device_descriptor(list[i], &dd);
+-
+-        if ((mirisdr_device_get(dd.idVendor, dd.idProduct)) &&
+-            (count++ == index)) {
+-            device = list[i];
+-            break;
+-        }
+-    }
+-
+-    /* nenašli jsme zařízení */
+-    if (!device) {
+-        libusb_free_device_list(list, 1);
+-        fprintf( stderr, "no miri device %u found\n", dev->index);
+-        goto failed;
++    if (do_reset) {
++        /* reset je potřeba, jinak občas zařízení odmítá komunikovat */
++        mirisdr_reset(dev);
+     }
+ 
+-    /* otevření zařízení */
+-    if ((r = libusb_open(device, &dev->dh)) < 0) {
+-        libusb_free_device_list(list, 1);
+-        fprintf( stderr, "failed to open miri usb device %u with code %d\n", dev->index, r);
+-        goto failed;
+-    }
+-
+-    libusb_free_device_list(list, 1);
+-
+-    /* reset je potřeba, jinak občas zařízení odmítá komunikovat */
+-    mirisdr_reset(dev);
+-
+     /* ještě je třeba vždy ukončit i streamování, které může být při otevření aktivní */
+     mirisdr_streaming_stop(dev);
+     mirisdr_adc_stop(dev);
+@@ -163,6 +139,60 @@
+     mirisdr_set_soft(dev);
+     mirisdr_set_gain(dev);
+ 
++    return 0;
++
++failed:
++    return -1;
++}
++
++int mirisdr_open (mirisdr_dev_t **p, uint32_t index) {
++    mirisdr_dev_t *dev = NULL;
++    libusb_device **list, *device = NULL;
++    struct libusb_device_descriptor dd;
++    ssize_t i, i_max;
++    size_t count = 0;
++    int r;
++
++    *p = NULL;
++
++    if (!(dev = malloc(sizeof(*dev)))) return -ENOMEM;
++
++    memset(dev, 0, sizeof(*dev));
++
++    /* ostatní parametry */
++    dev->index = index;
++
++    libusb_init(&dev->ctx);
++    i_max = libusb_get_device_list(dev->ctx, &list);
++
++    for (i = 0; i < i_max; i++) {
++        libusb_get_device_descriptor(list[i], &dd);
++
++        if ((mirisdr_device_get(dd.idVendor, dd.idProduct)) &&
++            (count++ == index)) {
++            device = list[i];
++            break;
++        }
++    }
++
++    /* nenašli jsme zařízení */
++    if (!device) {
++        libusb_free_device_list(list, 1);
++        fprintf( stderr, "no miri device %u found\n", dev->index);
++        goto failed;
++    }
++
++    /* otevření zařízení */
++    if ((r = libusb_open(device, &dev->dh)) < 0) {
++        libusb_free_device_list(list, 1);
++        fprintf( stderr, "failed to open miri usb device %u with code %d\n", dev->index, r);
++        goto failed;
++    }
++
++    libusb_free_device_list(list, 1);
++
++    if (mirisdr_init_device(dev, 1) < 0) goto failed;
++
+     *p = dev;
+ 
+     return 0;
+@@ -180,6 +210,84 @@
+     return -1;
+ }
+ 
++/* Android 打开路径：fd 由 UsbManager.openDevice() 之后传进来。
++ *
++ * libusb 在 Android 上枚举不了 /dev/bus/usb，libusb_open(libusb_device*) 无从谈起；
++ * 唯一可行的是 libusb_wrap_sys_device()——它把已有的 fd 包成一个 handle，
++ * 后面的 claim / 控制传输 / 异步读全部照常。这与 libhackrf 的 open_by_fd 同一条路子。
++ *
++ * 不做 reset：USBDEVFS_RESET 之后 Java 侧那个 UsbDeviceConnection 就不好使了。
++ * 传输固定用 BULK：Android 的 usbfs 对等时传输支持视内核/主控而定，
++ * 而 MSi2500 的 alt setting 3 就是 bulk，速率够（2 MS/s × 2 B = 4 MB/s，上限 24 MB/s）。
++ */
++int mirisdr_open_fd (mirisdr_dev_t **p, int fd) {
++    mirisdr_dev_t *dev = NULL;
++    int r;
++
++    *p = NULL;
++
++    if (!(dev = malloc(sizeof(*dev)))) return -ENOMEM;
++
++    memset(dev, 0, sizeof(*dev));
++    dev->index = 0;
++
++    if ((r = libusb_init(&dev->ctx)) < 0) {
++        fprintf(stderr, "libusb_init failed with code %d\n", r);
++        free(dev);
++        return -1;
++    }
++
++    if ((r = libusb_wrap_sys_device(dev->ctx, (intptr_t) fd, &dev->dh)) < 0) {
++        fprintf(stderr, "libusb_wrap_sys_device failed with code %d\n", r);
++        goto failed;
++    }
++
++    if (mirisdr_init_device(dev, 0) < 0) goto failed;
++
++    dev->transfer = MIRISDR_TRANSFER_BULK;
++
++    *p = dev;
++
++    return 0;
++
++failed:
++    if (dev) {
++        if (dev->dh) {
++            libusb_release_interface(dev->dh, 0);
++            libusb_close(dev->dh);
++        }
++        if (dev->ctx) libusb_exit(dev->ctx);
++        free(dev);
++    }
++
++    return -1;
++}
++
++/* 强制关闭：不依赖 async_status，也不做任何控制传输。
++ *
++ * 上游的 mirisdr_close 在 async_status == FAILED 时**故意不 close 句柄**
++ * （怕回调还在用），结果设备一直被 claim 着，下一次 open 必然失败。
++ * 起流失败后要干净地还设备，只能走这条不碰 URB 的路径。
++ * 调用前必须保证读线程已经 join。
++ */
++int mirisdr_close_forced (mirisdr_dev_t *p) {
++    if (!p) return -1;
++
++    mirisdr_async_free(p);   /* 幂等：已释放过就什么都不做 */
++
++    if (p->dh) {
++        libusb_release_interface(p->dh, 0);
++        libusb_close(p->dh);
++        p->dh = NULL;
++    }
++    if (p->ctx) {
++        libusb_exit(p->ctx);
++        p->ctx = NULL;
++    }
++    free(p);
++    return 0;
++}
++
+ int mirisdr_close (mirisdr_dev_t *p) {
+     if (!p) goto failed;
+ 

@@ -120,32 +120,80 @@ keytool -list -v -keystore droidSDR-release.jks -alias droidSDR   # 取 SHA1
 
 对外发过包后更换密钥等同于更换应用身份，老用户需卸载重装。密钥库须离线备份。
 
-## 5. HackRF 的 native 依赖
+## 5. 三种设备的 native 依赖
 
 | 文件 | 大小 | 来源 |
 |---|---|---|
-| `jniLibs/arm64-v8a/libhackrf.so` | 126 KB | `AlexandreRouma/hackrf` |
 | `jniLibs/arm64-v8a/libusb-1.0.so` | 429 KB | libusb 1.0.27 |
-| `cpp/third_party/include/hackrf.h` | 14 KB | 同上 |
-| `cpp/third_party/include/libusb-1.0/libusb.h` | 83 KB | 同上 |
+| `jniLibs/arm64-v8a/libhackrf.so` | 126 KB | `AlexandreRouma/hackrf` |
+| `jniLibs/arm64-v8a/libmirisdr.so` | 38 KB | `f4exb/libmirisdr-4` + 本仓库补丁 |
+| `jniLibs/arm64-v8a/librtlsdr.so` | 78 KB | `osmocom/rtl-sdr` v2.0.2 + 本仓库补丁 |
+| `cpp/third_party/include/{hackrf,mirisdr,rtl-sdr,libusb-1.0}.h` | — | 同上 |
 
-使用 fork 而非上游的原因：上游无 `hackrf_open_by_fd()`。Android 不允许 libusb 枚举
-`/dev/bus/usb`，fd 必须由 Java 层传入。
+**为什么都要改**：Android 不允许 libusb 枚举 `/dev/bus/usb`，fd 必须由 Java 层
+（`UsbManager.openDevice`）传下来。三个上游库都没有这个入口：
+
+| 库 | 上游补丁 |
+|---|---|
+| libhackrf | fork 里自带 `hackrf_open_by_fd()` |
+| libmirisdr | `tools/patches/libmirisdr-open-fd.patch` → `mirisdr_open_fd()` |
+| librtlsdr | `tools/patches/librtlsdr-open-fd.patch` → `rtlsdr_open_fd()` |
+
+两个补丁都只是"绕过枚举"：拿到 handle 之后的 claim、寄存器初始化、tuner 探测
+与桌面路径**完全同一套代码**（原函数体被抽成公共初始化函数，两边共用）。
 
 `CMakeLists.txt` 按以下顺序查找，无需手工指定：
 
-1. `<项目上级目录>/android_build/native/arm64-v8a/`（`tools/build_native.sh` 输出）
+1. `<项目上级目录>/android_build/native/arm64-v8a/`（交叉编译产物，**四个头都在**才采用）
 2. 仓库自带的 `jniLibs/` 与 `third_party/include/`
 
-需重新编译第三方库时（升级版本、更换 ABI）：
+第 1 条要判四个头，是因为 `android_build/` 可能来自别的 worktree，只编过
+libusb + libhackrf；直接用它会缺 `mirisdr.h` / `rtl-sdr.h`。
+
+重新编译：
 
 ```bash
-./tools/build_native.sh          # 需 WSL + Android NDK
+./tools/build_radio_libs.sh     # libmirisdr + librtlsdr，Git Bash + NDK 即可，不需要 WSL
+./tools/build_native.sh         # libusb + libhackrf，需要 WSL
 ```
 
-版本固定在脚本顶部 `LIBUSB_VER` / `HACKRF_REF`。脚本必须在 WSL 中执行：Git Bash 下
-`configure` 会把 `--disable-udev` 误解析为 `--disable-0`。NDK 路径用 `WSL_NDK` 覆盖，
-默认 `/root/android-ndk-r26d`。产物同时写入 `android_build/` 与 `jniLibs/`。
+`build_radio_libs.sh` 会下载固定提交的上游源码、打补丁、交叉编译，并把 `.so` 与头文件
+写回仓库。版本固定在脚本顶部 `MIRISDR_REF` / `RTLSDR_REF`。
+
+### 5.1 设备支持范围
+
+| 源 | VID:PID | 采样率 | 带宽旋钮 | 发射 |
+|---|---|---|---|---|
+| HackRF | `1d50:*` | 2–20 MS/s | MAX2837 17 档 + Auto | 有（半双工） |
+| RSP1 / 复刻版 | `1df7:2500` 等 | 1.3–10 MS/s | MSi001 8 档 | 无 |
+| RTL-SDR | `0bda:2832/2838` | 0.9–3.2 MS/s | 无 | 无 |
+
+RSP1 走 libmirisdr 而不是 SDRplay 官方 API：官方 API 带设备白名单，国内复刻版
+会被直接拒绝，而两者在 USB 层是同一颗 MSi2500。样本格式取 `504_S8`（8 bit 交错 IQ），
+与 HackRF 同构，引擎不需要第二条数据通路。
+
+USB 传输方式按 **BULK 优先**：MSi2500 的 alt setting 3 就是 bulk，实测复刻版可用。
+单个 URB 必须给到 **64 KB** —— 芯片一次突发就会填满 64 KB，16 KB 的缓冲会让 libusb
+报 `LIBUSB_TRANSFER_OVERFLOW`（status 6）。上游把 OVERFLOW 当致命错误直接中断整条流，
+补丁里改成"丢掉这一包并重投"，所以从上一个会话切过来时不会再把流打断。
+
+**等时传输在 Android 上拿不到数据**。起流 600 ms 无样本时先同模式重试一次，
+仍失败才切 isoc 再试；两种都不通则强制关闭设备并返回失败，界面显示
+「设备没有数据（起流失败）」，而不是"已连接 + 死频谱"。
+
+**起流失败后不得再对设备做控制传输**：read_async 走到 FAILED 之后，再写寄存器会在
+`libusb_submit_transfer` 里 SIGSEGV（实测堆栈：`mirisdr_streaming_stop` →
+`libusb_control_transfer` → `libusb_submit_transfer`）。因此补丁额外提供
+`mirisdr_close_forced()`：不碰 URB、不看 async_status，直接 release + close，
+用来在失败路径上把设备干净地还给系统（上游 `mirisdr_close` 在 FAILED 时会刻意不关句柄）。
+
+libmirisdr 的 `fprintf(stderr, …)` 在补丁里改道 logcat（tag `libmirisdr`）：
+应用进程的 stderr 是 /dev/null，不这么做只能看到"没数据"这一个现象。
+诊断日志会打前 8 次 URB 的 `status/type/actual`、alt setting 结果与采样率丢失计数。
+
+RTL-SDR 与 RSP1 都是纯接收设备，界面上的发射入口（按住说话、IQ 重放、SSTV 发射）
+按 `SourceKind.canTransmit` 隐藏，native 侧同样会拒绝调用。
+
 
 ## 6. 地图后端
 
@@ -228,10 +276,11 @@ ADS-B 报文是 WGS-84；高德底图是 GCJ-02，网格版是 WGS-84。转换�
 *.jks  *.keystore  keystore.properties   签名
 local.properties                         本机 SDK 路径与高德 Key
 app/libs/                                高德 jar（专有许可）
-app/src/main/jniLibs/                    除 libhackrf.so 与 libusb-1.0.so 外
+app/src/main/jniLibs/                    除下列四个 .so 外
 android_build/                           native 中间产物
 build/  .gradle/  *.apk                  构建产物
 ```
 
-例外：`jniLibs/arm64-v8a/libhackrf.so` 与 `libusb-1.0.so` 入库。二者仅 fork 版可用且
-体积小，入库可免除交叉编译工具链依赖；同目录下的高德 `.so` 仍被忽略。
+例外：`jniLibs/arm64-v8a/` 下的 `libusb-1.0.so`、`libhackrf.so`、`libmirisdr.so`、
+`librtlsdr.so` 入库。四者都带"从 fd 打开"的私有能力（或依赖它），体积合计不到 700 KB，
+入库可免除交叉编译工具链依赖；同目录下的高德 `.so` 仍被忽略。

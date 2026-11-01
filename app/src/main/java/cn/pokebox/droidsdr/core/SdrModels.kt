@@ -108,34 +108,163 @@ data class RdsInfo(
     val any: Boolean get() = psValid || rtValid || piValid || ptyValid
 }
 
-/** 信号源种类。直连实现只有 HackRF。 */
-enum class SourceKind(val id: String, val displayName: String) {
-    HACKRF("hackrf_source", "HackRF");
+/**
+ * 信号源种类。
+ *
+ * 三种硬件的差别是**真实的**，不做归一化：能不能发射、采样率范围、模拟带宽档位、
+ * 有几个增益旋钮，全都按硬件原样列在这里。界面据此决定显示哪些控件，
+ * 而不是给一个"看起来都能用"的统一面板。
+ *
+ * [id] 必须与 native 侧 `Source::id()` 一致（`selectSource` 靠它对表）。
+ */
+enum class SourceKind(
+    val id: String,
+    val displayName: String,
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路。 */
+    val canTransmit: Boolean,
+    /** 该硬件可用的采样率档位（Hz）。 */
+    val sampleRates: List<Int>,
+    /** 模拟基带带宽档位（Hz），`0` = Auto；空表 = 该硬件没有这个旋钮。 */
+    val basebandBws: List<Int>,
+    /** 有没有天线端口供电（Bias Tee）。RSP1 复刻版没有。 */
+    val hasBiasTee: Boolean,
+    /** 连接时的默认采样率。 */
+    val defaultSampleRate: Int
+) {
+    /** HackRF：2–20 MS/s，7 个常用档（与 SDR++ hackrf_source 一致）。 */
+    HACKRF(
+        id = "hackrf_source",
+        displayName = "HackRF",
+        canTransmit = true,
+        sampleRates = listOf(2_000_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000),
+        basebandBws = listOf(
+            0,
+            1_750_000, 2_500_000, 3_500_000, 5_000_000, 5_500_000, 6_000_000, 7_000_000,
+            8_000_000, 9_000_000, 10_000_000, 12_000_000, 14_000_000, 15_000_000,
+            20_000_000, 24_000_000, 28_000_000
+        ),
+        hasBiasTee = true,
+        defaultSampleRate = 2_000_000
+    ),
+
+    /**
+     * RSP1 系列（MSi2500 + MSi001），含国内复刻版。
+     *
+     * 采样率不是任意值：MSi2500 的 ADC 在 1.3–15 MS/s 内可配，但 RSP1 的
+     * 官方规格上限是 **10 MS/s**，再往上 MSi001 的中频链路跟不上（复刻版更甚）。
+     * 8 bit 的 504 格式本身允许到 12.096 MS/s，这里只取到 10。
+     *
+     * 带宽是 MSi001 的 8 档带通（最大 8 MHz），与采样率**不是**一回事：
+     * 10 MS/s + 8 MHz 带宽时，两侧各约 1 MHz 是滤波器的滚降区，不是真实信号。
+     */
+    RSP1(
+        id = "rsp1_source",
+        displayName = "RSP1",
+        canTransmit = false,
+        sampleRates = listOf(
+            1_536_000, 2_000_000, 2_400_000, 3_200_000, 4_000_000, 6_000_000, 8_000_000, 10_000_000
+        ),
+        basebandBws = listOf(200_000, 300_000, 600_000, 1_536_000, 5_000_000, 6_000_000, 7_000_000, 8_000_000),
+        hasBiasTee = false,
+        defaultSampleRate = 2_000_000
+    ),
+
+    /**
+     * RTL-SDR（RTL2832U + R820T/R828D/E4000）。
+     *
+     * 0.9–3.2 MS/s：R820T 超过 3.2 会丢样，低于 0.9 驱动会自己抬回来。
+     * 没有可编程模拟滤波器——中频带宽由 tuner 与采样率共同决定，上游也没有这个旋钮。
+     */
+    RTLSDR(
+        id = "rtlsdr_source",
+        displayName = "RTL-SDR",
+        canTransmit = false,
+        sampleRates = listOf(1_024_000, 1_200_000, 1_536_000, 2_000_000, 2_048_000, 2_400_000, 3_200_000),
+        basebandBws = emptyList(),
+        hasBiasTee = true,
+        defaultSampleRate = 2_400_000
+    );
 
     companion object {
         fun fromId(id: String): SourceKind? = entries.firstOrNull { it.id == id }
+
+        /**
+         * 按 USB VID 判断。
+         *
+         * 复刻版 RSP1 与正品共用 1df7:2500（MSi2500 的芯片 ID），所以按厂商整段认领；
+         * 0bda 是 Realtek（RTL2832U），1d50 是 HackRF 项目的 VID。
+         */
+        fun fromVendorId(vid: Int): SourceKind? = when (vid) {
+            0x1d50 -> HACKRF
+            0x1df7 -> RSP1
+            0x0bda -> RTLSDR
+            else -> null
+        }
     }
+}
+
+/** 枚举里的 USB 设备。连接前让用户看清楚插的是哪一个。 */
+data class UsbSourceDevice(
+    val kind: SourceKind,
+    val vendorId: Int,
+    val productId: Int,
+    /** 系统给的设备名（`/dev/bus/usb/001/002`），同型号多台时用来区分。 */
+    val deviceName: String
+) {
+    val key: String get() = "$vendorId:$productId@$deviceName"
+    val label: String
+        get() = "%s (%04x:%04x)".format(kind.displayName, vendorId, productId)
 }
 
 enum class ConnectionState { Disconnected, Scanning, Connecting, Connected, Error }
 
-enum class ConnectionError { UsbPermissionDenied, NoDevice, DeviceBusy, AudioFailure, Unknown }
+enum class ConnectionError {
+    UsbPermissionDenied,
+    NoDevice,
+    DeviceBusy,
+    AudioFailure,
+    /** 设备打开了但起流拿不到数据（驱动层没样本，与"被别的程序占用"是两回事）。 */
+    SourceStartFailed,
+    Unknown
+}
 
 /**
  * 信号源参数。
  *
- * 严格对齐 HackRF 模块的四个独立控件：LNA / VGA / AMP / Bias Tee。
- * 没有"总增益"，没有天线选择，没有硬件 AGC —— 合成出来的参数会和真实控件互相覆盖。
+ * 字段按硬件分组：HackRF 的 LNA/VGA/AMP 只在 [SourceKind.HACKRF] 下有意义，
+ * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益。
+ * 共用的是采样率、抽取、IQ 校正、调谐偏移——这些是引擎侧的，与硬件无关。
+ *
+ * 没有"总增益"：合成参数会让两个入口互相覆盖，SDR++ 也是分开暴露的。
  */
 data class SourceConfig(
     val kind: SourceKind = SourceKind.HACKRF,
     val sampleRateHz: Int = 2_000_000,
-    /** LNA：0–40 dB，步进 8 dB。 */
+    /** LNA：0–40 dB，步进 8 dB。HackRF 专用。 */
     val lnaGainDb: Int = 24,
-    /** VGA：0–62 dB，步进 2 dB。 */
+    /** VGA：0–62 dB，步进 2 dB。HackRF 专用。 */
     val vgaGainDb: Int = 20,
+    /** RF 放大器 +14 dB。HackRF 专用。 */
     val ampEnabled: Boolean = false,
     val biasTee: Boolean = false,
+    /**
+     * 模拟基带滤波器带宽（Hz）。**0 = Auto**（仅 HackRF 有 Auto 档）。
+     *
+     * HackRF：决定进 ADC 之前那段模拟滤波（MAX2837），17 档；
+     * RSP1：MSi001 的 8 档带通，设宽了邻道强信号会糊进来，设窄了目标信号高频被砍；
+     * RTL-SDR：没有这个旋钮，恒为 0。
+     */
+    val basebandBwHz: Int = 0,
+    /** RSP1 基带增益 0–59 dB（连续档，ADC 之前那一段）。 */
+    val rsp1BasebandGainDb: Int = 43,
+    /** RSP1 LNA 衰减 24 dB（射频端，影响噪声系数）。 */
+    val rsp1LnaReduced: Boolean = false,
+    /** RSP1 混频器衰减 19 dB。 */
+    val rsp1MixerReduced: Boolean = false,
+    /** RTL-SDR tuner 增益（0.1 dB 为单位）；驱动会吸附到最近档并回报实际值。 */
+    val rtlTunerGainTenthDb: Int = 280,
+    /** RTL-SDR tuner 自动增益（R820T 内部 AGC），打开时手动值不生效。 */
+    val rtlGainAuto: Boolean = true,
     /**
      * 抽取比（1/2/4/8/16/32/64）。沿用 SDR++ 的 Source→Decimation。
      *
@@ -150,14 +279,6 @@ data class SourceConfig(
      */
     val iqCorrection: Boolean = false,
     /**
-     * 模拟基带滤波器带宽（Hz）。**0 = Auto**，与 SDR++ `hackrf_source` 的 `Bandwidth = Auto` 同义。
-     *
-     * 这一项决定进 ADC 之前那段模拟滤波：设宽了邻道强信号会糊进来（互调、底噪抬高），
-     * 设窄了目标信号的高频部分被砍掉。SDR++ 把它做成 17 档下拉，默认 Auto；
-     * droidSDR 之前完全没有下发，等于永远用 libhackrf 的 0.75×采样率。
-     */
-    val basebandBwHz: Int = 0,
-    /**
      * 调谐偏移（Hz）。对应上游 `sourceManager.setTuningOffset`：
      * **硬件实际调到的频率 = 界面上显示的频率 + 这个值**。
      *
@@ -166,7 +287,10 @@ data class SourceConfig(
      * 引擎内部的中心频率仍是显示频率，所以频谱刻度、VFO 偏移都不用特殊处理。
      */
     val tuningOffsetHz: Long = 0L
-)
+) {
+    /** 当前源能不能发射。 */
+    val canTransmit: Boolean get() = kind.canTransmit
+}
 
 /**
  * 一个 VFO（一条独立解调通道）。
@@ -719,6 +843,10 @@ data class SdrUiState(
     val tx: TxState = TxState(),
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),
+    /** 扫描到的 USB 设备。连接前用它做选择，取代"抓到第一台就开"。 */
+    val devices: List<UsbSourceDevice> = emptyList(),
+    /** 用户选中的设备 key；null = 还没选（连接时取第一台）。 */
+    val selectedDeviceKey: String? = null,
     /** 当前选中 VFO 的音频电平，画电平条用。 */
     val selectedLevelDb: Float = -140f,
     /** 调谐时按频段自动选解调模式（见 [BandPlan]）。 */
@@ -765,32 +893,16 @@ data class SdrUiState(
         }
 }
 
-/** 采样率档位：HackRF 支持 2–20 MHz 连续可调，这些是常用值（与 SDR++ hackrf_source 的 7 档一致）。 */
-val SAMPLE_RATES: List<Int> =
-    listOf(2_000_000, 4_000_000, 5_000_000, 8_000_000, 10_000_000, 16_000_000, 20_000_000)
-
-/**
- * 模拟基带滤波器带宽档位（Hz），第一项 0 = Auto。
- *
- * 前 16 项逐字抄自 SDR++ `hackrf_source` 的 `bandwidths` 表；Auto 那档在 native 侧
- * 走 `hackrf_compute_baseband_filter_bw(采样率)`，与上游同一个函数。
- * 顺序保持硬件表的升序，不按采样率重排——这是滤波器自身的档位，不是"跟采样率配对"的。
- */
-val BASEBAND_BW_HZ: List<Int> = listOf(
-    0,
-    1_750_000, 2_500_000, 3_500_000, 5_000_000, 5_500_000, 6_000_000, 7_000_000,
-    8_000_000, 9_000_000, 10_000_000, 12_000_000, 14_000_000, 15_000_000,
-    20_000_000, 24_000_000, 28_000_000
-)
-
 /**
  * 带宽档位的显示文案。
  *
  * 整 MHz 用短写法（`8M`）；非整数保留两位再去尾零——`1.75M` 不能被写成 `1.8M`，
  * 这一档是 HackRF 在 2 MS/s 下的 Auto 实际值，写错就等于把硬件行为讲错。
+ * 1 MHz 以下用 kHz：RSP1 的 200 kHz 档写成 `0.2M` 会很难读。
  */
 fun basebandBwLabel(hz: Int): String {
     if (hz <= 0) return "Auto"
+    if (hz < 1_000_000) return "${hz / 1_000}k"
     if (hz % 1_000_000 == 0) return "${hz / 1_000_000}M"
     val s = String.format(java.util.Locale.US, "%.2f", hz / 1_000_000.0)
         .trimEnd('0').trimEnd('.')

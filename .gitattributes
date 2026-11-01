@@ -2,6 +2,9 @@
 # bash 会报 $'\r': command not found
 *.sh text eol=lf
 
+# 补丁同理：上下文行带 CRLF 就匹配不上 LF 的上游源码，patch 会直接失败
+*.patch text eol=lf
+
 # Gradle / Kotlin 源码统一 LF，避免 diff 噪音
 *.kt text eol=lf
 *.kts text eol=lf

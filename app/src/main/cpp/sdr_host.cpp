@@ -1,10 +1,16 @@
 /**
- * HackRF 直连宿主（JNI）。
+ * SDR 直连宿主（JNI）。
  *
  * 不链接 SDR++ core：那套依赖（fftw/volk/zstd/imgui/GLES）在交叉编译下代价过高。
  * 但**信号处理不自己写**——`sdrpp/dsp` 是 `src/core/src/dsp` 的原样拷贝，
  * 解调器、FIR、多相重采样、AGC、去加重全部走上游实现，只把 VOLK 换成标量桩。
  * 应用层负责：设备参数下发、VFO 管理、音频/录制搬运。
+ *
+ * 设备侧有三套实现（见 sdr_source.h）：
+ *   HackRF     收发半双工，发射/PTT 只在这一路存在
+ *   RSP1 系列   MSi2500，只收（国内复刻版走 libmirisdr，绕开官方 API 的白名单）
+ *   RTL-SDR     RTL2832U，只收
+ * 三条路径都在各自回调里把样本转成 int8 交错 IQ，引擎与解调链完全不感知差异。
  *
  * 数据通路见 radio_engine.h。
  */
@@ -26,6 +32,7 @@
 
 #include "ptt_mod.h"
 #include "radio_engine.h"
+#include "sdr_source.h"
 
 #define TAG "sdrhost"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -33,8 +40,19 @@
 
 namespace {
 
+    /** 当前打开的源。null = 没有设备。所有参数下发都经它分派。 */
+    sdrsrc::Source* g_src = nullptr;
+
+    /**
+     * HackRF 的 device handle 缓存。
+     *
+     * 只有发射/PTT 那几条路径要用它（hackrf_start_tx / stop_tx / set_txvga_gain…），
+     * 那些函数跟 Source 的参数面无关，没必要为了拿句柄去拆接口。
+     * 生命周期与 [g_src] 同步：打开成功时赋值，关设备时置空。
+     */
     hackrf_device* g_dev = nullptr;
-    std::atomic<bool> g_rxRunning{false};
+
+    std::atomic<bool> g_initialized{false};
 
 /**
  * 调谐偏移（对应上游 `sourceManager.setTuningOffset`）：硬件实际调到的频率 =
@@ -47,40 +65,51 @@ namespace {
 static std::atomic<int64_t> g_tuneOffset{0};
 
 static void applyRxFreq(int64_t logicalHz) {
-    if (!g_dev) { return; }
-    hackrf_set_freq(g_dev, (uint64_t)(logicalHz + g_tuneOffset.load()));
+    if (!g_src) { return; }
+    g_src->setCenter((double)(logicalHz + g_tuneOffset.load()));
 }
-    std::atomic<bool> g_initialized{false};
+
+    /** Kotlin 侧显式指定的源（空 = 按 VID/PID 自动判断）。 */
+    std::string g_wantSource;
+
     /**
      * 当前选择的模拟基带滤波器带宽（Hz）。`0` = Auto。
      *
-     * 单独存一份是因为 `set_sample_rate` 会把滤波器重设成 0.75×sr：
-     * Auto 档必须在新采样率下重算，否则改完采样率就悄悄退化成固定档。
+     * 单独存一份是因为改采样率时要重下发：HackRF 的 set_sample_rate 会把滤波器
+     * 重设成 0.75×sr，Auto 档必须在新速率下重算，否则悄悄退化成固定档。
      */
     std::atomic<int> g_basebandBw{0};
 
+    /** 按 id 造源；不认识返回 nullptr。 */
+    sdrsrc::Source* makeSource(const std::string& id) {
+        if (id == "hackrf_source") { return sdrsrc::createHackRf(); }
+        if (id == "rsp1_source") { return sdrsrc::createRsp1(); }
+        if (id == "rtlsdr_source") { return sdrsrc::createRtlSdr(); }
+        return nullptr;
+    }
+
     /**
-     * 下发模拟基带滤波器带宽。`hz <= 0` = Auto（按当前采样率由 libhackrf 计算）。
+     * 按 VID/PID 推断源。
      *
-     * 抽成普通函数而不是直接调 JNI 导出：`setSampleRate` 之后要按新采样率重算一次，
-     * 那个位置在 JNI 导出之前，直接调会缺声明。
+     * 复刻版 RSP1 与正品共用 1df7:2500（MSi2500 这颗芯片的 ID），
+     * 所以这里按厂商 ID 整段认领，不逐个 PID 列举——SDRplay 家族
+     * 还有 3000/3010/3020…，用同一套 MSi2500 驱动都能打开。
      */
-    void applyBasebandFilter(int hz) {
-        if (!g_dev) { return; }
-        g_basebandBw.store(hz);
-        uint32_t bw;
-        if (hz <= 0) {
-            const double sr = sdr::Engine::get().sampleRate();
-            bw = hackrf_compute_baseband_filter_bw((uint32_t)(sr + 0.5));
-        } else {
-            bw = (uint32_t)hz;
+    sdrsrc::Source* sourceByVid(int vid) {
+        switch (vid) {
+            case 0x1d50: return sdrsrc::createHackRf();   // HackRF / rad1o
+            case 0x1df7: return sdrsrc::createRsp1();     // SDRplay RSP1 及复刻
+            case 0x0bda: return sdrsrc::createRtlSdr();   // Realtek RTL2832U
+            default: return nullptr;
         }
-        const int r = hackrf_set_baseband_filter_bandwidth(g_dev, bw);
-        if (r != HACKRF_SUCCESS) {
-            LOGE("set_baseband_filter(%u) failed: %d (%s)", bw, r, hackrf_error_name((hackrf_error)r));
-        } else {
-            LOGI("baseband_filter=%u Hz%s", bw, hz <= 0 ? " (auto)" : "");
-        }
+    }
+
+    /** 显式指定的源 id 是否与这台设备的 VID 相符。 */
+    bool sourceMatchesVid(const std::string& id, int vid) {
+        if (id == "hackrf_source") { return vid == 0x1d50; }
+        if (id == "rsp1_source") { return vid == 0x1df7; }
+        if (id == "rtlsdr_source") { return vid == 0x0bda; }
+        return false;
     }
 
     std::string jstr(JNIEnv* env, jstring s) {
@@ -345,11 +374,27 @@ static void applyRxFreq(int64_t logicalHz) {
         return 0;
     }
 
-    int rxCallback(hackrf_transfer* transfer) {
-        if (!g_rxRunning.load()) { return 0; }
-        sdr::Engine::get().onIq((const int8_t*)transfer->buffer,
-                                (int)transfer->valid_length / 2);
-        return 0;
+    /** 接收是否在跑。发射（半双工）前后要据此决定是否恢复。 */
+    std::atomic<bool> g_rxRunning{false};
+
+    /** 起接收。引擎必须先起——它的分发线程才是 IQ 的消费者。 */
+    bool startRx() {
+        if (!g_src) { return false; }
+        if (g_rxRunning.exchange(true)) { return true; }
+        sdr::Engine::get().start();
+        if (!g_src->start()) {
+            g_rxRunning.store(false);
+            sdr::Engine::get().stop();
+            return false;
+        }
+        return true;
+    }
+
+    /** 只停数据流，设备句柄留着（改采样率、发射前都用它）。 */
+    void stopRx() {
+        if (!g_rxRunning.exchange(false)) { return; }
+        if (g_src) { g_src->stop(); }
+        sdr::Engine::get().stop();
     }
 }
 
@@ -362,6 +407,8 @@ Java_cn_pokebox_droidsdr_core_SdrNative_initialize(
 
     sdr::Engine::get().init(jstr(env, root));
 
+    // hackrf_init 只是把 libusb 拉起来并分配上下文，没插设备也是成功的。
+    // RSP1/RTL-SDR 各自在 open 时初始化自己的库，互不干扰。
     int r = hackrf_init();
     if (r != HACKRF_SUCCESS) {
         LOGE("hackrf_init failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
@@ -374,34 +421,72 @@ Java_cn_pokebox_droidsdr_core_SdrNative_initialize(
 
 JNIEXPORT jobjectArray JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_availableSources(JNIEnv* env, jobject) {
-    // 直连实现只有一个源。保持数组形式，将来接回 core 时前端不用改。
+    // 三套实现都编在同一个 .so 里。数组形式保持不变，前端按 id 匹配。
+    static const char* kIds[] = {"hackrf_source", "rsp1_source", "rtlsdr_source"};
     jclass strCls = env->FindClass("java/lang/String");
-    jobjectArray arr = env->NewObjectArray(1, strCls, nullptr);
-    env->SetObjectArrayElement(arr, 0, env->NewStringUTF("hackrf_source"));
+    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
+    for (int i = 0; i < 3; i++) {
+        env->SetObjectArrayElement(arr, i, env->NewStringUTF(kIds[i]));
+    }
     return arr;
+}
+
+/** Kotlin 侧选定信号源（在 [setUsbDevice] 之前调用）。 */
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_selectSource(JNIEnv* env, jobject, jstring name) {
+    const std::string id = jstr(env, name);
+    if (!makeSource(id)) {
+        LOGE("selectSource: unknown source '%s'", id.c_str());
+        return JNI_FALSE;
+    }
+    g_wantSource = id;
+    LOGI("selectSource: %s", id.c_str());
+    return JNI_TRUE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setUsbDevice(
         JNIEnv*, jobject, jint fd, jint vid, jint pid) {
     LOGI("setUsbDevice fd=%d vid=%04x pid=%04x", fd, vid, pid);
-    if (g_dev) { return JNI_TRUE; }
 
-    // Android 上必须走 open_by_fd：libusb 无法枚举 /dev/bus/usb。
-    // 注意参数顺序：fork 的签名是 (int fd, hackrf_device** device)，fd 在前
-    int r = hackrf_open_by_fd(fd, &g_dev);
-    if (r != HACKRF_SUCCESS) {
-        LOGE("hackrf_open_by_fd failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+    if (g_src) {
+        // 换设备：旧句柄必须先还给系统，否则同一条 USB 线上两个 claim 会打架
+        stopRx();
+        g_src->close();
+        g_src = nullptr;
         g_dev = nullptr;
+    }
+
+    sdrsrc::Source* s = makeSource(g_wantSource);
+    // 显式指定的源只在这台设备的 VID 与它相符时才用：否则"上次选的是 RSP1、
+    // 这次插的是 HackRF"会用错驱动去 open，报一个毫无信息量的失败。
+    if (s && !sourceMatchesVid(g_wantSource, vid)) { s = nullptr; }
+    if (!s) { s = sourceByVid(vid); }
+    if (!s) {
+        LOGE("没有匹配 %04x:%04x 的驱动", vid, pid);
         return JNI_FALSE;
     }
-    LOGI("hackrf opened by fd");
+
+    if (!s->openFd(fd, vid, pid)) {
+        LOGE("%s 打开失败", s->id());
+        return JNI_FALSE;
+    }
+    g_src = s;
+    g_dev = (std::string(s->id()) == "hackrf_source") ? sdrsrc::hackrfHandle() : nullptr;
+    LOGI("source=%s opened (canTx=%d)", s->id(), s->canTx() ? 1 : 0);
     return JNI_TRUE;
 }
 
+/** 当前源的标识（空串 = 没有设备）。 */
+JNIEXPORT jstring JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_currentSource(JNIEnv* env, jobject) {
+    return env->NewStringUTF(g_src ? g_src->id() : "");
+}
+
+/** 当前源能不能发射。Kotlin 侧据此禁用发射入口，native 侧同样会拒绝调用。 */
 JNIEXPORT jboolean JNICALL
-Java_cn_pokebox_droidsdr_core_SdrNative_selectSource(JNIEnv*, jobject, jstring) {
-    return g_dev ? JNI_TRUE : JNI_FALSE;
+Java_cn_pokebox_droidsdr_core_SdrNative_canTransmit(JNIEnv*, jobject) {
+    return (g_src && g_src->canTx()) ? JNI_TRUE : JNI_FALSE;
 }
 
 // ---------------------------------------------------------------- IQ 发射
@@ -433,6 +518,9 @@ static uint64_t loadWavToIq(const std::string& path, std::vector<int8_t>& out, u
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
         JNIEnv* env, jobject, jstring path, jlong centerHz, jint vgaGain, jboolean amp) {
+    // 发射链路只存在于 HackRF：RSP1 / RTL-SDR 是纯接收设备，
+    // 界面已经把入口禁掉了，这里再挡一层，避免老版本 UI 或外部调用打进来。
+    if (!g_src || !g_src->canTx()) { LOGE("txPlay: 当前信号源不支持发射"); return JNI_FALSE; }
     if (!g_dev) { LOGE("txPlay: 设备未打开"); return JNI_FALSE; }
     if (g_txRunning.load()) { LOGE("txPlay: 正在发射"); return JNI_FALSE; }
     const std::string p = jstr(env, path);
@@ -452,7 +540,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
         // 半双工：先停接收，发完再恢复
         const bool wasRx = g_rxRunning.exchange(false);
         if (wasRx) {
-            hackrf_stop_rx(g_dev);
+            if (g_src) { g_src->stop(); }
             sdr::Engine::get().stop();
         }
 
@@ -496,11 +584,11 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
         hackrf_set_amp_enable(g_dev, 0);
         if (wasRx) {
             // 还原接收时的射频参数
-            hackrf_set_sample_rate(g_dev, savedSr);
+            if (g_src) { g_src->setSampleRate(savedSr); }
             // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
             applyRxFreq((int64_t)savedFreq);
             sdr::Engine::get().start();
-            if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+            if (g_src && g_src->start()) {
                 g_rxRunning.store(true);
             }
         }
@@ -534,13 +622,14 @@ JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         JNIEnv*, jobject, jint mode, jlong centerHz, jint vgaGain, jboolean amp,
         jint level, jint devHz, jint ctcssIdx, jboolean testTone, jint trimHz) {
+    if (!g_src || !g_src->canTx()) { LOGE("pttStart: 当前信号源不支持发射"); return JNI_FALSE; }
     if (!g_dev) { LOGE("pttStart: 设备未打开"); return JNI_FALSE; }
     if (g_ptt.on.load()) { return JNI_TRUE; }
 
     // 半双工：先停接收
     const bool wasRx = g_rxRunning.exchange(false);
     if (wasRx) {
-        hackrf_stop_rx(g_dev);
+        if (g_src) { g_src->stop(); }
         sdr::Engine::get().stop();
     }
 
@@ -598,11 +687,11 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
         hackrf_set_amp_enable(g_dev, 0);
         if (wasRx) {
-            hackrf_set_sample_rate(g_dev, savedSr);
+            if (g_src) { g_src->setSampleRate(savedSr); }
             // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
             applyRxFreq((int64_t)savedFreq);
             sdr::Engine::get().start();
-            if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+            if (g_src && g_src->start()) {
                 g_rxRunning.store(true);
             }
         }
@@ -697,10 +786,12 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
         g_ptt.iqR = 0;
     }
     // 恢复接收：频率和采样率都还原成通话前的值
-    hackrf_set_sample_rate(g_dev, sdr::Engine::get().sampleRate());
-    hackrf_set_freq(g_dev, (uint64_t)sdr::Engine::get().center());
+    if (g_src) {
+        g_src->setSampleRate(sdr::Engine::get().sampleRate());
+        applyRxFreq((int64_t)llround(sdr::Engine::get().center()));
+    }
     sdr::Engine::get().start();
-    if (hackrf_start_rx(g_dev, rxCallback, nullptr) == HACKRF_SUCCESS) {
+    if (g_src && g_src->start()) {
         g_rxRunning.store(true);
     }
     LOGI("ptt stop");
@@ -768,61 +859,51 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txRunning(JNIEnv*, jobject) {
 
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_start(JNIEnv*, jobject) {
-    if (!g_dev) {
+    if (!g_src) {
         LOGE("start: device not open");
         return JNI_FALSE;
     }
-    if (g_rxRunning.exchange(true)) { return JNI_TRUE; }
-
-    // 先起引擎再起接收：引擎的分发线程就是 IQ 的消费者
-    sdr::Engine::get().start();
-    int r = hackrf_start_rx(g_dev, rxCallback, nullptr);
-    if (r != HACKRF_SUCCESS) {
-        LOGE("hackrf_start_rx failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
-        g_rxRunning.store(false);
-        sdr::Engine::get().stop();
+    if (!startRx()) {
+        LOGE("start: 数据流起不来（源 %s）", g_src->id());
         return JNI_FALSE;
     }
-    LOGI("rx started");
+    LOGI("rx started (%s)", g_src->id());
     return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_stop(JNIEnv*, jobject) {
-    if (!g_rxRunning.exchange(false)) { return; }
-    if (g_dev) { hackrf_stop_rx(g_dev); }
-    sdr::Engine::get().stop();
+    stopRx();
     LOGI("rx stopped");
 }
 
 /**
  * 停止并把设备还给系统。
  *
- * 只调 stop() 是不够的：hackrf_stop_rx 只停传输，device handle 仍被进程持有，
- * 于是"断开再连接"时 hackrf_open_by_fd 会失败，用户看到的就是"设备被占用"。
+ * 只调 stop() 是不够的：驱动的 stop_rx 只停传输，device handle 仍被进程持有，
+ * 于是"断开再连接"时 open_by_fd 会失败，用户看到的就是"设备被占用"。
  */
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_release(JNIEnv*, jobject) {
-    if (g_rxRunning.exchange(false) && g_dev) {
-        hackrf_stop_rx(g_dev);
-    }
     // 三件事，缺一不可：
-    //   1. stop()        停喂数据线程
-    //   2. removeAllVfos 拆掉各通道的解调链 —— 它们是独立线程，不拆就会一直活着，
-    //                    下次 initialize 再建一套链就变成"同频两条链同时出声"
-    //                    （听感：切换模式后两种解调叠在一起）
-    //   3. stopRecord    收掉 IQ 录制，不然文件句柄一直开着
+    //   1. stopRx         停喂数据线程
+    //   2. removeAllVfos  拆掉各通道的解调链 —— 它们是独立线程，不拆就会一直活着，
+    //                     下次 initialize 再建一套链就变成"同频两条链同时出声"
+    //                     （听感：切换模式后两种解调叠在一起）
+    //   3. stopRecord     收掉 IQ 录制，不然文件句柄一直开着
     // 但**不能**用 shutdown()：它会把引擎实例整个释放掉，而 initialize() 有
     // `g_initialized` 守卫，第二次不会重新 init —— 之后 start() 拿不到 _impl，
     // 表现为"连着但没声音、也没有 status 日志"。
+    stopRx();
     sdr::Engine::get().stop();
     sdr::Engine::get().removeAllVfos();
     sdr::Engine::get().stopRecord();
-    if (g_dev) {
-        int r = hackrf_close(g_dev);
-        g_dev = nullptr;
-        LOGI("device closed (r=%d)", r);
+    if (g_src) {
+        g_src->close();
+        g_src = nullptr;
     }
+    g_dev = nullptr;
+    LOGI("device released");
 }
 
 JNIEXPORT void JNICALL
@@ -840,52 +921,37 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setTuningOffset(JNIEnv*, jobject, jlong 
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
-    if (!g_dev) { return; }
-    bool wasRunning = g_rxRunning.load();
-    if (wasRunning) {
-        g_rxRunning.store(false);
-        hackrf_stop_rx(g_dev);
-    }
-    int r = hackrf_set_sample_rate(g_dev, (double)hz);
-    if (r != HACKRF_SUCCESS) {
-        LOGE("set_sample_rate(%d) failed: %d (%s)", hz, r, hackrf_error_name((hackrf_error)r));
-    } else {
-        LOGI("sample_rate=%d Hz ok", hz);
-    }
+    if (!g_src) { return; }
+    // 引擎先拿到新速率：HackRF 的 Auto 带宽要按它算，RSP1/RTL 的驱动重启数据流时
+    // 引擎已经在按新速率消费，不会出现"驱动改了、解调链还按旧速率算"的错位。
+    const int bw = g_basebandBw.load();
     sdr::Engine::get().setSampleRate((double)hz);
-    // set_sample_rate 内部会把滤波器改成 0.75×sr；Auto 档必须按新采样率重算一遍，
-    // 固定档也要重下发（libhackrf 改采样率时不保留原来的滤波器设置）。
-    applyBasebandFilter(g_basebandBw.load());
-    if (wasRunning) {
-        g_rxRunning.store(true);
-        hackrf_start_rx(g_dev, rxCallback, nullptr);
-    }
+    g_src->setSampleRate((double)hz);
+    // 新速率下重下发一次模拟带宽（Auto 要重算，固定档要重写寄存器）
+    g_src->setBasebandBw(bw);
+    LOGI("sample_rate=%d Hz (%s)", hz, g_src->id());
 }
 
 /**
  * LNA / VGA / AMP / Bias Tee 四个独立控件，直接对应 HackRF 的四个硬件设置。
  * 不做"总增益"合成：模块本来就把它们分开暴露，应用层再合成会导致
  * 同一个硬件参数有两个入口，互相覆盖。
+ *
+ * 非 HackRF 源上这几个是空操作——界面按源隐藏，不会走到这里。
  */
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setLnaGain(JNIEnv*, jobject, jint db) {
-    if (!g_dev) { return; }
-    hackrf_set_lna_gain(g_dev, (uint32_t)db);
-    LOGI("lna_gain=%d", db);
+    if (g_src) { g_src->setLnaGain((int)db); }
 }
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setVgaGain(JNIEnv*, jobject, jint db) {
-    if (!g_dev) { return; }
-    hackrf_set_vga_gain(g_dev, (uint32_t)db);
-    LOGI("vga_gain=%d", db);
+    if (g_src) { g_src->setVgaGain((int)db); }
 }
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean on) {
-    if (!g_dev) { return; }
-    hackrf_set_amp_enable(g_dev, on ? 1 : 0);
-    LOGI("amp=%d", on ? 1 : 0);
+    if (g_src) { g_src->setAmp(on == JNI_TRUE); }
 }
 
 /**
@@ -915,26 +981,50 @@ Java_cn_pokebox_droidsdr_core_SdrNative_effectiveSampleRate(JNIEnv*, jobject) {
 
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on) {
-    if (!g_dev) { return; }
-    // HackRF 的 bias tee 就是「天线端口供电」，API 名是 set_antenna_enable
-    hackrf_set_antenna_enable(g_dev, on ? 1 : 0);
-    LOGI("bias_tee=%d", on ? 1 : 0);
+    if (g_src) { g_src->setBiasTee(on == JNI_TRUE); }
 }
 
 /**
  * 模拟基带滤波器带宽。
  *
- * `hz <= 0` 表示 Auto：交给 libhackrf 按当前采样率算（`hackrf_compute_baseband_filter_bw`），
- * 这正是 SDR++ hackrf_source 里 `Bandwidth = Auto` 的实现方式，也是它的默认值。
- * 必须显式设置：libhackrf 在 `set_sample_rate` 里只会先设成 0.75×sr，
- * 不覆盖就永远拿不到 Auto 那档（2 MS/s 下 1.75 MHz，而不是 1.5 MHz）。
+ * `hz <= 0` 表示 Auto：HackRF 交给 libhackrf 按当前采样率算
+ * （`hackrf_compute_baseband_filter_bw`），这正是 SDR++ hackrf_source 里
+ * `Bandwidth = Auto` 的实现方式，也是它的默认值。
+ * RSP1 走 MSi001 的 8 档带通；RTL-SDR 没有这个旋钮，实现为空操作。
  *
- * 运行中调用是安全的——`hackrf_set_baseband_filter_bandwidth` 只写 MAX2837 寄存器，
- * 不重启数据流（SDR++ 也是热改的）。
+ * 运行中调用是安全的——HackRF 只写 MAX2837 寄存器，不重启数据流（SDR++ 也是热改的）。
  */
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setBasebandFilter(JNIEnv*, jobject, jint hz) {
-    applyBasebandFilter((int)hz);
+    g_basebandBw.store((int)hz);
+    if (g_src) { g_src->setBasebandBw((int)hz); }
+}
+
+// ---------------------------------------------------------------- 分源增益
+
+/**
+ * RSP1（MSi2500 + MSi001）的三段增益。
+ *
+ * @param basebandDb 基带增益 0–59 dB
+ * @param lnaRed     0 / 1，1 = LNA 衰减 24 dB（射频端，影响灵敏度）
+ * @param mixerRed   0 / 1，1 = 混频器衰减 19 dB
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setRsp1Gain(
+        JNIEnv*, jobject, jint basebandDb, jint lnaRed, jint mixerRed) {
+    if (g_src) { g_src->setRsp1Gain((int)basebandDb, (int)lnaRed, (int)mixerRed); }
+}
+
+/** RTL-SDR：手动 tuner 增益（0.1 dB），返回驱动实际吸附到的档位。 */
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setRtlTunerGain(JNIEnv*, jobject, jint tenthDb) {
+    return g_src ? (jint)g_src->setRtlTunerGain((int)tenthDb) : 0;
+}
+
+/** RTL-SDR：tuner 自动增益（R820T 内部 AGC）。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setRtlGainAuto(JNIEnv*, jobject, jboolean on) {
+    if (g_src) { g_src->setRtlGainAuto(on == JNI_TRUE); }
 }
 
 // ---------------------------------------------------------------- FFT
@@ -1234,13 +1324,16 @@ Java_cn_pokebox_droidsdr_core_SdrNative_adsbStats(JNIEnv* env, jobject) {
 JNIEXPORT jstring JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_statusJson(JNIEnv* env, jobject) {
     auto& e = sdr::Engine::get();
-    char buf[320];
+    char buf[400];
     snprintf(buf, sizeof(buf),
-             "{\"open\":%s,\"running\":%s,\"fftSize\":%d,\"fftRate\":%d,\"center\":%.0f,"
+             "{\"open\":%s,\"running\":%s,\"source\":\"%s\",\"canTx\":%s,"
+             "\"fftSize\":%d,\"fftRate\":%d,\"center\":%.0f,"
              "\"sampleRate\":%.0f,\"vfos\":%d,\"underruns\":%d,"
              "\"recording\":%s,\"recFrames\":%lld}",
-             g_dev ? "true" : "false",
+             g_src ? "true" : "false",
              g_rxRunning.load() ? "true" : "false",
+             g_src ? g_src->id() : "",
+             (g_src && g_src->canTx()) ? "true" : "false",
              e.fftSize(),
              e.fftRate(),
              e.center(),

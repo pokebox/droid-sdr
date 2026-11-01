@@ -30,6 +30,7 @@ import androidx.compose.material3.TextButton
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,7 +42,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.pokebox.droidsdr.core.BASEBAND_BW_HZ
 import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
 import cn.pokebox.droidsdr.core.DECIMATIONS
@@ -52,11 +52,12 @@ import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.FFT_SIZES
 import cn.pokebox.droidsdr.core.FftWindow
 import cn.pokebox.droidsdr.core.FreqFormat
-import cn.pokebox.droidsdr.core.SAMPLE_RATES
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.SdrNative
+import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.TuningMode
+import cn.pokebox.droidsdr.core.UsbSourceDevice
 import cn.pokebox.droidsdr.core.basebandBwLabel
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
@@ -120,8 +121,10 @@ fun ControlSidePanel(
         ConnectionBlock(state, controller)
 
         PanelSection("采样率") {
+            // 档位跟着源走：HackRF 2–20M、RSP1 1.536–8M、RTL-SDR 1.024–3.2M。
+            // 不是"隐藏掉几个选项"，而是这三套硬件根本没有同一组速率。
             RateChooser(
-                rates = SAMPLE_RATES,
+                rates = state.source.kind.sampleRates,
                 current = state.source.sampleRateHz,
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setSampleRate(it) }
@@ -149,7 +152,8 @@ fun ControlSidePanel(
             )
 
             Spacer(Modifier.height(12.dp))
-            // HackRF 的 LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显
+            // LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显。三种源都有这个问题
+            // （零中频架构的通病），所以这一项不按源隐藏。
             ToggleLine(
                 title = "IQ 校正（去直流）",
                 subtitle = "压掉 0 Hz 的本振泄漏；拐点约 50 Hz，中心附近的真实信号也会被削",
@@ -186,73 +190,153 @@ fun ControlSidePanel(
                 color = c.textHint
             )
 
-            Spacer(Modifier.height(12.dp))
-            // 模拟基带带宽：SDR++ hackrf_source 的这个下拉有 17 档，横向滚动比换行更清楚
-            // （换行后 Auto 与 28M 会被读成两组不同的东西）。
-            Text("模拟带宽", style = t.controlLabel, color = c.textPrimary)
-            ChipScrollRow(
-                options = BASEBAND_BW_HZ,
-                current = state.source.basebandBwHz,
-                labelOf = { basebandBwLabel(it) },
-                enabled = state.connection == ConnectionState.Connected
-            ) { controller.setBasebandBw(it) }
-            Text(
-                "Auto 按采样率自动算（与 SDR++ 默认一致）；收弱信号时可收窄以压掉邻道。",
-                style = t.hint,
-                color = c.textHint
-            )
+            // 模拟带宽：RTL-SDR 没有这个旋钮（中频带宽由 tuner 与采样率决定），整段不显示——
+            // 显示一个点了没反应的控件比不显示更糟。
+            if (state.source.kind.basebandBws.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Text("模拟带宽", style = t.controlLabel, color = c.textPrimary)
+                ChipScrollRow(
+                    options = state.source.kind.basebandBws,
+                    current = state.source.basebandBwHz,
+                    labelOf = { basebandBwLabel(it) },
+                    enabled = state.connection == ConnectionState.Connected
+                ) { controller.setBasebandBw(it) }
+                Text(
+                    if (state.source.kind == SourceKind.HACKRF) {
+                        "Auto 按采样率自动算（与 SDR++ 默认一致）；收弱信号时可收窄以压掉邻道。"
+                    } else {
+                        "MSi001 的 8 档带通：收弱信号时收窄，压掉邻道强信号。"
+                    },
+                    style = t.hint,
+                    color = c.textHint
+                )
+                // 采样率高于最大模拟带宽时，多出来的那一段只是滤波器滚降，不是信号。
+                // 不说清楚的话，10 MS/s + 8 MHz 带宽会被读成"能看到 10 MHz 宽的东西"。
+                val maxBw = state.source.kind.basebandBws.maxOrNull() ?: 0
+                if (maxBw > 0 && state.source.sampleRateHz > maxBw) {
+                    val edge = (state.source.sampleRateHz - maxBw) / 2.0 / 1_000_000.0
+                    Text(
+                        "采样率 ${FreqFormat.sampleRate(state.source.sampleRateHz)} 高于 ${
+                            basebandBwLabel(maxBw)
+                        } 带宽：两侧各约 %.1f MHz 只是滤波器滚降，不是真实信号。"
+                            .format(edge),
+                        style = t.hint,
+                        color = c.warning
+                    )
+                }
+            }
         }
 
         PanelSection("增益") {
-            // HackRF 的三个独立增益项。没有"总增益"这种合成参数。
-            // 用 ValueSlider 而不是旧的三行结构：标题 13sp/Medium、读数 13sp 等宽右对齐、
-            // 范围塞进 hint。旧写法把范围和标题挤成一行、读数和标题同字号，正是
-            // "分不出哪个是标题"的那类问题，只是位置在侧栏不在发射面板。
-            // step 是物理步进（LNA 8 / VGA 2），不再用 Material3 的"分段数"——
-            // 分段数算错一档就整条滑轨错位，物理步进不会。
-            ValueSlider(
-                title = "LNA",
-                value = state.source.lnaGainDb.toFloat(),
-                range = 0f..40f,
-                step = 8f,
-                label = "${state.source.lnaGainDb} dB",
-                hint = "0–40 dB，步进 8 dB",
-                enabled = state.connection == ConnectionState.Connected,
-                disabledHint = "连接设备后可调",
-                onChange = { controller.setLnaGain(it.toInt()) }
-            )
-            // 两个滑块之间 18dp，不是 8dp：ValueSlider 自带说明行（11sp），
-            // 8dp 只比"滑轨→说明"的 4dp 大一倍，用户会把 LNA 的说明读成 VGA 的说明。
-            // 归属规则：说明属于它上面那个控件，所以下一个控件标题必须拉开 18dp。
-            Spacer(Modifier.height(18.dp))
-            ValueSlider(
-                title = "VGA",
-                value = state.source.vgaGainDb.toFloat(),
-                range = 0f..62f,
-                step = 2f,
-                label = "${state.source.vgaGainDb} dB",
-                hint = "0–62 dB，步进 2 dB",
-                enabled = state.connection == ConnectionState.Connected,
-                disabledHint = "连接设备后可调",
-                onChange = { controller.setVgaGain(it.toInt()) }
-            )
+            when (state.source.kind) {
+                SourceKind.HACKRF -> {
+                    // 三个独立增益项。没有"总增益"这种合成参数。
+                    // step 是物理步进（LNA 8 / VGA 2），不是 Material3 的"分段数"——
+                    // 分段数算错一档就整条滑轨错位，物理步进不会。
+                    ValueSlider(
+                        title = "LNA",
+                        value = state.source.lnaGainDb.toFloat(),
+                        range = 0f..40f,
+                        step = 8f,
+                        label = "${state.source.lnaGainDb} dB",
+                        hint = "0–40 dB，步进 8 dB",
+                        enabled = state.connection == ConnectionState.Connected,
+                        disabledHint = "连接设备后可调",
+                        onChange = { controller.setLnaGain(it.toInt()) }
+                    )
+                    // 两个滑块之间 18dp，不是 8dp：ValueSlider 自带说明行（11sp），
+                    // 8dp 只比"滑轨→说明"的 4dp 大一倍，用户会把 LNA 的说明读成 VGA 的说明。
+                    Spacer(Modifier.height(18.dp))
+                    ValueSlider(
+                        title = "VGA",
+                        value = state.source.vgaGainDb.toFloat(),
+                        range = 0f..62f,
+                        step = 2f,
+                        label = "${state.source.vgaGainDb} dB",
+                        hint = "0–62 dB，步进 2 dB",
+                        enabled = state.connection == ConnectionState.Connected,
+                        disabledHint = "连接设备后可调",
+                        onChange = { controller.setVgaGain(it.toInt()) }
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    ToggleLine(
+                        title = "RF 放大器（AMP，+14 dB）",
+                        subtitle = "会明显抬高噪声底，弱信号时才开",
+                        checked = state.source.ampEnabled,
+                        enabled = state.connection == ConnectionState.Connected
+                    ) { controller.setAmpEnabled(it) }
+                }
 
-            // VGA 的说明底边到 AMP 行也必须 18dp：4dp 会让
-            // "0–62 dB，步进 2 dB" 读成 AMP 的说明（不同功能族，不是组内间距）。
-            Spacer(Modifier.height(18.dp))
-            ToggleLine(
-                title = "RF 放大器（AMP，+14 dB）",
-                subtitle = "会明显抬高噪声底，弱信号时才开",
-                checked = state.source.ampEnabled,
-                enabled = state.connection == ConnectionState.Connected
-            ) { controller.setAmpEnabled(it) }
+                SourceKind.RSP1 -> {
+                    // MSi001 的增益链是 三段串联：LNA(+24) → 混频器(+19) → 基带(0–59)。
+                    // 只有基带是连续的，前两段是"通/断"式衰减，所以做成开关而不是滑块。
+                    ValueSlider(
+                        title = "基带增益",
+                        value = state.source.rsp1BasebandGainDb.toFloat(),
+                        range = 0f..59f,
+                        step = 1f,
+                        label = "${state.source.rsp1BasebandGainDb} dB",
+                        hint = "0–59 dB，ADC 之前那一段；底噪主要由它决定",
+                        enabled = state.connection == ConnectionState.Connected,
+                        disabledHint = "连接设备后可调",
+                        onChange = { controller.setRsp1Gain(basebandDb = it.toInt()) }
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    ToggleLine(
+                        title = "LNA 衰减（-24 dB）",
+                        subtitle = "射频端增益。强信号过载时打开；平时关着灵敏度最高",
+                        checked = state.source.rsp1LnaReduced,
+                        enabled = state.connection == ConnectionState.Connected
+                    ) { controller.setRsp1Gain(lnaReduced = it) }
+                    ToggleLine(
+                        title = "混频器衰减（-19 dB）",
+                        subtitle = "中频增益。互调严重时打开，代价是噪声系数变差",
+                        checked = state.source.rsp1MixerReduced,
+                        enabled = state.connection == ConnectionState.Connected
+                    ) { controller.setRsp1Gain(mixerReduced = it) }
+                    Text(
+                        "三段合计 0–102 dB。LNA 决定灵敏度，基带只影响底噪——" +
+                            "弱信号优先动 LNA，强信号过载先降基带。",
+                        style = t.hint,
+                        color = c.textHint
+                    )
+                }
 
-            ToggleLine(
-                title = "天线供电（Bias Tee）",
-                subtitle = "给有源天线/前置放大器供电",
-                checked = state.source.biasTee,
-                enabled = state.connection == ConnectionState.Connected
-            ) { controller.setBiasTee(it) }
+                SourceKind.RTLSDR -> {
+                    // R820T 的增益是离散档（约 29 档），界面按 0.1 dB 给，
+                    // 驱动会吸附到最接近且不超过的一档，返回值再覆盖回来。
+                    ToggleLine(
+                        title = "自动增益（tuner AGC）",
+                        subtitle = "R820T 内部 AGC；弱信号/强台混在一起时手动更可控",
+                        checked = state.source.rtlGainAuto,
+                        enabled = state.connection == ConnectionState.Connected
+                    ) { controller.setRtlGainAuto(it) }
+                    Spacer(Modifier.height(10.dp))
+                    ValueSlider(
+                        title = "tuner 增益",
+                        value = state.source.rtlTunerGainTenthDb / 10f,
+                        range = 0f..49.6f,
+                        step = 0.1f,
+                        label = "%.1f dB".format(state.source.rtlTunerGainTenthDb / 10f),
+                        hint = "0–49.6 dB；实际生效档位由驱动吸附",
+                        enabled = state.connection == ConnectionState.Connected && !state.source.rtlGainAuto,
+                        disabledHint = if (state.source.rtlGainAuto) "自动增益下不可调" else "连接设备后可调",
+                        onChange = { controller.setRtlTunerGain((it * 10).toInt()) }
+                    )
+                }
+            }
+
+            // 天线供电只对支持的硬件显示：HackRF 是 antenna enable，
+            // RTL-SDR Blog 版是 GPIO 控制的 bias tee，RSP1 复刻版没有这一路。
+            if (state.source.kind.hasBiasTee) {
+                Spacer(Modifier.height(18.dp))
+                ToggleLine(
+                    title = "天线供电（Bias Tee）",
+                    subtitle = "给有源天线/前置放大器供电",
+                    checked = state.source.biasTee,
+                    enabled = state.connection == ConnectionState.Connected
+                ) { controller.setBiasTee(it) }
+            }
         }
 
         PanelSection("调谐") {
@@ -359,6 +443,13 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
 private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    val connected = state.connection == ConnectionState.Connected
+
+    // 断开状态下进菜单就扫一次：插拔之后不用重启应用，重新打开菜单即可。
+    // key 用 connected 而不是 Unit：断开的那一刻也重扫一次，拿到最新的一台。
+    LaunchedEffect(connected) {
+        if (!connected) controller.refreshDevices()
+    }
 
     PanelSection("设备") {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -378,7 +469,7 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = when (state.connection) {
-                    ConnectionState.Connected -> "已连接 · HackRF"
+                    ConnectionState.Connected -> "已连接 · ${state.source.kind.displayName}"
                     ConnectionState.Connecting -> "正在打开设备…"
                     ConnectionState.Scanning -> "正在查找设备…"
                     ConnectionState.Error -> errorText(state.connectionError)
@@ -392,11 +483,49 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             )
         }
         Spacer(Modifier.height(10.dp))
-        if (state.connection == ConnectionState.Connected) {
+
+        if (connected) {
+            // 当前设备的源类型在连接时已经确定，这里只补一句能力说明：
+            // 只收不发的设备要让用户知道发射入口为什么消失。
+            Text(
+                if (state.source.kind.canTransmit) {
+                    "收发半双工：发射期间接收暂停"
+                } else {
+                    "只接收设备：发射相关功能已禁用"
+                },
+                style = t.hint,
+                color = c.textHint
+            )
+            Spacer(Modifier.height(10.dp))
             OutlineAction("断开设备", c.danger) { controller.disconnect() }
         } else {
-            OutlineAction("连接 HackRF", c.accentPrimary) { controller.connect() }
+            val devices = state.devices
+            if (devices.isEmpty()) {
+                Text(
+                    "没有找到 SDR 设备。支持 HackRF、RSP1（含复刻版）与 RTL-SDR，" +
+                        "插好后点下面的重新扫描。",
+                    style = t.hint,
+                    color = c.textHint
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlineAction("重新扫描", c.accentPrimary) { controller.refreshDevices() }
+            } else {
+                Column {
+                    devices.forEach { d ->
+                        DeviceRow(
+                            device = d,
+                            selected = d.key == state.selectedDeviceKey,
+                            onClick = { controller.selectDevice(d.key) }
+                        )
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                val chosen = devices.firstOrNull { it.key == state.selectedDeviceKey } ?: devices.first()
+                OutlineAction("连接 ${chosen.kind.displayName}", c.accentPrimary) { controller.connect() }
+            }
         }
+
         if (state.connection == ConnectionState.Error) {
             Spacer(Modifier.height(6.dp))
             Text(
@@ -408,10 +537,48 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
     }
 }
 
+/** 一台候选设备。只收的源在右侧标出来，免得连上才发现发射按钮没了。 */
+@Composable
+private fun DeviceRow(device: UsbSourceDevice, selected: Boolean, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                if (selected) c.accentPrimary.copy(alpha = 0.14f) else c.bgSurfaceRaised,
+                RoundedCornerShape(8.dp)
+            )
+            .border(
+                1.dp,
+                if (selected) c.accentPrimary.copy(alpha = 0.8f) else c.borderDefault,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(device.kind.displayName, color = c.textPrimary, style = t.body)
+            Text(
+                "%04x:%04x".format(device.vendorId, device.productId),
+                color = c.textHint,
+                style = t.hint
+            )
+        }
+        Text(
+            if (device.kind.canTransmit) "收发" else "只收",
+            color = if (device.kind.canTransmit) c.success else c.textTertiary,
+            style = t.hint
+        )
+    }
+}
+
 private fun errorText(err: ConnectionError?): String = when (err) {
     ConnectionError.UsbPermissionDenied -> "USB 权限被拒绝"
     ConnectionError.NoDevice -> "没有找到 SDR 设备"
     ConnectionError.DeviceBusy -> "设备被占用"
+    ConnectionError.SourceStartFailed -> "设备没有数据（起流失败）"
     ConnectionError.AudioFailure -> "音频输出失败"
     ConnectionError.Unknown -> "打开失败"
     null -> "未连接"
