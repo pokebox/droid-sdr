@@ -7,6 +7,7 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.clickable
@@ -349,6 +350,10 @@ private fun ControlDrawer(
 ) {
     if (!open) return
     var showInputMapping by remember { mutableStateOf(false) }
+
+    // 抽屉是同一窗口内的覆盖层，返回键默认会直接结束 Activity；这里接管为"关抽屉"。
+    // 输入映射打开时由它自己的 BackHandler 优先处理（后注册者优先）。
+    BackHandler(enabled = !showInputMapping) { onClose() }
 
     Box(
         modifier = Modifier

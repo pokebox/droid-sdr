@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,6 +88,17 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
     var flashedInput by remember { mutableStateOf<String?>(null) }
     var debugOpen by remember { mutableStateOf(Settings(ctx).inputDebugOpen) }
     var confirmReset by remember { mutableStateOf(false) }
+
+    // 覆盖层不是 Dialog 窗口，返回键不会自动关闭：必须自己接管，否则会退出应用。
+    // 捕获中先退出捕获（保留面板），再按一次才关面板。
+    BackHandler {
+        when {
+            confirmReset -> confirmReset = false
+            editing != null -> editing = null
+            captureAction != null -> captureAction = null
+            else -> onDismiss()
+        }
+    }
     // 每个动作行在滚动内容里的 y 偏移，用于"按下已绑定的键时自动滚到该行"
     val rowTops = remember { mutableStateMapOf<String, Int>() }
     val listScroll = rememberScrollState()

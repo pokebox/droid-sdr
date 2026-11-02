@@ -302,6 +302,11 @@ class InputDispatcher(
         // 捕获模式必须排在**查绑定之前**：键盘有上百个键，第一次绑定时该键在配置里
         // 根本不存在。先查绑定会把"按下即识别"退化成"必须已绑定才能识别"。
         if (captureMode) {
+            // 返回/ESC 必须放行：捕获模式会把所有按键吃掉，连返回键也吞掉的话，
+            // 面板关不掉（BackHandler 永远收不到事件）。这两个键也不适合做映射。
+            if (e.keyCode == KeyEvent.KEYCODE_BACK || e.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                return false
+            }
             // DOWN 与 UP 都上报：部分设备/系统策略会吞掉方向键的 DOWN，只留 UP。
             // 只认 DOWN 的话，这类键在面板里既不高亮也绑不上。80ms 内同源去重。
             if (e.action == KeyEvent.ACTION_DOWN || e.action == KeyEvent.ACTION_UP) {
