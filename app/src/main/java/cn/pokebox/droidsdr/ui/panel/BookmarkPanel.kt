@@ -223,14 +223,14 @@ fun BookmarkPanel(
             context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         }.getOrNull()
         if (text == null) {
-            snack.show("读取失败，换个文件试试")
+            snack.show("读取失败，请更换文件")
         } else {
             val (added, skipped) = controller.importBookmarksJson(text)
             snack.show(
                 when {
                     added > 0 && skipped > 0 -> "已导入 $added 条，跳过 $skipped 条"
                     added > 0 -> "已导入 $added 条"
-                    else -> "没有可导入的书签（跳过 $skipped 条）"
+                    else -> "无可导入书签（跳过 $skipped 条）"
                 }
             )
         }
@@ -274,10 +274,10 @@ fun BookmarkPanel(
 
             if (state.bookmarks.isEmpty() && folders.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                    Text("还没有书签", style = t.body, color = c.textSecondary)
+                    Text("暂无书签", style = t.body, color = c.textSecondary)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "听到想留的频率，点上面的「保存当前频率」",
+                        "收到目标频率后点「保存当前频率」",
                         style = t.hint,
                         color = c.textHint
                     )
@@ -360,7 +360,7 @@ fun BookmarkPanel(
                     val rows = inFolder[f.id].orEmpty()
                     if (rows.isEmpty()) {
                         Text(
-                            "这个文件夹还是空的",
+                            "该文件夹为空",
                             style = t.hint,
                             color = c.textHint,
                             modifier = Modifier.padding(start = 34.dp, top = 8.dp, bottom = 12.dp)
@@ -469,7 +469,7 @@ fun BookmarkPanel(
                 val f = controller.createBookmarkFolder(name)
                 if (f == null) {
                     // 校验已挡住，走到这里只可能是并发重名——把错误留在输入框上
-                    snack.show("新建失败，可能已有同名文件夹")
+                    snack.show("新建失败：已存在同名文件夹")
                 } else {
                     showNewFolder = false
                     newFolderForMove = null
@@ -507,7 +507,7 @@ fun BookmarkPanel(
             title = { Text("删除文件夹") },
             text = {
                 Text(
-                    "「${f.name}」里的 ${members.size} 个书签会移到「未分类」，不会被删除。",
+                    "「${f.name}」内 ${members.size} 个书签移至「未分类」，不删除。",
                     style = t.body
                 )
             },
@@ -520,7 +520,7 @@ fun BookmarkPanel(
                     flash(members.map { it.id }.toSet())
                     scope.launch { scroll.animateScrollTo(0) }
                     snack.show(
-                        "已删除文件夹，${members.size} 个书签移到未分类",
+                        "已删除文件夹，${members.size} 个书签移至未分类",
                         actionLabel = "撤销"
                     ) {
                         val re = controller.createBookmarkFolder(f.name)
@@ -602,7 +602,7 @@ private fun bookmarkActions(
         if (!controller.recallBookmark(b)) {
             snack.show("未连接设备，无法跳转")
         } else {
-            snack.show("已跳到 ${FreqFormat.withUnit(b.frequencyHz)} · ${b.mode.label}", actionLabel = "撤销") {
+            snack.show("已跳转至 ${FreqFormat.withUnit(b.frequencyHz)} · ${b.mode.label}", actionLabel = "撤销") {
                 if (!controller.undoRecall()) snack.show("已无法撤销")
             }
         }
@@ -1001,7 +1001,7 @@ private fun NoteSheet(
             modifier = Modifier.fillMaxWidth(),
             minLines = 3,
             maxLines = 5,
-            placeholder = { Text("例如：小区中继，上行 5 MHz", style = t.caption) }
+            placeholder = { Text("例：小区中继，上行 5 MHz", style = t.caption) }
         )
         Text(
             "${text.length}/$NOTE_MAX",
@@ -1032,7 +1032,7 @@ private fun RenameBookmarkDialog(
         text = {
             Column {
                 Text(
-                    "留空就是清空标题，列表会用频率当标题",
+                    "留空则清除标题，列表以频率为标题",
                     style = t.hint,
                     color = c.textHint
                 )

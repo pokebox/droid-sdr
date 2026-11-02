@@ -1239,14 +1239,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.connection != ConnectionState.Connected) { return null }
         if (!st.source.canTransmit) {
-            return 0 to "${st.source.kind.displayName} 只能接收，不支持发射"
+            return 0 to "${st.source.kind.displayName} 仅接收，无发射链路"
         }
         val mode = st.selectedVfo?.mode ?: return null
         return when (mode) {
             DemodMode.NFM -> 0 to null
             DemodMode.WFM -> 1 to null
             DemodMode.AM, DemodMode.DSB -> 2 to null
-            else -> 0 to "${mode.label} 不支持对讲（只有 NFM/WFM/AM）"
+            else -> 0 to "${mode.label} 不支持对讲（限 NFM/WFM/AM）"
         }
     }
 
@@ -1453,7 +1453,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // RSP1 / RTL-SDR 是纯接收设备，发射链路根本不存在。界面已经把入口禁掉了，
         // 这里再挡一层：录制页的按钮状态可能来自旧状态（例如刚换过设备）。
         if (!st.source.canTransmit) {
-            _uiState.value = st.copy(tx = st.tx.copy(error = "${st.source.kind.displayName} 只能接收，不支持发射"))
+            _uiState.value = st.copy(tx = st.tx.copy(error = "${st.source.kind.displayName} 仅接收，无发射链路"))
             return
         }
         val name = st.tx.selected
@@ -1465,7 +1465,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (freq == null) {
             _uiState.value = st.copy(
                 tx = st.tx.copy(
-                    error = "查不到录制频率：旁边没有同名 .json，文件名里也没有 iq_<频率>k_ 前缀"
+                    error = "缺少频率信息：无同名 .json，文件名亦无 iq_<频率>k_ 前缀"
                 )
             )
             return
@@ -2146,27 +2146,59 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
         if (SdrNative.available) {
             viewModelScope.launch(Dispatchers.IO) {
-                // 顺序同 connect()：先采样率再抽取，最后才搬中心频率
-                runCatching {
-                    SdrNative.setSampleRate(ADSB_SAMPLE_RATE)
-                    SdrNative.setDecimation(1)
-                    when (st.source.kind) {
-                        SourceKind.HACKRF -> {
-                            SdrNative.setLnaGain(40)
-                            SdrNative.setVgaGain(40)
-                            SdrNative.setAmpEnable(true)
+                // 顺序同 connect()：先采样率再抽取，最后才搬中心频率。
+                // RSP1 改采样率是"停流 → 重写 ADC 寄存器 → 重起流"三步，
+                // 任何一步失败设备就失联了：必须当场丢弃句柄并退出 ADS-B 模式，
+                // 否则界面停在"解调中"却一个样本都没有（实测就是这样卡住的）。
+                val ok = runCatching { SdrNative.setSampleRate(ADSB_SAMPLE_RATE) }
+                    .getOrDefault(false)
+                if (!ok) {
+                    invalidateDeviceHandle("ADS-B 切换 ${ADSB_SAMPLE_RATE / 1_000_000} MS/s 失败")
+                    adsb.stop()
+                    withContext(Dispatchers.Main) {
+                        val cur = _uiState.value
+                        val back = rfBeforeAdsb
+                        val restore = mutedBeforeAdsb
+                        rfBeforeAdsb = null
+                        mutedBeforeAdsb = null
+                        _uiState.value = if (back == null) {
+                            cur.copy(adsbMode = false)
+                        } else {
+                            cur.copy(
+                                adsbMode = false,
+                                source = back.first,
+                                hwCenterHz = back.second,
+                                view = back.third,
+                                vfos = cur.vfos.map { v ->
+                                    v.copy(muted = restore?.get(v.id) ?: v.muted)
+                                }
+                            )
                         }
-                        SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
-                        SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+                        reportError(ConnectionError.SourceStartFailed)
                     }
-                    SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
+                    return@launch
                 }
+                SdrNative.setDecimation(1)
+                when (st.source.kind) {
+                    SourceKind.HACKRF -> {
+                        SdrNative.setLnaGain(40)
+                        SdrNative.setVgaGain(40)
+                        SdrNative.setAmpEnable(true)
+                    }
+                    SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
+                    SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+                }
+                SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
                 _uiState.value.vfos.forEach {
                     runCatching { SdrNative.vfoSetMuted(it.id, true) }
                 }
+                // 参数落定后再挂解调支路：反过来的话解调器会先按旧速率跑一帧，
+                // 报出来的帧率与候选数是错的。
+                adsb.start()
             }
+        } else {
+            adsb.start()
         }
-        adsb.start()
     }
 
     /** 解码开关（关掉只停解调支路，不动频谱与音频）。 */
@@ -2197,29 +2229,41 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 )
             }
             if (SdrNative.available) {
-                vfos.forEach { runCatching { SdrNative.vfoSetMuted(it.id, it.muted) } }
-                // 射频参数按进入前的值整套下发：采样率/抽取/增益/中心频率
-                rf?.let { (src, center, _) ->
-                    runCatching {
-                        SdrNative.setSampleRate(src.sampleRateHz)
-                        SdrNative.setDecimation(src.decimation)
-                        when (src.kind) {
-                            SourceKind.HACKRF -> {
-                                SdrNative.setLnaGain(src.lnaGainDb)
-                                SdrNative.setVgaGain(src.vgaGainDb)
-                                SdrNative.setAmpEnable(src.ampEnabled)
+                // 恢复采样率同样是"停流→重写寄存器→重起流"，RSP1 上要几百毫秒，
+                // 不能放在主线程；失败同样意味着设备失联，要把句柄丢掉。
+                viewModelScope.launch(Dispatchers.IO) {
+                    vfos.forEach { runCatching { SdrNative.vfoSetMuted(it.id, it.muted) } }
+                    // 射频参数按进入前的值整套下发：采样率/抽取/增益/中心频率
+                    rf?.let { (src, center, _) ->
+                        val ok = runCatching { SdrNative.setSampleRate(src.sampleRateHz) }
+                            .getOrDefault(false)
+                        if (!ok) {
+                            invalidateDeviceHandle("退出 ADS-B 恢复采样率失败")
+                            withContext(Dispatchers.Main) {
+                                reportError(ConnectionError.SourceStartFailed)
                             }
-                            SourceKind.RSP1 -> SdrNative.setRsp1Gain(
-                                src.rsp1BasebandGainDb, src.rsp1LnaReduced, src.rsp1MixerReduced
-                            )
-                            SourceKind.RTLSDR -> {
-                                SdrNative.setRtlGainAuto(src.rtlGainAuto)
-                                if (!src.rtlGainAuto) {
-                                    SdrNative.setRtlTunerGain(src.rtlTunerGainTenthDb)
+                            return@launch
+                        }
+                        runCatching {
+                            SdrNative.setDecimation(src.decimation)
+                            when (src.kind) {
+                                SourceKind.HACKRF -> {
+                                    SdrNative.setLnaGain(src.lnaGainDb)
+                                    SdrNative.setVgaGain(src.vgaGainDb)
+                                    SdrNative.setAmpEnable(src.ampEnabled)
+                                }
+                                SourceKind.RSP1 -> SdrNative.setRsp1Gain(
+                                    src.rsp1BasebandGainDb, src.rsp1LnaReduced, src.rsp1MixerReduced
+                                )
+                                SourceKind.RTLSDR -> {
+                                    SdrNative.setRtlGainAuto(src.rtlGainAuto)
+                                    if (!src.rtlGainAuto) {
+                                        SdrNative.setRtlTunerGain(src.rtlTunerGainTenthDb)
+                                    }
                                 }
                             }
+                            SdrNative.setCenterFrequency(center)
                         }
-                        SdrNative.setCenterFrequency(center)
                     }
                 }
             }
@@ -2259,7 +2303,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (!SdrNative.available) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
-            SdrNative.setSampleRate(v)
+            val ok = runCatching { SdrNative.setSampleRate(v) }.getOrDefault(false)
+            if (!ok) {
+                // RSP1 改速率要停流→重写寄存器→重起流，任何一步失败设备就失联了。
+                // 这里必须丢掉句柄，否则下一次连接会在失效 fd 上做控制传输（SIGSEGV）。
+                invalidateDeviceHandle("setSampleRate($v) 失败")
+                withContext(Dispatchers.Main) { reportError(ConnectionError.SourceStartFailed) }
+                return@launch
+            }
             SdrNative.setCenterFrequency(_uiState.value.hwCenterHz)
         }
     }
@@ -2649,7 +2700,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st0 = _uiState.value
         val vfo0 = st0.selectedVfo ?: return
         if (!canEdit(vfo0.id)) {
-            toast("通道已锁定：先在下方选中通道，再开始扫描")
+            toast("通道已锁定：请先选中通道后扫描")
             return
         }
         if (scanJob?.isActive == true) return
@@ -2919,7 +2970,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         return@withContext false
                     }
                 }
-                SdrNative.setSampleRate(s.sampleRateHz)
+                if (!SdrNative.setSampleRate(s.sampleRateHz)) {
+                    // 设备在改速率时失联：后面的参数下发全部免谈，直接按起流失败处理
+                    Log.e("SdrController", "connect: setSampleRate(${s.sampleRateHz}) 失败")
+                    return@withContext false
+                }
                 // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
                 // 顺序处理，这里显式再下一次是为了让 sdr_host 的 g_basebandBw 有值）。
                 SdrNative.setBasebandFilter(s.basebandBwHz)
@@ -2953,12 +3008,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             if (!started) {
                 // 设备打开了但一个样本都没来：与"被别的程序占用"不同，
                 // 报 DeviceBusy 会把人引到"关掉其它 SDR 应用"这条错路上。
-                // 只有新开的句柄才还回去；复用路径的句柄要留着（native 侧可能已经
-                // 把它复位丢弃了，这里关 Java 连接是安全的）。
-                if (!reuse) {
-                    runCatching { handle?.connection?.close() }
-                    if (usbHandle === handle) { usbHandle = null }
-                }
+                //
+                // 无论新开还是复用，这里都必须丢弃句柄：起流失败时 native 已经做过
+                // 端口复位（或把 dev_ 丢掉），旧 fd 指向的设备已被内核重新枚举。
+                // 留着复用就是下一次连接在失效句柄上做控制传输 → SIGSEGV。
+                withContext(Dispatchers.IO) { invalidateDeviceHandle("起流失败") }
                 reportError(ConnectionError.SourceStartFailed)
                 return@launch
             }
@@ -3081,6 +3135,23 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 text
             )
         }
+    }
+
+    /**
+     * 丢弃当前 USB 句柄，下次连接必须重新 openDevice。
+     *
+     * native 侧一旦判定设备失联（RSP1 起流失败后做了端口复位、读线程卡死被 detach），
+     * 这个 fd 就作废了：端口复位会让内核重新枚举，旧 fd 指向的已经是死设备。
+     * 继续拿着它复用，下一次连接会在失效句柄上做控制传输 —— 实测 SIGSEGV 在
+     * libusb_submit_transfer（栈：mirisdr_set_hard ← SdrNative.setSampleRate）。
+     * 所以废弃句柄的三件事必须一起做：native abandon、关 Java 连接、清缓存。
+     */
+    private fun invalidateDeviceHandle(reason: String) {
+        Log.w("SdrController", "invalidate handle: $reason")
+        runCatching { SdrNative.abandonDevice() }
+        runCatching { usbHandle?.connection?.close() }
+        usbHandle = null
+        openedDeviceKey = null
     }
 
     fun disconnect() {
@@ -3395,7 +3466,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
         if (!canEdit(vfo.id)) {
-            toast("通道已锁定：先在下方选中通道，再应用书签")
+            toast("通道已锁定：请先选中通道后应用书签")
             return false
         }
         // 跳转前记一笔：撤销要能把频率、模式**和带宽**一起还原

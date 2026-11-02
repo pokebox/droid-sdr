@@ -129,7 +129,7 @@ fun ControlSidePanel(
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setSampleRate(it) }
             Text(
-                "改采样率会重建数据流，频谱跨度随之复位到整段带宽。",
+                "切换后重建数据流，频谱跨度复位至全带宽。",
                 style = t.hint,
                 color = c.textHint
             )
@@ -146,7 +146,7 @@ fun ControlSidePanel(
             Text(
                 "抽取 ${state.source.decimation}× → 有效采样率 ${
                     FreqFormat.sampleRate(state.effectiveSampleRateHz)
-                }；频谱跨度随之上限收窄",
+                }",
                 style = t.hint,
                 color = c.textHint
             )
@@ -156,7 +156,7 @@ fun ControlSidePanel(
             // （零中频架构的通病），所以这一项不按源隐藏。
             ToggleLine(
                 title = "IQ 校正（去直流）",
-                subtitle = "压掉 0 Hz 的本振泄漏；拐点约 50 Hz，中心附近的真实信号也会被削",
+                subtitle = "抑制 0 Hz 本振泄漏；截止约 50 Hz，近载波信号同步衰减",
                 checked = state.source.iqCorrection,
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setIqCorrection(it) }
@@ -181,10 +181,10 @@ fun ControlSidePanel(
             ) { controller.setTuningOffset(it) }
             Text(
                 if (state.source.tuningOffsetHz == 0L) {
-                    "硬件频率 = 界面显示的频率。变频器/LNB 用户可在这里加上本振偏移。"
+                    "未启用：硬件频率即显示频率。变频器/LNB 在此设本振偏移。"
                 } else {
-                    "硬件实际调到 ${FreqFormat.compact(state.hwCenterHz + state.source.tuningOffsetHz, 4)}，" +
-                        "界面仍按真实频率显示"
+                    "硬件频率 ${FreqFormat.compact(state.hwCenterHz + state.source.tuningOffsetHz, 4)}；" +
+                        "界面仍显示真实频率"
                 },
                 style = t.hint,
                 color = c.textHint
@@ -203,9 +203,9 @@ fun ControlSidePanel(
                 ) { controller.setBasebandBw(it) }
                 Text(
                     if (state.source.kind == SourceKind.HACKRF) {
-                        "Auto 按采样率自动算（与 SDR++ 默认一致）；收弱信号时可收窄以压掉邻道。"
+                        "自动：按采样率确定（同 SDR++ 默认）；收窄抑制邻道。"
                     } else {
-                        "MSi001 的 8 档带通：收弱信号时收窄，压掉邻道强信号。"
+                        "MSi001 八档带通；收窄抑制邻道强信号。"
                     },
                     style = t.hint,
                     color = c.textHint
@@ -216,9 +216,9 @@ fun ControlSidePanel(
                 if (maxBw > 0 && state.source.sampleRateHz > maxBw) {
                     val edge = (state.source.sampleRateHz - maxBw) / 2.0 / 1_000_000.0
                     Text(
-                        "采样率 ${FreqFormat.sampleRate(state.source.sampleRateHz)} 高于 ${
+                        "采样率 ${FreqFormat.sampleRate(state.source.sampleRateHz)} 超出 ${
                             basebandBwLabel(maxBw)
-                        } 带宽：两侧各约 %.1f MHz 只是滤波器滚降，不是真实信号。"
+                        } 带宽：两侧各约 %.1f MHz 为滤波器滚降"
                             .format(edge),
                         style = t.hint,
                         color = c.warning
@@ -261,7 +261,7 @@ fun ControlSidePanel(
                     Spacer(Modifier.height(18.dp))
                     ToggleLine(
                         title = "RF 放大器（AMP，+14 dB）",
-                        subtitle = "会明显抬高噪声底，弱信号时才开",
+                        subtitle = "抬高噪声底，弱信号时启用",
                         checked = state.source.ampEnabled,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setAmpEnabled(it) }
@@ -276,7 +276,7 @@ fun ControlSidePanel(
                         range = 0f..59f,
                         step = 1f,
                         label = "${state.source.rsp1BasebandGainDb} dB",
-                        hint = "0–59 dB，ADC 之前那一段；底噪主要由它决定",
+                        hint = "0–59 dB；基带级增益，决定底噪",
                         enabled = state.connection == ConnectionState.Connected,
                         disabledHint = "连接设备后可调",
                         onChange = { controller.setRsp1Gain(basebandDb = it.toInt()) }
@@ -284,19 +284,19 @@ fun ControlSidePanel(
                     Spacer(Modifier.height(18.dp))
                     ToggleLine(
                         title = "LNA 衰减（-24 dB）",
-                        subtitle = "射频端增益。强信号过载时打开；平时关着灵敏度最高",
+                        subtitle = "射频级；过载时启用，常态关闭为最高灵敏度",
                         checked = state.source.rsp1LnaReduced,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRsp1Gain(lnaReduced = it) }
                     ToggleLine(
                         title = "混频器衰减（-19 dB）",
-                        subtitle = "中频增益。互调严重时打开，代价是噪声系数变差",
+                        subtitle = "混频级；互调严重时启用，噪声系数变差",
                         checked = state.source.rsp1MixerReduced,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRsp1Gain(mixerReduced = it) }
                     Text(
-                        "三段合计 0–102 dB。LNA 决定灵敏度，基带只影响底噪——" +
-                            "弱信号优先动 LNA，强信号过载先降基带。",
+                        "三级合计 0–102 dB；" +
+                            "弱信号调 LNA，过载降基带。",
                         style = t.hint,
                         color = c.textHint
                     )
@@ -307,7 +307,7 @@ fun ControlSidePanel(
                     // 驱动会吸附到最接近且不超过的一档，返回值再覆盖回来。
                     ToggleLine(
                         title = "自动增益（tuner AGC）",
-                        subtitle = "R820T 内部 AGC；弱信号/强台混在一起时手动更可控",
+                        subtitle = "R820T 内置 AGC；强弱台共存时手动更可控",
                         checked = state.source.rtlGainAuto,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRtlGainAuto(it) }
@@ -332,7 +332,7 @@ fun ControlSidePanel(
                 Spacer(Modifier.height(18.dp))
                 ToggleLine(
                     title = "天线供电（Bias Tee）",
-                    subtitle = "给有源天线/前置放大器供电",
+                    subtitle = "为有源天线/前置放大器供电",
                     checked = state.source.biasTee,
                     enabled = state.connection == ConnectionState.Connected
                 ) { controller.setBiasTee(it) }
@@ -347,9 +347,9 @@ fun ControlSidePanel(
                 current = state.tuningMode,
                 labelOf = { if (it == TuningMode.CENTER) "中心" else "普通" },
                 hint = if (state.tuningMode == TuningMode.CENTER)
-                    "通道固定在屏幕正中，调谐即搬硬件中心频率"
+                    "通道固定居中；调谐即移动硬件中心频率"
                 else
-                    "通道在带宽内移动，出了视图才平移；放不下时才搬中心"
+                    "通道在视图内移动；越界平移视图，仍不足则移动中心"
             ) { controller.setTuningMode(it) }
         }
 
@@ -358,14 +358,14 @@ fun ControlSidePanel(
         PanelSection("关于") {
             Text("droidSDR 原生界面", color = c.textSecondary, style = t.body)
             Text(
-                "解调与信号处理来自 SDR++ 上游 dsp（FM/AM/SSB/CW/BroadcastFM、FIR、多相重采样、AGC、去加重），" +
-                    "界面用 Android 原生控件重写。",
+                "解调与信号处理取自 SDR++ dsp 上游（FM/AM/SSB/CW/BroadcastFM、FIR、多相重采样、AGC、去加重），" +
+                    "界面为 Android 原生实现。",
                 style = t.hint,
                 color = c.textHint
             )
             Text(
-                "ADS-B 解调与 CPR 解码移植自 dump1090（BSD-3-Clause，Salvatore Sanfilippo）。" +
-                    "完整许可见仓库根目录 NOTICE。",
+                "ADS-B 解调与 CPR 解码移植自 dump1090（BSD-3-Clause）。" +
+                    "完整许可见 NOTICE。",
                 style = t.hint,
                 color = c.textHint
             )
@@ -410,7 +410,7 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         Text("当前频段表：$label", style = t.body, color = c.textPrimary)
         Spacer(Modifier.height(4.dp))
         Text(
-            "刻度条下方那条色带就是频段标注，拖动刻度条可以平移整段频谱。",
+            "刻度条下方色带为频段标注；拖动刻度条平移频谱。",
             style = t.hint,
             color = c.textHint
         )
@@ -431,8 +431,8 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
             }
         }
         Text(
-            "格式：起始,结束,名称[,模式]，例如\n87.5,108,FM 广播,wfm\n" +
-                "单位默认 MHz，也可写 108000000（Hz）或 108M / 530k；# 开头是注释。",
+            "格式：起始,结束,名称[,模式]，例：87.5,108,FM 广播,wfm\n" +
+                "单位默认 MHz，可写 108000000（Hz）或 108M / 530k；# 为注释。",
             style = t.hint,
             color = c.textHint
         )
@@ -489,9 +489,9 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             // 只收不发的设备要让用户知道发射入口为什么消失。
             Text(
                 if (state.source.kind.canTransmit) {
-                    "收发半双工：发射期间接收暂停"
+                    "半双工：发射期间接收暂停"
                 } else {
-                    "只接收设备：发射相关功能已禁用"
+                    "仅接收设备：发射功能不可用"
                 },
                 style = t.hint,
                 color = c.textHint
@@ -502,8 +502,8 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             val devices = state.devices
             if (devices.isEmpty()) {
                 Text(
-                    "没有找到 SDR 设备。支持 HackRF、RSP1（含复刻版）与 RTL-SDR，" +
-                        "插好后点下面的重新扫描。",
+                    "未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR；" +
+                        "接入后重新扫描。",
                     style = t.hint,
                     color = c.textHint
                 )
@@ -532,10 +532,10 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
                 if (state.connectionError == ConnectionError.SourceStartFailed) {
                     // 实测：驱动层报 errno=71 (EPROTO)——设备没有生效的 USB 配置，
                     // 这是上一次异常退出（拔线/崩溃）留下的状态，APP 内无法复位。
-                    "设备停在异常状态（USB 无有效配置）。拔掉重插一次即可恢复；" +
-                        "若反复出现，检查 OTG 供电与线材。"
+                    "设备已复位（USB 配置失效）。重新连接即可恢复；" +
+                        "仍失败时拔插一次，反复出现则检查 OTG 供电与线材。"
                 } else {
-                    "检查 OTG 供电与 USB 权限。设备被占用时先关掉其它 SDR 应用。"
+                    "检查 OTG 供电与 USB 权限；设备被占用时关闭其它 SDR 应用。"
                 },
                 style = t.hint,
                 color = c.textHint

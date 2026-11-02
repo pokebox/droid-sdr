@@ -64,8 +64,21 @@ public:
      *
      * RSP1 / RTL-SDR 改采样率必须停流再起流（驱动要重写 ADC/基带寄存器），
      * 实现内部会自己处理；调用方只需要保证不要从 USB 回调线程里调。
+     *
+     * @return false = 设备已不可用（改速率时起流失败 / 读线程卡死 / 已被复位）。
+     *         此时实现内部已经丢弃设备句柄，调用方**必须**放弃当前 USB 句柄，
+     *         下一次连接重新 openDevice，不要再对旧 fd 做任何操作。
      */
-    virtual void setSampleRate(double hz) = 0;
+    virtual bool setSampleRate(double hz) = 0;
+
+    /**
+     * 句柄是否仍然可用。
+     *
+     * RSP1 在起流失败/读线程卡死后会把句柄丢掉并置 faulted，此时任何控制传输
+     * 都会打进失效的 libusb 句柄（实测 SIGSEGV 在 libusb_submit_transfer）。
+     * 其它源始终为 true。
+     */
+    virtual bool healthy() const { return true; }
 
     /** 模拟基带滤波器带宽。`0` = Auto（HackRF）；RSP1 走档位表；RTL-SDR 无此旋钮。 */
     virtual void setBasebandBw(int hz) = 0;

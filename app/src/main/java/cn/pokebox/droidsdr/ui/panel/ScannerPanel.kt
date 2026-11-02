@@ -64,8 +64,8 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             }
         )
         Text(
-            "只在当前可见跨度内扫描（上游也是从可见频谱取数据）。" +
-                "扫到信号就停下，电平跌破门限超过「停留」时间才继续。",
+            "仅在当前可见跨度内扫描。" +
+                "命中后停留；电平低于门限超过停留时间后继续。",
             style = t.hint,
             color = c.textHint
         )
@@ -80,7 +80,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             step = 100_000f,
             label = FreqFormat.compact(s0, 4),
             enabled = !scan.running,
-            disabledHint = "扫描中不能改",
+            disabledHint = "扫描中不可修改",
             onChange = { controller.setScanStart(it.toLong()) }
         )
         Spacer(Modifier.height(12.dp))
@@ -91,7 +91,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             step = 100_000f,
             label = FreqFormat.compact(e0, 4),
             enabled = !scan.running,
-            disabledHint = "扫描中不能改",
+            disabledHint = "扫描中不可修改",
             onChange = { controller.setScanEnd(it.toLong()) }
         )
 
@@ -111,7 +111,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             range = 1f..100f,
             step = 1f,
             label = "${sc.passbandPercent} %",
-            hint = "测电平时取「通道带宽 × 这个百分比」",
+            hint = "电平测量取通道带宽 × 该比例",
             onChange = { controller.setScanPassband(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
@@ -121,7 +121,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             range = 100f..3_000f,
             step = 50f,
             label = "${sc.tuningMs} ms",
-            hint = "改频后等多久再测",
+            hint = "改频后等待再测量的时间",
             onChange = { controller.setScanTuning(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
@@ -131,7 +131,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             range = 100f..10_000f,
             step = 100f,
             label = "${sc.lingerMs} ms",
-            hint = "信号消失后还停多久",
+            hint = "信号消失后保持停留的时间",
             onChange = { controller.setScanLinger(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
@@ -141,7 +141,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             range = -150f..0f,
             step = 1f,
             label = "${sc.levelDb.toInt()} dBFS",
-            hint = "绝对电平，不是信噪比；比噪声底高 6–10 dB 一般够用",
+            hint = "绝对电平（非信噪比）；高于底噪 6–10 dB 即可",
             onChange = { controller.setScanLevel(it) }
         )
 
@@ -152,7 +152,7 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             OutlineAction("开始扫描", c.accentPrimary) { controller.startScan() }
         }
         if (!connected) {
-            Text("未连接，开始扫描不会生效", style = t.hint, color = c.textHint)
+            Text("未连接，扫描不可用", style = t.hint, color = c.textHint)
         }
     }
     }

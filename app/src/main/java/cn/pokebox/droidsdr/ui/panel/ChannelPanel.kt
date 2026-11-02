@@ -93,7 +93,7 @@ fun ChannelPanel(
                     "SSTV",
                     when {
                         sstv.rxRunning && sstv.txRoute == SstvRoute.SDR && selected -> "解码中"
-                        sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND -> "走麦克风"
+                        sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND -> "麦克风输入"
                         else -> "未监听"
                     },
                     active = sstv.rxRunning && sstv.txRoute == SstvRoute.SDR && selected

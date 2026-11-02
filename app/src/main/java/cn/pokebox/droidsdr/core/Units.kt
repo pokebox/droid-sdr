@@ -22,12 +22,22 @@ object Units {
     private const val FPM_TO_MS = 0.00508
     const val KM_PER_NM = 1.852
 
-    /** 高度。入参是 ADS-B 原始英尺。 */
+    /** 高度。入参是 ADS-B 原始英尺。公制一律 km。 */
     fun altitude(ft: Int?, imperial: Boolean): String = when {
         ft == null -> "—"
         imperial -> "$ft ft"
-        // 10 m 取整：ADS-B 高度本来就是 25 ft（≈7.6 m）一档，报到个位米是假精度
-        else -> "${(ft * FT_TO_M / 10.0).roundToInt() * 10} m"
+        else -> kmText(ft * FT_TO_M / 1000.0)
+    }
+
+    /**
+     * km 文案：一位小数，整数省掉 `.0`。
+     *
+     * ADS-B 高度本来就是 25 ft（≈7.6 m）一档，报到个位米是假精度；一位小数
+     * 即 100 m，够用且短。10 000 ft → `3km`，25 000 ft → `7.6km`。
+     */
+    private fun kmText(km: Double): String {
+        val tenths = (km * 10).roundToInt()
+        return if (tenths % 10 == 0) "${tenths / 10}km" else "%.1fkm".format(tenths / 10.0)
     }
 
     /** 地速。入参是节。 */
@@ -104,6 +114,6 @@ object Units {
     fun altitudeBands(imperial: Boolean): List<Pair<String, Int>> = if (imperial) {
         listOf("<10k ft" to 0, "<25k ft" to 15_000, "≥25k ft" to 30_000)
     } else {
-        listOf("<3,000 m" to 0, "<7,600 m" to 15_000, "≥7,600 m" to 30_000)
+        listOf("<3km" to 0, "<7.6km" to 15_000, "≥7.6km" to 30_000)
     }
 }

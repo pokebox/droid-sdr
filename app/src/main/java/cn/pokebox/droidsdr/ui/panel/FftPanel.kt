@@ -49,7 +49,7 @@ fun FftPanel(
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Text(
-            "FFT 决定频谱的分辨率与刷新速度；显示决定量程与配色。两者都只影响画面，不动信号。",
+            "FFT 影响分辨率与刷新率，显示影响量程与配色；均不改变信号。",
             style = t.hint,
             color = c.textHint
         )
@@ -58,7 +58,7 @@ fun FftPanel(
             // 结构性开关放最前面：它会改变整块频谱区的高度，不是单纯的观感选项
             ToggleLine(
                 title = "显示瀑布图",
-                subtitle = "关掉后频谱只留刻度与曲线，空出的高度给下方控件",
+                subtitle = "关闭后仅保留刻度与曲线，释放显示高度",
                 checked = prefs.showWaterfall
             ) { onPrefsChange(prefs.copy(showWaterfall = it)) }
             Spacer(Modifier.height(8.dp))
@@ -74,7 +74,7 @@ fun FftPanel(
                 labelOf = { it.toString() }
             ) { controller.setFftSize(it) }
             Text(
-                "点数越高频率分辨率越细，代价是单帧更慢；SDR++ 默认 65536。",
+                "点数越高分辨率越细，单帧耗时增加；默认 65536。",
                 style = t.hint,
                 color = c.textHint
             )
@@ -96,13 +96,13 @@ fun FftPanel(
                 options = FftWindow.entries.toList(),
                 current = FftWindow.fromId(state.display.fftWindow),
                 labelOf = { it.label },
-                hint = "矩形最锐但旁瓣高；Nuttall 旁瓣最低（SDR++ 默认）"
+                hint = "矩形窗最锐、旁瓣高；Nuttall 旁瓣最低（默认）"
             ) { controller.setFftWindow(it.id) }
 
             Spacer(Modifier.height(8.dp))
             ToggleLine(
                 title = "FFT Hold",
-                subtitle = "逐 bin 记住历史最大值并缓慢回落，看间歇信号用",
+                subtitle = "逐 bin 保持历史最大值并缓慢回落；用于间歇信号",
                 checked = state.display.fftHold
             ) { controller.setFftHold(it) }
             if (state.display.fftHold) {
@@ -112,7 +112,7 @@ fun FftPanel(
                     range = 1f..1000f,
                     step = 1f,
                     label = "${state.display.fftHoldSpeed}",
-                    hint = "数值越大掉得越快",
+                    hint = "数值越大回落越快",
                     onChange = { controller.setFftHoldSpeed(it.toInt()) }
                 )
             }
@@ -120,7 +120,7 @@ fun FftPanel(
             Spacer(Modifier.height(8.dp))
             ToggleLine(
                 title = "FFT 平滑",
-                subtitle = "压噪声抖动；弱信号会有一点滞后",
+                subtitle = "抑制噪声抖动；弱信号略有滞后",
                 checked = state.display.fftSmoothing
             ) { controller.setFftSmoothing(it) }
             if (state.display.fftSmoothing) {
@@ -130,7 +130,7 @@ fun FftPanel(
                     range = 1f..1000f,
                     step = 1f,
                     label = "${state.display.fftSmoothingSpeed}",
-                    hint = "数值越大越跟手，越小越平滑",
+                    hint = "数值越大响应越快，越小越平滑",
                     onChange = { controller.setFftSmoothingSpeed(it.toInt()) }
                 )
             }
@@ -138,7 +138,7 @@ fun FftPanel(
             Spacer(Modifier.height(8.dp))
             ToggleLine(
                 title = "自动量程",
-                subtitle = "按噪声底自适应，换增益后瀑布不会变成一片纯色",
+                subtitle = "按噪声底自适应；增益变化后瀑布仍保持可见",
                 checked = state.display.autoRange
             ) { controller.setAutoRange(it) }
 
@@ -181,7 +181,7 @@ fun FftPanel(
                 options = listOf(0, 1, 2),
                 current = state.display.bookmarkMode,
                 labelOf = { when (it) { 0 -> "关"; 1 -> "顶部"; else -> "底部" } },
-                hint = "点书签竖线跳转（频率/模式/带宽一起还原）"
+                hint = "点击书签竖线跳转（还原频率/模式/带宽）"
             ) { controller.setBookmarkMode(it) }
 
             Spacer(Modifier.height(8.dp))
@@ -190,13 +190,13 @@ fun FftPanel(
                 options = listOf(0, 1, 2, 3),
                 current = state.display.freqUnit,
                 labelOf = { when (it) { 0 -> "自动"; 1 -> "Hz"; 2 -> "kHz"; else -> "MHz" } },
-                hint = "自动＝跨度大用 MHz、小用 kHz（与上游一致）"
+                hint = "自动：跨度大用 MHz，小用 kHz"
             ) { controller.setFreqUnit(it) }
 
             Spacer(Modifier.height(6.dp))
             ToggleLine(
                 title = "瀑布时间刻度",
-                subtitle = "左侧标出绝对时间（时:分:秒），随瀑布一起滚",
+                subtitle = "左侧标注绝对时间（时:分:秒），随瀑布滚动",
                 checked = state.display.waterfallTimeAxis
             ) { controller.setWaterfallTimeAxis(it) }
         }

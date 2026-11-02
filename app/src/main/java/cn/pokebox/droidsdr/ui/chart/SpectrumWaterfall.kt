@@ -107,7 +107,7 @@ fun SpectrumWaterfall(
     // 通带边缘的热区。上游是 2px（鼠标），触摸至少要 14dp 才按得准；
     // 但窄带模式（CW 200Hz）通带本身不到这个宽度，所以下面还会按通带宽度做一次门控。
     val vfoEdgePx = with(density) { 14.dp.toPx() }
-    /** 书签竖线的命中半宽。比 VFO 的热区略小，避免抢占"点空白调谐"。 */
+    /** 书签竖线的命中半宽。比 VFO 的热区略小，避免抢占"点空白处调谐"。 */
     val bookmarkHitPx = with(density) { 10.dp.toPx() }
 
     // FFT 曲线占频谱区的比例：可以在 FFT 与瀑布之间的那条分割线上直接拖。
@@ -401,7 +401,7 @@ fun SpectrumWaterfall(
                             } else {
                                 lastTapAt = now
                                 if (!inHeader) {
-                                    // 书签优先于"点空白调谐"：竖线很细，误触的代价是
+                                    // 书签优先于"点空白处调谐"：竖线很细，误触的代价是
                                     // 把用户从调好的频率上拽走，比漏跳一次更烦
                                     val bk = if (st.display.bookmarkMode != 0) {
                                         st.bookmarks.firstOrNull {

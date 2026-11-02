@@ -200,7 +200,7 @@ fun RecordingListSheet(
      */
     fun moveTo(f: RecordingFile, dest: Uri, asName: String?) {
         if (RecordingFiles.isInTree(ctx, f, dest)) {
-            snack.show("它已经在这个文件夹里了")
+            snack.show("文件已在该目录内")
             return
         }
         scope.launch {
@@ -214,7 +214,7 @@ fun RecordingListSheet(
                     val label = RecordStorage.label(ctx, dest)
                     snack.show(
                         if (outcome.sidecarLost) {
-                            "已移动到 $label（录制频率没跟过去，发射前需重录）"
+                            "已移动至 $label（频率信息未迁移，发射前需重录）"
                         } else {
                             "已移动到 $label"
                         }
@@ -364,7 +364,7 @@ fun RecordingListSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "需要音频文件读取权限才能分享",
+                                "分享需音频文件读取权限",
                                 style = BannerText,
                                 color = c.textPrimary,
                                 modifier = Modifier.weight(1f)
@@ -443,7 +443,7 @@ fun RecordingListSheet(
                                                 menuFor = null
                                                 pendingMove = row.file
                                                 runCatching { mover.launch(null) }
-                                                    .onFailure { snack.show("打不开目录选择器：${it.message}") }
+                                                    .onFailure { snack.show("无法打开目录选择器：${it.message}") }
                                             },
                                             onRename = {
                                                 menuFor = null
@@ -511,7 +511,7 @@ fun RecordingListSheet(
         }
     }
 
-    // ---- 同名冲突：给"改成新名字"而不是覆盖或静默失败 ----
+    // ---- 同名冲突：给"重命名后移动"而不是覆盖或静默失败 ----
     duplicate?.let { (f, dest) ->
         AlertDialog(
             onDismissRequest = { duplicate = null },
@@ -519,7 +519,7 @@ fun RecordingListSheet(
             text = {
                 Text(
                     "${RecordStorage.label(ctx, dest)} 里已经有一个 ${f.name}。\n" +
-                        "改个新名字再搬过去？",
+                        "是否以新文件名移动？",
                     style = SdrTheme.type.body
                 )
             },
@@ -534,7 +534,7 @@ fun RecordingListSheet(
                         busy = null
                         moveTo(f, dest, newName)
                     }
-                }) { Text("改成新名字", color = c.accentPrimary) }
+                }) { Text("重命名后移动", color = c.accentPrimary) }
             },
             dismissButton = {
                 TextButton(onClick = { duplicate = null }) { Text("取消", color = c.textSecondary) }
@@ -552,7 +552,7 @@ fun RecordingListSheet(
             text = {
                 Column {
                     Text(
-                        "同名参数文件会跟着一起改，改完仍能发射",
+                        "同名参数文件同步改名，不影响发射",
                         style = SdrTheme.type.hint,
                         color = c.textHint
                     )
@@ -640,7 +640,7 @@ fun RecordingListSheet(
             text = {
                 Text(
                     "确定删除 ${f.name}？（${RecordingFiles.formatSize(f.sizeBytes)}）\n" +
-                        "这个文件在其它文件夹里，删除后无法恢复。",
+                        "该文件位于其它目录，删除后不可恢复。",
                     style = SdrTheme.type.body
                 )
             },
@@ -880,22 +880,22 @@ private fun EmptyState(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (hasAny) "这个过滤器下没有文件" else "还没有录制文件",
+                if (hasAny) "该筛选条件下无文件" else "暂无录制文件",
                 style = t.body,
                 color = c.textSecondary
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                // 能列出另一类有多少个，就别只说"换一个过滤器看看"——
+                // 能列出另一类有多少个，就别只说"尝试其它筛选条件"——
                 // 用户刚被过滤掉的文件吓过一次，这里要把数字直接给出来
                 if (hasAny) {
                     if (otherKindCount > 0 && otherKindLabel.isNotEmpty()) {
-                        "「$otherKindLabel」里还有 $otherKindCount 个"
+                        "「$otherKindLabel」中另有 $otherKindCount 个"
                     } else {
-                        "换一个过滤器看看"
+                        "尝试其它筛选条件"
                     }
                 } else {
-                    "在「录制」里开始一次 IQ 或音频录制"
+                    "在「录制」中开始 IQ 或音频录制"
                 },
                 style = t.hint,
                 color = c.textHint

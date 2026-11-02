@@ -118,16 +118,18 @@ public:
         }
     }
 
-    void setSampleRate(double hz) override {
+    bool setSampleRate(double hz) override {
         rate_ = hz < kMinRate ? kMinRate : (hz > kMaxRate ? kMaxRate : hz);
-        if (!dev_) { return; }
+        if (!dev_) { return false; }
         // 改采样率会重写 RTL2832U 的基带寄存器，必须先把异步读停干净
         const bool was = running_.exchange(false);
         if (was) { stopReader(); }
-        if (rtlsdr_set_sample_rate(dev_, (uint32_t) (rate_ + 0.5)) != 0) {
+        const int r = rtlsdr_set_sample_rate(dev_, (uint32_t) (rate_ + 0.5));
+        if (r != 0) {
             LOGE("set_sample_rate(%.0f) failed", rate_);
         }
         if (was) { start(); }
+        return r == 0;
     }
 
     void setBasebandBw(int) override {

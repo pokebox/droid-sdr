@@ -69,7 +69,7 @@ object AudioEncoders {
     /** 给 UI 的说明，格式不可用时显示原因。 */
     fun unavailableReason(f: Format): String = when {
         f == Format.WAV -> ""
-        !oggMuxerSupported -> "系统版本低于 Android 10，没有 OGG 混流器"
+        !oggMuxerSupported -> "系统版本低于 Android 10，无 OGG 混流器"
         else -> "本机没有 Opus 编码器"
     }
 }

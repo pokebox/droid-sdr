@@ -143,7 +143,7 @@ fun AdsbPanel(
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (adsb.enabled) "ADS-B 解码中 · 1090 MHz" else "ADS-B 未开启（dump1090 内核）",
+                    text = if (adsb.enabled) "ADS-B 解码中 · 1090 MHz" else "ADS-B 未启用",
                     style = t.body,
                     fontWeight = FontWeight.Medium,
                     color = if (adsb.enabled) c.textPrimary else c.textSecondary
@@ -153,7 +153,7 @@ fun AdsbPanel(
                         "${adsb.aircraft.size} 架 · ${adsb.framesPerSec} 帧/秒 · " +
                             "候选 ${adsb.candidatesPerSec}/秒 · 有位置 ${adsb.withPosition}"
                     } else {
-                        "开启后切到 1090 MHz · 2 MSPS"
+                        "开启后切换至 1090 MHz · 2 MSPS"
                     },
                     style = t.caption,
                     color = c.textHint,
@@ -180,7 +180,7 @@ fun AdsbPanel(
         // 不明确提示的话，用户会一直去调天线和增益。
         if (adsb.enabled && !adsb.stats.rateOk) {
             Text(
-                text = "采样率不是 2 MSPS，解调器无法工作。请到「FFT」页或菜单把采样率改成 2 MSPS。",
+                text = "采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。",
                 style = t.caption,
                 color = c.warning,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
@@ -238,7 +238,7 @@ fun AdsbPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "授予定位权限后可按方位显示，并计算距离",
+                    "授予定位权限后可显示方位与距离",
                     style = t.caption,
                     color = c.textHint,
                     modifier = Modifier.weight(1f)
@@ -307,8 +307,7 @@ private fun EmptyHint(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text = "ADS-B 是飞机每秒广播的公开数据：航班号、高度、位置、速度。\n" +
-                    "1 条 2 MSPS 的 IQ 流就能解出周围几百公里内的飞机。",
+            text = "ADS-B：航空器每秒广播的公开数据，含航班号、高度、位置、速度。",
             style = t.caption,
             color = c.textHint
         )
@@ -696,7 +695,7 @@ internal fun rememberDeviceHeading(): State<Float?> {
     return state
 }
 
-/** 机型未知目标的颜色：与高度色区分开，表示"不知道这是什么飞机"。 */
+/** 机型未知目标的颜色：与高度色区分开，表示"机型未知"。 */
 private val RadarUnknownDot = Color(0xFFE53935)
 
 /**

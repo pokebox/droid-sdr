@@ -84,7 +84,13 @@ object SdrNative {
     external fun abandonDevice()
 
     external fun setCenterFrequency(hz: Long)
-    external fun setSampleRate(hz: Int)
+    /**
+     * 设置采样率。
+     *
+     * @return false = 设备在改速率时失联（RSP1 起流失败 / 读线程卡死）。
+     *         调用方必须丢弃当前 USB 句柄，下次连接重新 openDevice。
+     */
+    external fun setSampleRate(hz: Int): Boolean
 
     // ---------------- HackRF 的三个独立增益 ----------------
     // 与 HackRF 模块一一对应，不存在"总增益"。非 HackRF 源上是空操作。

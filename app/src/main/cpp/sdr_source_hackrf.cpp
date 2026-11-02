@@ -127,8 +127,8 @@ public:
         hackrf_set_freq(g_dev, (uint64_t)llround(hz));
     }
 
-    void setSampleRate(double hz) override {
-        if (!g_dev) { return; }
+    bool setSampleRate(double hz) override {
+        if (!g_dev) { return false; }
         const bool was = running_.exchange(false);
         if (was) { hackrf_stop_rx(g_dev); }
 
@@ -146,6 +146,7 @@ public:
             running_.store(true);
             hackrf_start_rx(g_dev, rxCallback, nullptr);
         }
+        return r == HACKRF_SUCCESS;
     }
 
     void setBasebandBw(int hz) override { applyBasebandFilter(hz); }

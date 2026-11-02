@@ -303,7 +303,7 @@ fun FrequencyHeader(
                         keyboardActions = KeyboardActions(onDone = { commit() })
                     )
                     Text(
-                        "输入完成后点「跳转」或回车生效；带单位（如 145.5 MHz、433920 kHz）按单位换算。",
+                        "回车或「跳转」生效；支持单位后缀（145.5 MHz、433920 kHz）。",
                         style = t.hint,
                         color = c.textHint,
                         modifier = Modifier.padding(top = 8.dp)
@@ -577,7 +577,7 @@ fun VfoPanel(
 ) {
     val vfo = state.selectedVfo
     if (vfo == null) {
-        EmptyHint("未连接设备。展开右上角菜单 → 设备 → 连接。")
+        EmptyHint("未连接。菜单 → 设备 → 连接。")
         return
     }
 
@@ -607,9 +607,9 @@ fun VfoPanel(
                     Text(
                         when {
                             bandName != null && recMode != null ->
-                                "当前 $bandName，推荐使用 ${recMode.label} 解调"
-                            bandName != null -> "当前 $bandName 频段"
-                            recMode != null -> "推荐使用 ${recMode.label} 解调"
+                                "$bandName 频段 · 推荐 ${recMode.label}"
+                            bandName != null -> "$bandName 频段"
+                            recMode != null -> "推荐 ${recMode.label}"
                             else -> "当前频段无推荐"
                         },
                         style = SdrTheme.type.hint,
@@ -623,14 +623,14 @@ fun VfoPanel(
             if (!supportsTx(vfo.mode)) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "USB/LSB/CW/RAW 只能接收，不支持发射",
+                    "USB/LSB/CW/RAW 仅接收。",
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.textHint
                 )
             } else if (!state.source.canTransmit) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "${state.source.kind.displayName} 只能接收，不支持发射",
+                    "${state.source.kind.displayName} 仅接收，无发射链路。",
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.textHint
                 )
@@ -647,7 +647,7 @@ fun VfoPanel(
                 label = FreqFormat.bandwidth(vfo.bandwidthHz),
                 enabled = minBw != maxBw,
                 disabledHint = "RAW 固定 48 kHz（跟随采样率）",
-                hint = "${FreqFormat.bandwidth(minBw)} – ${FreqFormat.bandwidth(maxBw)} · 该模式的可调范围",
+                hint = "${FreqFormat.bandwidth(minBw)} – ${FreqFormat.bandwidth(maxBw)} · 可调范围",
                 onChange = { controller.setVfoBandwidth(vfo.id, it.roundToInt()) }
             )
             // 带宽到顶时通道滤波器会把邻台一起放进来（WFM 250k 时通道 ±122.5k，
@@ -655,7 +655,7 @@ fun VfoPanel(
             if (maxBw > minBw && vfo.bandwidthHz >= maxBw * 95 / 100) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "已接近该模式上限：邻台会一起被解调进来（听到叠加的声音就把带宽调小）",
+                    "接近模式上限，邻道将并入解调；可收窄带宽。",
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.warning
                 )
@@ -699,7 +699,7 @@ fun VfoPanel(
                     Text(
                         // 260dp 宽的左栏只放得下两行：原文 23 字会折到第三行，
                         // 而开关行的行高按两行给，第三行直接被裁掉
-                        "只停扬声器，录制照常",
+                        "仅停扬声器，录制继续",
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint,
                         maxLines = 2,
@@ -729,7 +729,7 @@ fun VfoPanel(
                 Column {
                     Text("输出延迟", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
                     Text(
-                        if (delayOn) "${delayLabel(vfo.delayMs)} · 只延迟扬声器，录音仍是原速" else "关闭",
+                        if (delayOn) "${delayLabel(vfo.delayMs)} · 仅延迟扬声器，录音不受影响" else "关闭",
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )
@@ -744,7 +744,7 @@ fun VfoPanel(
                     range = 0f..1f,
                     label = delayLabel(vfo.delayMs),
                     step = 0f,
-                    hint = "只延迟扬声器，录音仍是原速",
+                    hint = "仅延迟扬声器，录音不受影响",
                     onChange = { controller.setVfoDelay(vfo.id, sliderToDelay(it)) }
                 )
             }
@@ -810,7 +810,7 @@ fun VfoPanel(
                     range = -120f..0f,
                     label = FreqFormat.db(vfo.rfSquelchDb),
                     step = 1f,
-                    hint = "解调前按通道功率判定：低于门限直接把信号切断，不出声也没噪声。",
+                    hint = "解调前按通道功率判决；低于门限即静音。",
                     onChange = { controller.setVfoRfSquelch(vfo.id, it) }
                 )
             }
@@ -849,7 +849,7 @@ fun VfoPanel(
                     range = -100f..-20f,
                     label = FreqFormat.db(vfo.squelchDb),
                     step = 1f,
-                    hint = "按解调后音频的 RMS 判定，低于门限时静音。",
+                    hint = "按解调后音频 RMS 判决；低于门限即静音。",
                     onChange = { controller.setVfoSquelch(vfo.id, it) }
                 )
             }
@@ -859,24 +859,24 @@ fun VfoPanel(
             PanelSection("WFM 解码") {
                 ToggleRow(
                     "立体声",
-                    if (vfo.stereo) "19 kHz 导频 + 38 kHz 差信号" else "强制单声道（弱信号时更干净）",
+                    if (vfo.stereo) "19 kHz 导频 + 38 kHz 差信号" else "强制单声道；弱信号更干净",
                     vfo.stereo
                 ) { controller.setVfoStereo(vfo.id, it) }
                 ToggleRow(
                     "音频低通",
-                    if (vfo.lowPass) "解调器内部 15 kHz，滤掉导频与 RDS 残留" else "关",
+                    if (vfo.lowPass) "解调后 15 kHz 低通，滤除导频与 RDS" else "关",
                     vfo.lowPass
                 ) { controller.setVfoLowPass(vfo.id, it) }
                 // 这一项以前是常开的，等于给所有广播强行加了 300 Hz 砖墙高通，
                 // 200 Hz 以下被削掉上百 dB —— "声音单薄、没低音"就是这么来的。
                 ToggleRow(
                     "300 Hz 高通",
-                    if (vfo.highPass) "已开：低音被削（SDR++ 默认关闭）" else "关（听音乐保持关闭）",
+                    if (vfo.highPass) "开启：低频衰减（SDR++ 默认关）" else "关（音乐节目建议关闭）",
                     vfo.highPass
                 ) { controller.setVfoHighPass(vfo.id, it) }
                 ToggleRow(
                     "RDS 解码",
-                    if (vfo.rds) "解析 57 kHz 副载波上的电台名与文本" else "关",
+                    if (vfo.rds) "解析 57 kHz 副载波：台名与文本" else "关",
                     vfo.rds
                 ) { controller.setVfoRds(vfo.id, it) }
 
@@ -885,7 +885,7 @@ fun VfoPanel(
                     Spacer(Modifier.height(8.dp))
                     when {
                         !r.any -> Text(
-                            "等待 RDS 组…（这个电台可能不发 RDS，或者信号还不够强）",
+                            "等待 RDS 组…（该台可能无 RDS 或信号不足）",
                             style = SdrTheme.type.hint,
                             color = SdrTheme.colors.textHint
                         )
@@ -925,7 +925,7 @@ fun VfoPanel(
             PanelSection("NFM") {
                 ToggleRow(
                     "解调器低通",
-                    if (vfo.nfmLowPass) "滤掉 3 kHz 以上噪声（SDR++ 默认开）" else "关：噪声更响，弱信号可懂度可能更好",
+                    if (vfo.nfmLowPass) "3 kHz 低通（SDR++ 默认开）" else "关闭：噪声增大，弱信号可懂度可能提升",
                     vfo.nfmLowPass
                 ) { controller.setVfoNfmLowPass(vfo.id, it) }
             }
@@ -936,8 +936,8 @@ fun VfoPanel(
                 if (vfo.mode.carrierAgcEditable) {
                     ToggleRow(
                         "载波 AGC",
-                        if (vfo.carrierAgc) "按载波电平控制（强台弱台音量一致，弱台噪声被抬起）"
-                        else "按音频电平控制（SDR++ 默认；弱台更安静）",
+                        if (vfo.carrierAgc) "按载波电平；强弱台音量一致"
+                        else "按音频电平（SDR++ 默认）",
                         vfo.carrierAgc
                     ) { controller.setVfoCarrierAgc(vfo.id, it) }
                     Spacer(Modifier.height(8.dp))
@@ -948,7 +948,7 @@ fun VfoPanel(
                     range = 1f..200f,
                     step = 1f,
                     label = "${vfo.agcAttackMs.toInt()} ms",
-                    hint = "信号变强时压低音量的速度；越小越快，太小会有「呼吸」感",
+                    hint = "强信号衰减速率；过小产生呼吸效应",
                     onChange = { controller.setVfoAgcAttack(vfo.id, it) }
                 )
                 Spacer(Modifier.height(12.dp))
@@ -958,7 +958,7 @@ fun VfoPanel(
                     range = 1f..20f,
                     step = 1f,
                     label = "${vfo.agcDecayMs.toInt()} ms",
-                    hint = "信号变弱时恢复音量的速度；过小会让底噪一起被放大",
+                    hint = "弱信号恢复速率；过小放大底噪",
                     onChange = { controller.setVfoAgcDecay(vfo.id, it) }
                 )
                 if (vfo.mode.cwToneEditable) {
@@ -969,7 +969,7 @@ fun VfoPanel(
                         range = 250f..1250f,
                         step = 10f,
                         label = "${vfo.cwToneHz} Hz",
-                        hint = "等幅报的拍频；改它等于改听到的音高，不影响实际中心频率",
+                        hint = "CW 拍频；仅改变音调，不影响中心频率",
                         onChange = { controller.setVfoCwTone(vfo.id, it.toInt()) }
                     )
                 }
@@ -995,7 +995,7 @@ fun VfoPanel(
                 Column {
                     Text("脉冲噪声抑制", style = t.controlLabel, color = c.textPrimary)
                     Text(
-                        "削掉点火/开关电源那种短促尖峰；对连续噪声无效",
+                        "抑制脉冲干扰（点火、开关电源）；对连续噪声无效",
                         style = t.hint,
                         color = c.textHint
                     )
@@ -1009,7 +1009,7 @@ fun VfoPanel(
                     range = 1.5f..8f,
                     step = 0.1f,
                     label = String.format(java.util.Locale.US, "%.1f", vfo.noiseBlankerLevel),
-                    hint = "越小压得越狠；压过头语音会被削出「空洞感」",
+                    hint = "数值越小压缩越强；过强产生空洞感",
                     onChange = { controller.setVfoNoiseBlankerLevel(vfo.id, it) }
                 )
             }
@@ -1040,7 +1040,7 @@ fun VfoPanel(
                 }
             }
             Text(
-                "选中的颜色会用在频谱标记、标签和本面板标题上；再点一次恢复按槽位分配",
+                "应用于频谱标记、标签与本面板标题；再次点击恢复按槽位分配",
                 style = tt.hint,
                 color = cc.textHint
             )
@@ -1303,7 +1303,7 @@ fun RecordPanel(
             defaultExpanded = false
         ) {
             Text(
-                "采样率越高文件越大：2 MS/s ≈ 23 MB/分\n录制不影响收听，可并行",
+                "文件体积与采样率成正比：2 MS/s ≈ 23 MB/分\n录制与收听并行，互不影响",
                 style = t.hint,
                 color = c.textHint
             )
@@ -1360,7 +1360,7 @@ private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                "授权失效，点此重选",
+                "授权失效，点击重选",
                 style = t.body,
                 color = c.warning,
                 maxLines = 1,
@@ -1416,9 +1416,9 @@ private fun LocationSheet(state: SdrUiState, controller: SdrController, onDismis
                     Spacer(Modifier.height(4.dp))
                     Text(
                         if (custom) {
-                            "录音停止后会复制到该文件夹，应用内的暂存随后删除。"
+                            "停止录制后复制到该目录，应用内暂存随即删除。"
                         } else {
-                            "存在应用私有目录（files/recordings），卸载应用时会一起删除。"
+                            "存于应用私有目录（files/recordings），卸载时一并删除。"
                         },
                         style = t.hint,
                         color = c.textHint
@@ -1696,7 +1696,7 @@ private fun AudioDomain(
         }
 
         // 说明只有 5 个字：这是本域唯一一条"知道了会少踩坑"的信息
-        Text("静音也照录", style = t.hint, color = c.textHint)
+        Text("静音不影响录制", style = t.hint, color = c.textHint)
         Spacer(Modifier.height(6.dp))
 
         Text("音频格式", style = t.controlLabel, color = c.textPrimary)
@@ -1747,13 +1747,13 @@ private fun AudioDomain(
         // 单声道只对 WAV 有效：OGG 走 Opus，通道数是编码器固定的
         RecOptionRow(
             title = "单声道",
-            subtitle = if (isOgg) "OGG 固定立体声，此项不适用" else "只写左声道，体积减半；语音/对讲够用",
+            subtitle = if (isOgg) "OGG 固定立体声，此项不适用" else "仅写左声道，体积减半；适用于语音",
             checked = rec.mono && !isOgg,
             enabled = !rec.active && !isOgg
         ) { controller.setChannelRecMono(it) }
         RecOptionRow(
             title = "忽略静音",
-            subtitle = "静默块不写入。注意：录音时长会短于实际录制时长",
+            subtitle = "静默段不写入；录音时长将短于实际时长。",
             checked = rec.skipSilence,
             enabled = !rec.active
         ) { controller.setChannelRecSkipSilence(it) }
@@ -1795,7 +1795,7 @@ private fun AudioDomain(
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "保存失败，文件仍在应用内",
+                    "保存失败，文件保留在应用内",
                     style = t.caption,
                     color = c.warning,
                     modifier = Modifier.weight(1f),
@@ -1917,7 +1917,7 @@ private fun IqDomain(
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "保存失败，文件仍在应用内",
+                    "保存失败，文件保留在应用内",
                     style = t.caption,
                     color = c.warning,
                     modifier = Modifier.weight(1f),
@@ -1941,8 +1941,8 @@ private fun IqDomain(
             // 重放是把 IQ 发回空中，RSP1 / RTL-SDR 没有发射链路。
             // 直接不显示按钮，比显示一个灰按钮更省得用户去点它、猜为什么没反应。
             Text(
-                "${state.source.kind.displayName} 只能接收：IQ 录制照常可用，" +
-                    "把录制重放回空中需要带发射链路的设备（HackRF）。",
+                "${state.source.kind.displayName} 仅接收：IQ 录制可用；" +
+                    "重放需带发射链路的设备（HackRF）。",
                 style = t.hint,
                 color = c.textHint
             )
@@ -1978,9 +1978,9 @@ private fun IqDomain(
         InfoSheet(
             title = "IQ 录制重放",
             paragraphs = listOf(
-                "录制的是解调前的基带 IQ（cs16 WAV，双声道 I/Q），中心频率与采样率写在文件名里。" +
-                    "这样录下来的信号可以事后用 SDR++ 的 File 源回放，换带宽、换解调模式重新分析。",
-                "重放会把录下来的 IQ 原样发回去：采样率、中心频率都取自文件头，波形不改。"
+                "录制解调前基带 IQ（cs16 WAV，双声道 I/Q）；中心频率与采样率记入文件名。" +
+                    "可用 SDR++ File 源回放，改带宽与解调模式重新分析。",
+                "重放按文件头参数原样发射。"
             ),
             onDismiss = { showInfo = false }
         )
@@ -2080,12 +2080,12 @@ private fun ReplayBlock(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        // 「还没有 IQ 录音」是**没有文件**时说的话；
+                        // 「暂无 IQ 录音」是**没有文件**时说的话；
                         // 有 6 个文件、只是没选的时候再这么说，就与上面那行
                         // 「文件 6 个 · 455.8 MB」自相矛盾，也会让人以为录音丢了。
                         when {
                             tx.selected != null -> tx.selected
-                            tx.files.isEmpty() -> "还没有 IQ 录音"
+                            tx.files.isEmpty() -> "暂无 IQ 录音"
                             else -> "选择要重放的录音"
                         },
                         style = t.body,
@@ -2200,7 +2200,7 @@ private fun ReplayBlock(
                 }
 
                 Text(
-                    "发射期间接收暂停，结束后自动恢复原参数",
+                    "发射期间接收暂停；结束后恢复原参数",
                     style = t.hint,
                     color = c.textHint
                 )
@@ -2330,7 +2330,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
         if (granted) {
             android.widget.Toast.makeText(
                 ctx,
-                "麦克风权限已授予，再按住说话即可发射",
+                "麦克风权限已授予，可按住发射",
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
@@ -2408,7 +2408,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                     tone
                 )
             }
-            DemodMode.WFM -> "广播 FM · Δf 75 kHz · 含 19k 立体声导频（单麦克风，两声道相同）"
+            DemodMode.WFM -> "广播 FM · Δf 75 kHz · 含 19 kHz 导频（单声道源）"
             DemodMode.AM, DemodMode.DSB -> "AM · 调制深度 90% · 语音 300–3000 Hz"
             null -> "先选一个通道"
             else -> "${vfoNow.mode.label} 不支持对讲"
@@ -2483,7 +2483,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             range = 0.05f..1f,
             step = 0.01f,
             label = "${state.tx.levelPercent}%",
-            hint = "发送时自动调整语音电平，100% 约满频偏",
+            hint = "自动调整语音电平；100% 对应满频偏",
             onChange = { controller.setTxLevel((it * 100f).roundToInt()) }
         )
 
@@ -2501,7 +2501,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             range = 0f..47f,
             step = 1f,
             label = "${state.tx.vgaGainDb} dB",
-            hint = "对讲机灯亮却不出声时，先把增益拉满再开 AMP（近距离测试才用）",
+            hint = "有载波无声时：提升增益并启用 AMP（仅近距离测试）",
             onChange = { controller.setTxGain(it.roundToInt()) }
         )
         Spacer(Modifier.height(8.dp))
@@ -2527,7 +2527,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             // 读数必须逐档可见：50 Hz 一步，所以用 Hz 整数（+8 650 Hz）。
             // 格式化在 FreqFormat（纯函数，可单测），单位由这里拼。
             label = FreqFormat.trimLabelValue(state.tx.freqTrimHz) + " Hz",
-            hint = "HackRF 晶振误差在 430 MHz 约 ±8 kHz，按住说话前先补这段偏差",
+            hint = "HackRF 晶振误差在 430 MHz 约 ±8 kHz；发射前补偿",
             onChange = { controller.setTxFreqTrim(it.roundToInt()) }
         )
 
@@ -2557,7 +2557,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 }
             }
             Text(
-                "选小了：信号灯亮但听不见；选大了：占邻道、接收端破音。不确定就从 12.5k 试",
+                "过小：有载波无音频；过大：占用邻道、接收破音。建议从 12.5k 起",
                 style = t.hint,
                 color = c.textHint,
                 maxLines = 2,
@@ -2600,7 +2600,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 }
             }
             Text(
-                "对讲机开了亚音就必须发同一个频点，否则它一直静音（载波灯照样亮）",
+                "对端启用亚音时须同频发射，否则静音（载波指示仍亮）",
                 style = t.hint,
                 color = c.textHint,
                 maxLines = 2,
@@ -2620,7 +2620,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             onClick = { controller.setTestTone(!state.tx.testTone) }
         )
         Text(
-            "打开后只发单音，能分清是链路不通还是参数不对",
+            "仅发单音，用于区分链路故障与参数错误",
             style = t.hint,
             color = c.textHint,
             maxLines = 2,

@@ -1,0 +1,23 @@
+--- a/src/async.c
++++ b/src/async.c
+@@ -411,6 +411,11 @@
+             fprintf( stderr, "failed to use alternate setting for Bulk mode on miri usb device %u with code %d\n", p->index, r);
+         } else {
+             fprintf( stderr, "alt setting 3 (bulk) ok\n");
++            /* 上一轮异常退出后端点可能仍停在 STALL（alt setting 切换不保证清掉），
++             * 表现是所有 URB 立刻返回 status=1、一个样本都没有，只能靠拔插恢复。
++             * 显式 clear_halt 一次，多数情况能免掉拔插。 */
++            r = libusb_clear_halt(p->dh, 0x81);
++            fprintf( stderr, "clear_halt ep=0x81 -> %d\n", r);
+         }
+         break;
+     case MIRISDR_TRANSFER_ISOC:
+@@ -421,6 +426,8 @@
+             fprintf( stderr, "failed to use alternate setting for Isochronous mode on miri usb device %u with code %d\n", p->index, r);
+         } else {
+             fprintf( stderr, "alt setting 1 (isoc) ok\n");
++            r = libusb_clear_halt(p->dh, 0x81);
++            fprintf( stderr, "clear_halt ep=0x81 -> %d\n", r);
+         }
+         break;
+     default:

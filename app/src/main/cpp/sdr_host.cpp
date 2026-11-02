@@ -994,17 +994,28 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setTuningOffset(JNIEnv*, jobject, jlong 
     applyRxFreq((int64_t)llround(sdr::Engine::get().center()));
 }
 
-JNIEXPORT void JNICALL
+/**
+ * 采样率。返回 false 表示设备在改速率的过程中失联（起流失败 / 读线程卡死）。
+ *
+ * 这时**不要**再下发带宽等参数：RSP1 的实现已经把句柄丢掉，后续任何控制传输
+ * 都会打进失效的 libusb 句柄（实测 SIGSEGV 在 libusb_submit_transfer）。
+ * 上层收到 false 必须放弃当前 USB 句柄，下次连接重新 openDevice。
+ */
+JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setSampleRate(JNIEnv*, jobject, jint hz) {
-    if (!g_src) { return; }
+    if (!g_src) { return JNI_FALSE; }
     // 引擎先拿到新速率：HackRF 的 Auto 带宽要按它算，RSP1/RTL 的驱动重启数据流时
     // 引擎已经在按新速率消费，不会出现"驱动改了、解调链还按旧速率算"的错位。
     const int bw = g_basebandBw.load();
     sdr::Engine::get().setSampleRate((double)hz);
-    g_src->setSampleRate((double)hz);
+    if (!g_src->setSampleRate((double)hz)) {
+        LOGE("set_sample_rate(%d) 失败：设备已失联（%s）", hz, g_src->id());
+        return JNI_FALSE;
+    }
     // 新速率下重下发一次模拟带宽（Auto 要重算，固定档要重写寄存器）
     g_src->setBasebandBw(bw);
     LOGI("sample_rate=%d Hz (%s)", hz, g_src->id());
+    return JNI_TRUE;
 }
 
 /**
