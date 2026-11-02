@@ -331,6 +331,13 @@ data class VfoState(
     val rawLevelDb: Float = -140f,
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     val muted: Boolean = false,
+    /**
+     * 通道落在采样带之外（视图被平移走）——**瞬时状态，不持久化**。
+     *
+     * 与 [muted] 分开的理由：这是"没数据可解"的客观结果，不是用户意图。
+     * 混进 muted 会重演"开过 ADS-B 之后整排静音"的老问题。
+     */
+    val outOfBand: Boolean = false,
     /** 去加重档位（[DeempMode.id]）。非 FM 系模式会忽略它。 */
     val deempMode: Int = DeempMode.US50.id,
 
@@ -975,6 +982,9 @@ object BandPlan {
 
     fun nameFor(hz: Long): String? =
         BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
+
+    /** 内置频段表本身（按频率升序），供"跳到下一频段"这类动作使用。 */
+    fun bands(): List<BandEntry> = BandChart.builtin
 
     /**
      * 该频段推荐的手动调谐步进。

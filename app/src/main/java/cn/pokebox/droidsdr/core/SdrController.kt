@@ -603,6 +603,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
 
         // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
+        refreshBandGate()
         if (autoMode && st.autoBandPlan) applyBandAuto(id, target)
     }
 
@@ -835,6 +836,30 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             hwCenterHz = hwCenter,
             view = st.view.copy(centerHz = viewCenter)
         )
+        // 视图被搬走而通道没动：重新判定出带（出带即静音，见 refreshBandGate）
+        refreshBandGate()
+    }
+
+    /**
+     * 重新判定每条通道是否还在采样带内。
+     *
+     * 只在视图被平移（通道频率不动）时会变化。出带 → 静音，回到带内 → 恢复用户的静音状态。
+     * 状态写在 [VfoState.outOfBand] 上，与 [VfoState.muted] 严格分开。
+     */
+    private fun refreshBandGate() {
+        val st = _uiState.value
+        if (st.vfos.isEmpty()) return
+        val half = st.effectiveSampleRateHz / 2
+        var changed = false
+        val list = st.vfos.map { v ->
+            val out = kotlin.math.abs(v.freqHz - st.hwCenterHz) > half
+            if (out == v.outOfBand) v else { changed = true; v.copy(outOfBand = out) }
+        }
+        if (!changed) return
+        _uiState.value = st.copy(vfos = list)
+        if (SdrNative.available) {
+            list.forEach { SdrNative.vfoSetMuted(it.id, it.muted || it.outOfBand) }
+        }
     }
 
     /**
@@ -1749,7 +1774,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(muted = muted) else it })
-        if (SdrNative.available) SdrNative.vfoSetMuted(id, muted)
+        // 出带的通道本来就没有数据，用户取消静音也不该放开（否则听到的是纯噪声）
+        val v = _uiState.value.vfos.firstOrNull { it.id == id }
+        if (SdrNative.available) SdrNative.vfoSetMuted(id, muted || v?.outOfBand == true)
         persist()
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +62,7 @@ import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.TuningMode
 import cn.pokebox.droidsdr.core.UsbSourceDevice
 import cn.pokebox.droidsdr.core.basebandBwLabel
+import cn.pokebox.droidsdr.ui.panel.InputMappingDialog
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -99,6 +101,11 @@ fun ControlSidePanel(
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    var showInputMapping by remember { mutableStateOf(false) }
+
+    if (showInputMapping) {
+        InputMappingDialog(onDismiss = { showInputMapping = false })
+    }
 
     Column(
         modifier = modifier
@@ -355,6 +362,16 @@ fun ControlSidePanel(
             ) { controller.setTuningMode(it) }
         }
 
+        SectionDivider()
+        PanelSection("控制映射") {
+            // 蓝牙媒体键 / 键盘 / 手柄 → 动作，一台设备一份配置
+            TextButton(
+                onClick = { showInputMapping = true },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+            ) {
+                Text("打开输入映射", style = t.label, color = c.accentPrimary)
+            }
+        }
         SectionDivider()
         BandPlanSection(onBandsReload)
         SectionDivider()

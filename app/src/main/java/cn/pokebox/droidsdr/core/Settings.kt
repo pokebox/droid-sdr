@@ -330,6 +330,16 @@ class Settings(context: Context) {
         get() = sp.getString("sstvModeId", "").orEmpty()
         set(v) = sp.edit().putString("sstvModeId", v).apply()
 
+    /**
+     * 蓝牙媒体键的接管策略。
+     *
+     * `whenIdle`：只在没有其它播放器时接收按键，不打断音乐（默认）；
+     * `force`：申请独占音频焦点，抢占按键（会让正在放的播放器暂停）。
+     */
+    var inputFocusPolicy: String
+        get() = sp.getString("inputFocusPolicy", "whenIdle") ?: "whenIdle"
+        set(v) = sp.edit().putString("inputFocusPolicy", v).apply()
+
     var colormap: String
         get() = sp.getString("colormap", "turbo") ?: "turbo"
         set(v) = sp.edit().putString("colormap", v).apply()
