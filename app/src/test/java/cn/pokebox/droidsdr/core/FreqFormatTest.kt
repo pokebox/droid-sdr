@@ -149,4 +149,23 @@ class FreqFormatTest {
         assertEquals("1.000 MHz", FreqFormat.withUnit(1_000_000))
         assertEquals("1.000 GHz", FreqFormat.withUnit(1_000_000_000))
     }
+
+    /**
+     * 编辑框初始文本：只保留有效位，去掉小数末尾的 0。
+     *
+     * 读数用 6 位小数是为了对齐和看 Hz 级变化，但编辑时必须去掉——
+     * 否则用户每次改频率都要先删一串 0。整数频率连小数点一起省掉。
+     */
+    @Test
+    fun editText_dropsTrailingZeros() {
+        assertEquals("107.51", FreqFormat.editText(107_510_000))
+        assertEquals("107.5", FreqFormat.editText(107_500_000))
+        assertEquals("145", FreqFormat.editText(145_000_000))      // 整 MHz：不留小数点
+        assertEquals("100", FreqFormat.editText(100_000_000))
+        assertEquals("0.5265", FreqFormat.editText(526_500))       // 中波
+        assertEquals("433.92", FreqFormat.editText(433_920_000))
+        assertEquals("7.074", FreqFormat.editText(7_074_000))
+        // 解析回来必须与原始频率一致：去掉的只能是值为 0 的位
+        assertEquals(107_510_000L, FreqFormat.editText(107_510_000).toDouble().let { (it * 1e6).toLong() })
+    }
 }

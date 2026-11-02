@@ -281,7 +281,9 @@ fun FrequencyHeader(
     }
 
     if (editing) {
-        var text by remember { mutableStateOf(String.format(java.util.Locale.US, "%.6f", hz / 1e6)) }
+        // 编辑框只填有效位：107.510000 → 107.51，100.000000 → 100。
+        // 主界面读数仍是 6 位小数，这里只是省掉用户删一串 0 的力气。
+        var text by remember { mutableStateOf(FreqFormat.editText(hz)) }
         // 确认才跳。以前在 isError 里顺手调了 parseAndGoto —— composition 里的副作用，
         // 每敲一个字符就真跳一次频，从 470 删到 100 会一路跳到 47、4、1。
         val commit: () -> Unit = {

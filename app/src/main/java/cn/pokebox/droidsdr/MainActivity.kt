@@ -8,10 +8,13 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import cn.pokebox.droidsdr.core.Integrity
 import cn.pokebox.droidsdr.core.SdrController
+import cn.pokebox.droidsdr.ui.IntegrityBlockScreen
 import cn.pokebox.droidsdr.ui.SdrApp
 
 /**
@@ -46,8 +49,14 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         setContent {
-            val controller: SdrController = viewModel()
-            SdrApp(controller)
+            // 改包重签的版本直接拦在入口：不让它跑起来，校验才有意义
+            val violation = remember { Integrity.violation(this) }
+            if (violation != null) {
+                IntegrityBlockScreen(violation) { finish() }
+            } else {
+                val controller: SdrController = viewModel()
+                SdrApp(controller)
+            }
         }
     }
 }

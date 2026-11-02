@@ -180,6 +180,18 @@ object FreqFormat {
         return s.trimEnd('0').trimEnd('.')
     }
 
+    /**
+     * 频率编辑框的初始文本（MHz，去掉小数末尾的 0）。
+     *
+     * 读数固定 6 位小数（`107.510000`）是为了对齐与读出 Hz 级变化，但把它塞进
+     * 编辑框会让用户每次先删一串 0。编辑框里 6 位小数没有任何意义：`107.51` 解析
+     * 结果与 `107.510000` 完全相同，`100` 就是 100 MHz。
+     *
+     * 只在**打开编辑框时**用一次；用户输入过程中不再改写文本，否则输到一半会被吞掉。
+     */
+    fun editText(hz: Long): String =
+        String.format(Locale.US, "%.6f", hz / 1e6).trimEnd('0').trimEnd('.')
+
     /** dB 值显示，固定一位小数，用于信号强度与静噪阈值。 */
     fun db(v: Float): String = String.format(Locale.US, "%.1f dB", v)
 

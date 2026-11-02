@@ -1,4 +1,10 @@
--keep class org.sdrpp.nativeapp.** { *; }
+# JNI：SdrNative 的 external 方法与 native 实现按名字绑定，不能被 R8 改名或裁掉。
+-keep class cn.pokebox.droidsdr.core.SdrNative { *; }
+-keepclasseswithmembernames,includedescriptorclasses class * { native <methods>; }
+
+# BuildConfig 由 R8 正常裁剪，但 AMAP_* 常量在界面里读，保留字段名便于排查
+-keepclassmembers class cn.pokebox.droidsdr.BuildConfig { public static <fields>; }
+
 -dontwarn kotlinx.**
 
 # ---- 高德地图 SDK ----
