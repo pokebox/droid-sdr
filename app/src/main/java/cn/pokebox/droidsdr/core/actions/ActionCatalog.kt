@@ -50,21 +50,33 @@ data class ActionSpec(
 
 object ActionCatalog {
 
+    /**
+     * 方向写在动作 id 里（`.left` / `.right` / `.in` / `.out` / `.up` / `.down`），
+     * 不靠参数正负表达。
+     *
+     * 原因：摇杆一个轴同时有 + 与 − 两个方向，它们是**两套独立操作**
+     * （左推右移频率、右推左移频率）。若方向藏在数值符号里，一个轴就只能绑一个动作，
+     * 另一半行程永远触不到。按键同理：一个键本来就只该对应一个方向。
+     */
     val all: List<ActionSpec> = listOf(
-        // 调谐：改变的是"听哪里"
-        ActionSpec("tune.step", "下一 / 上一频点", ActionGroup.TUNE, ValueKind.STEP, analog = true),
-        ActionSpec("tune.pan", "按屏宽平移频率", ActionGroup.TUNE, ValueKind.RATIO, analog = true),
+        // 调谐：改变"听哪里"
+        ActionSpec("tune.step.next", "下一频点", ActionGroup.TUNE, ValueKind.STEP, analog = true),
+        ActionSpec("tune.step.prev", "上一频点", ActionGroup.TUNE, ValueKind.STEP, analog = true),
         ActionSpec("tune.band.next", "跳到下一频段", ActionGroup.TUNE),
         ActionSpec("tune.band.prev", "跳到上一频段", ActionGroup.TUNE),
 
-        // 视图：改变的是"看哪里"，通道频率不动
-        ActionSpec("view.pan", "移动视图（通道不动）", ActionGroup.VIEW, ValueKind.RATIO, analog = true),
-        ActionSpec("view.zoom", "缩放视图（锚定选中通道）", ActionGroup.VIEW, ValueKind.RATE, analog = true),
+        // 视图：只改"看哪里"，通道频率不动
+        ActionSpec("view.pan.left", "频谱左移", ActionGroup.VIEW, ValueKind.RATIO, analog = true),
+        ActionSpec("view.pan.right", "频谱右移", ActionGroup.VIEW, ValueKind.RATIO, analog = true),
+        ActionSpec("view.zoom.in", "放大视图", ActionGroup.VIEW, ValueKind.RATE, analog = true),
+        ActionSpec("view.zoom.out", "缩小视图", ActionGroup.VIEW, ValueKind.RATE, analog = true),
         ActionSpec("view.reset", "视图复位到全带宽", ActionGroup.VIEW),
 
-        // 通道：改变的是"这一路的参数"
-        ActionSpec("channel.freq", "改变通道频率", ActionGroup.CHANNEL, ValueKind.RATIO, analog = true),
-        ActionSpec("channel.bw", "改变通道带宽", ActionGroup.CHANNEL, ValueKind.RATE, analog = true),
+        // 通道：改变"这一路的参数"
+        ActionSpec("channel.freq.left", "通道频率左移", ActionGroup.CHANNEL, ValueKind.RATIO, analog = true),
+        ActionSpec("channel.freq.right", "通道频率右移", ActionGroup.CHANNEL, ValueKind.RATIO, analog = true),
+        ActionSpec("channel.bw.up", "带宽增大", ActionGroup.CHANNEL, ValueKind.RATE, analog = true),
+        ActionSpec("channel.bw.down", "带宽减小", ActionGroup.CHANNEL, ValueKind.RATE, analog = true),
         ActionSpec("channel.mode.cycle", "循环解调模式", ActionGroup.CHANNEL),
         ActionSpec("channel.step.cycle", "循环步进档位", ActionGroup.CHANNEL),
         ActionSpec("channel.next", "切换到下一通道", ActionGroup.CHANNEL),
@@ -81,8 +93,6 @@ object ActionCatalog {
         // 模式
         ActionSpec("mode.scanner.toggle", "扫描 开 / 停", ActionGroup.MODE),
         ActionSpec("mode.adsb.toggle", "ADS-B 开 / 停", ActionGroup.MODE),
-
-        ActionSpec("none", "无动作", ActionGroup.TUNE),
     )
 
     fun byId(id: String): ActionSpec? = all.firstOrNull { it.id == id }

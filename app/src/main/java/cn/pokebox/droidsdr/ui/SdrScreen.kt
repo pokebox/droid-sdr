@@ -70,6 +70,7 @@ import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.recordingElapsed
 import cn.pokebox.droidsdr.ui.chart.SpectrumWaterfall
 import cn.pokebox.droidsdr.ui.drawer.ControlSidePanel
+import cn.pokebox.droidsdr.ui.panel.InputMappingOverlay
 import cn.pokebox.droidsdr.ui.drawer.UiPrefs
 import cn.pokebox.droidsdr.ui.panel.BookmarkPanel
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -347,6 +348,8 @@ private fun ControlDrawer(
     widthFraction: Float
 ) {
     if (!open) return
+    var showInputMapping by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -369,9 +372,15 @@ private fun ControlDrawer(
                 onPrefsChange = onPrefsChange,
                 onClose = onClose,
                 onBandsReload = onBandsReload,
+                onOpenInputMapping = { showInputMapping = true },
                 modifier = Modifier.fillMaxSize()
             )
         }
+    }
+
+    // 覆盖层放在主窗口里（不是 Dialog）：硬件按键才能走 Activity.dispatchKeyEvent
+    if (showInputMapping) {
+        InputMappingOverlay(onDismiss = { showInputMapping = false })
     }
 }
 

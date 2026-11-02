@@ -336,6 +336,11 @@ class Settings(context: Context) {
      * `whenIdle`：只在没有其它播放器时接收按键，不打断音乐（默认）；
      * `force`：申请独占音频焦点，抢占按键（会让正在放的播放器暂停）。
      */
+    /** 输入映射面板里"输入调试"区域的展开状态，跨会话保留。 */
+    var inputDebugOpen: Boolean
+        get() = sp.getBoolean("inputDebugOpen", false)
+        set(v) = sp.edit().putBoolean("inputDebugOpen", v).apply()
+
     var inputFocusPolicy: String
         get() = sp.getString("inputFocusPolicy", "whenIdle") ?: "whenIdle"
         set(v) = sp.edit().putString("inputFocusPolicy", v).apply()

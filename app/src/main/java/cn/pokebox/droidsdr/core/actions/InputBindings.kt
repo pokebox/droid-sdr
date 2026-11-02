@@ -30,8 +30,18 @@ data class InputBinding(
     val curve: String = "quadratic",
     val maxRate: Float = 2.5f,
     val invert: Boolean = false,
+    /**
+     * 同一物理键的通道选择。
+     *
+     * 扳机这类键会**同时**产生数字事件（`BTN_TL2`）与模拟轴（`ABS_Z`），两条通道都能绑。
+     * 若不裁决，按下一次会触发两个动作。
+     * - `auto`：数字优先——绑了按键就只听按键，轴只在按键未绑时生效
+     * - `key`：只认数字通道，轴一律忽略
+     * - `axis`：只认模拟通道，按键一律忽略
+     */
+    val channel: String = "auto",
 ) {
-    /** 摇杆整形：死区外按曲线映射到 0..1。 */
+    /** 摇杆整形：死区外按曲线映射到 0..1 的**幅度**（方向由输入端 id 的后缀决定）。 */
     fun shape(v: Float): Float {
         val a = kotlin.math.abs(v).coerceIn(0f, 1f)
         if (a <= deadzone) return 0f
@@ -41,7 +51,7 @@ data class InputBinding(
             "cubic" -> x * x * x
             else -> x * x
         }
-        return if (v < 0f) -y else y
+        return y
     }
 }
 
@@ -132,6 +142,57 @@ class BindingStore(ctx: Context) {
         return DEFAULT_PROFILE
     }
 
+    /**
+     * 把某一设备类型的绑定恢复成内置默认。
+     *
+     * 只重置绑定，保留配置名与"类型默认"标记——用户是在修正映射，不是新建配置。
+     * @return 恢复后的绑定条数
+     */
+    fun resetToDefaults(type: String): Int {
+        val defaults = DEFAULT_PROFILE.bindings.filter { inputTypeOf(it.input) == type }
+        val list = profiles().toMutableList()
+        val i = list.indexOfFirst { it.deviceType == type }
+        if (i >= 0) {
+            list[i] = list[i].copy(bindings = defaults)
+        } else {
+            list.add(
+                BindingProfile(
+                    name = TYPE_LABELS[type] ?: type,
+                    deviceType = type,
+                    typeDefault = true,
+                    bindings = defaults,
+                )
+            )
+        }
+        save(list)
+        return defaults.size
+    }
+
+    /**
+     * 保证三种设备类型各有一份配置。
+     *
+     * 没有它就只有一个 `any` 默认配置：蓝牙、键盘、手柄会共用同一批绑定，
+     * 界面上切标签看到的是同一份数据，"同一动作绑到不同类型的设备"也就无从谈起。
+     * 首启从 `any` 默认复制一份，让用户改之前就有可用的映射。
+     */
+    fun ensureTypeProfiles() {
+        val list = profiles().toMutableList()
+        if (list.none { it.deviceType == "any" }) list.add(0, DEFAULT_PROFILE)
+        for (type in listOf("bluetooth", "keyboard", "gamepad")) {
+            if (list.none { it.deviceType == type }) {
+                list.add(
+                    BindingProfile(
+                        name = TYPE_LABELS[type] ?: type,
+                        deviceType = type,
+                        typeDefault = true,
+                        bindings = DEFAULT_PROFILE.bindings.filter { inputTypeOf(it.input) == type }
+                    )
+                )
+            }
+        }
+        save(list)
+    }
+
     // ---------------------------------------------------------------- 序列化
 
     private fun encode(list: List<BindingProfile>): String {
@@ -157,6 +218,7 @@ class BindingStore(ctx: Context) {
                         put("curve", b.curve)
                         put("maxRate", b.maxRate.toDouble())
                         put("invert", b.invert)
+                        put("channel", b.channel)
                     }
                 )
             }
@@ -165,6 +227,38 @@ class BindingStore(ctx: Context) {
         }
         root.put("profiles", arr)
         return root.toString(2)
+    }
+
+    /**
+     * 旧配置迁移。
+     *
+     * 早期版本把方向藏在数值正负里（`tune.pan` + -0.15），摇杆也只有一个不带方向的 id。
+     * 现在方向属于动作与输入端，读旧数据时必须换算，否则老配置的绑定会全部失效。
+     */
+    private fun migrate(b: InputBinding): InputBinding {
+        val action = when (b.action) {
+            "tune.pan", "channel.freq" -> if (b.tap < 0f || b.hold < 0f) {
+                "channel.freq.left"
+            } else {
+                "channel.freq.right"
+            }
+            "view.pan" -> if (b.tap < 0f || b.hold < 0f) "view.pan.left" else "view.pan.right"
+            "channel.bw" -> if (b.tap < 0f) "channel.bw.down" else "channel.bw.up"
+            "view.zoom" -> if (b.tap >= 1f) "view.zoom.in" else "view.zoom.out"
+            "tune.step" -> if (b.tap < 0f) "tune.step.prev" else "tune.step.next"
+            else -> b.action
+        }
+        val input = if (b.input.startsWith("gamepad:AXIS_") &&
+            !b.input.endsWith("+") && !b.input.endsWith("-")
+        ) {
+            "${b.input}+"   // 旧数据只有一个方向，默认归到正方向
+        } else b.input
+        return b.copy(
+            action = action,
+            input = input,
+            tap = kotlin.math.abs(b.tap),
+            hold = kotlin.math.abs(b.hold),
+        )
     }
 
     private fun parse(text: String): List<BindingProfile> {
@@ -183,7 +277,9 @@ class BindingStore(ctx: Context) {
                     val b = bs.optJSONObject(j) ?: return@mapNotNull null
                     val input = b.optString("input", "")
                     val action = b.optString("action", "none")
-                    if (input.isEmpty()) null else InputBinding(
+                    // 早期用 action="none" 表示"清空绑定"。这种条目会把按键吃掉却不做事，
+                    // 读盘时直接丢弃，避免界面里出现"无动作"这种看不懂的行。
+                    if (input.isEmpty() || action == "none" || action.isEmpty()) null else migrate(InputBinding(
                         input = input,
                         action = action,
                         tap = b.optDouble("tap", 0.0).toFloat(),
@@ -193,7 +289,8 @@ class BindingStore(ctx: Context) {
                         curve = b.optString("curve", "quadratic"),
                         maxRate = b.optDouble("maxRate", 2.5).toFloat(),
                         invert = b.optBoolean("invert", false),
-                    )
+                        channel = b.optString("channel", "auto"),
+                    ))
                 }
             )
         }
@@ -209,16 +306,94 @@ class BindingStore(ctx: Context) {
             deviceType = "any",
             typeDefault = true,
             bindings = listOf(
-                InputBinding("bt:NEXT", "tune.pan", tap = 0.15f, hold = 0.60f),
-                InputBinding("bt:PREV", "tune.pan", tap = -0.15f, hold = -0.60f),
+                InputBinding("bt:NEXT", "channel.freq.right", tap = 0.15f, hold = 0.60f),
+                InputBinding("bt:PREV", "channel.freq.left", tap = 0.15f, hold = 0.60f),
                 InputBinding("bt:PLAY_PAUSE", "channel.mute.toggle"),
                 InputBinding("bt:STOP", "rec.audio.toggle"),
-                InputBinding("keyboard:KEYCODE_DPAD_LEFT", "view.pan", tap = -0.2f, hold = -0.8f),
-                InputBinding("keyboard:KEYCODE_DPAD_RIGHT", "view.pan", tap = 0.2f, hold = 0.8f),
-                InputBinding("keyboard:KEYCODE_DPAD_UP", "view.zoom", tap = 1.5f, hold = 1.5f),
-                InputBinding("keyboard:KEYCODE_DPAD_DOWN", "view.zoom", tap = 0.67f, hold = 0.67f),
+                InputBinding("keyboard:KEYCODE_DPAD_LEFT", "view.pan.left", tap = 0.2f, hold = 0.8f),
+                InputBinding("keyboard:KEYCODE_DPAD_RIGHT", "view.pan.right", tap = 0.2f, hold = 0.8f),
+                InputBinding("keyboard:KEYCODE_DPAD_UP", "view.zoom.in", tap = 0.5f, hold = 0.5f),
+                InputBinding("keyboard:KEYCODE_DPAD_DOWN", "view.zoom.out", tap = 0.5f, hold = 0.5f),
+
+                // —— 手柄 ——
+                // X/Y 轴：左摇杆推左右搬频谱，推上下缩放
+                InputBinding("gamepad:AXIS_0+", "view.pan.right", tap = 0.15f, hold = 0.60f),
+                InputBinding("gamepad:AXIS_0-", "view.pan.left", tap = 0.15f, hold = 0.60f),
+                InputBinding("gamepad:AXIS_1+", "view.zoom.out"),
+                InputBinding("gamepad:AXIS_1-", "view.zoom.in"),
+                // RX/RY：右摇杆改通道频率
+                InputBinding("gamepad:AXIS_11+", "channel.freq.right", tap = 0.15f, hold = 0.60f),
+                InputBinding("gamepad:AXIS_11-", "channel.freq.left", tap = 0.15f, hold = 0.60f),
+                // 扳机轴：带宽增减
+                InputBinding("gamepad:AXIS_14+", "channel.bw.down"),
+                InputBinding("gamepad:AXIS_14-", "channel.bw.up"),
+                // 十字键（数字轴）：频段切换、频点步进
+                InputBinding("gamepad:AXIS_16+", "tune.band.next"),
+                InputBinding("gamepad:AXIS_16-", "tune.band.prev"),
+                InputBinding("gamepad:AXIS_15+", "tune.step.next", tap = 1f),
+                InputBinding("gamepad:AXIS_15-", "tune.step.prev", tap = 1f),
+                // 面板键：常用操作
+                InputBinding("gamepad:BUTTON_A", "channel.step.cycle"),
+                InputBinding("gamepad:BUTTON_B", "mode.scanner.toggle"),
+                InputBinding("gamepad:BUTTON_X", "channel.mute.toggle"),
+                InputBinding("gamepad:BUTTON_Y", "channel.mode.cycle"),
+                InputBinding("gamepad:BUTTON_L1", "channel.prev"),
+                InputBinding("gamepad:BUTTON_R1", "channel.next"),
+                InputBinding("gamepad:BUTTON_SELECT", "audio.volume.down"),
+                InputBinding("gamepad:BUTTON_START", "audio.volume.up"),
+                InputBinding("gamepad:BUTTON_THUMBL", "view.reset"),
+                InputBinding("gamepad:BUTTON_THUMBR", "rec.audio.toggle"),
             )
         )
+
+        val TYPE_LABELS = mapOf(
+            "bluetooth" to "蓝牙媒体",
+            "keyboard" to "键盘",
+            "gamepad" to "手柄",
+            "any" to "全部设备",
+        )
+
+        /** 输入端 id 的设备类型：`bt:` / `keyboard:` / `gamepad:`。 */
+        fun inputTypeOf(id: String): String = when {
+            id.startsWith("bt:") -> "bluetooth"
+            id.startsWith("keyboard:") -> "keyboard"
+            id.startsWith("gamepad:") -> "gamepad"
+            else -> "any"
+        }
+
+        /**
+         * 输入端的人读名称。
+         *
+         * 手柄的轴与按键**保留内部编号**：不同手柄的轴数量与编号差异很大
+         * （摇杆、扳机、油门、刹车、苦力帽…），起"好听的名字"反而对不上设备。
+         * 常用键（A/B/X/Y、L1/R1、十字键）仍给名称，其余显示 `轴 12` / `按键 188`。
+         */
+        fun inputLabel(id: String): String {
+            (BLUETOOTH_INPUTS + GAMEPAD_INPUTS).firstOrNull { it.first == id }?.let { return it.second }
+
+            // 摇杆轴：gamepad:AXIS_<MotionEvent 轴常量>
+            if (id.startsWith("gamepad:AXIS_")) {
+                val n = id.removePrefix("gamepad:AXIS_")
+                return if (n.toIntOrNull() != null) "轴 $n" else "轴 $n"
+            }
+            // 手柄按键：gamepad:BUTTON_<KeyCode 后缀>
+            if (id.startsWith("gamepad:BUTTON_")) {
+                return "按键 " + id.removePrefix("gamepad:BUTTON_")
+            }
+            // 手柄触摸板/自定义键（Android 侧以鼠标按键到达）
+            if (id.startsWith("gamepad:POINTER_")) {
+                return when (id.removePrefix("gamepad:POINTER_")) {
+                    "PRIMARY" -> "触摸板左键"
+                    "SECONDARY" -> "触摸板右键"
+                    "TERTIARY" -> "触摸板中键"
+                    "BACK" -> "触摸板后退键"
+                    "FORWARD" -> "触摸板前进键"
+                    else -> "触摸板 " + id.removePrefix("gamepad:POINTER_")
+                }
+            }
+            if (id.startsWith("keyboard:KEYCODE_")) return id.removePrefix("keyboard:KEYCODE_")
+            return id.substringAfter(':')
+        }
 
         /** 界面上可选的输入项。新增输入源时只改这里。 */
         val BLUETOOTH_INPUTS = listOf(
@@ -246,10 +421,7 @@ class BindingStore(ctx: Context) {
             "gamepad:BUTTON_DPAD_DOWN" to "十字键 下",
             "gamepad:BUTTON_DPAD_LEFT" to "十字键 左",
             "gamepad:BUTTON_DPAD_RIGHT" to "十字键 右",
-            "gamepad:AXIS_LX" to "左摇杆 横轴",
-            "gamepad:AXIS_LY" to "左摇杆 纵轴",
-            "gamepad:AXIS_RX" to "右摇杆 横轴",
-            "gamepad:AXIS_RY" to "右摇杆 纵轴",
+            // 轴不在此列：编号由设备决定，界面上统一显示为「轴 <编号>」
         )
     }
 }

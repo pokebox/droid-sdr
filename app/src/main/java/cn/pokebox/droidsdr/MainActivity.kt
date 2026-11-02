@@ -85,7 +85,10 @@ class MainActivity : ComponentActivity() {
 
     /** 手柄摇杆轴。 */
     override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {
-        if (integrityOk && input.onMotionEvent(event)) return true
+        if (integrityOk) {
+            input.logDiag(event)
+            if (input.onMotionEvent(event)) return true
+        }
         return super.dispatchGenericMotionEvent(event)
     }
 

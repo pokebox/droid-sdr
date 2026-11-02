@@ -62,7 +62,6 @@ import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.TuningMode
 import cn.pokebox.droidsdr.core.UsbSourceDevice
 import cn.pokebox.droidsdr.core.basebandBwLabel
-import cn.pokebox.droidsdr.ui.panel.InputMappingDialog
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -97,16 +96,12 @@ fun ControlSidePanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     showClose: Boolean = true,
-    onBandsReload: () -> Unit = {}
+    onBandsReload: () -> Unit = {},
+    /** 打开输入映射覆盖层。宿主在页面上渲染，按键事件才走得到 Activity。 */
+    onOpenInputMapping: () -> Unit = {},
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
-    var showInputMapping by remember { mutableStateOf(false) }
-
-    if (showInputMapping) {
-        InputMappingDialog(onDismiss = { showInputMapping = false })
-    }
-
     Column(
         modifier = modifier
             .background(c.bgBase)
@@ -366,7 +361,7 @@ fun ControlSidePanel(
         PanelSection("控制映射") {
             // 蓝牙媒体键 / 键盘 / 手柄 → 动作，一台设备一份配置
             TextButton(
-                onClick = { showInputMapping = true },
+                onClick = onOpenInputMapping,
                 contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
             ) {
                 Text("打开输入映射", style = t.label, color = c.accentPrimary)
