@@ -975,4 +975,25 @@ object BandPlan {
 
     fun nameFor(hz: Long): String? =
         BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
+
+    /**
+     * 该频段推荐的手动调谐步进。
+     *
+     * 只给"频道间隔确定"的三类：FM 广播 100 kHz（欧美中日常用的整 0.1 MHz），
+     * 对讲/海事/业余 12.5 kHz（窄带信道间隔），航空 AM 25 kHz（118–137 MHz 的信道栅格）。
+     * SSB/CW 用细步进，10 Hz/100 Hz 级才选得准。
+     *
+     * 与 [modeFor] 一样只用内置表：自定义频段表只影响显示，不改调谐手感。
+     */
+    fun stepFor(hz: Long): Long? = modeFor(hz)?.let { stepFor(it) }
+
+    fun stepFor(mode: DemodMode): Long = when (mode) {
+        DemodMode.WFM -> 100_000L
+        DemodMode.AM -> 25_000L
+        DemodMode.NFM -> 12_500L
+        DemodMode.DSB -> 10_000L
+        DemodMode.USB, DemodMode.LSB -> 1_000L
+        DemodMode.CW -> 100L
+        DemodMode.RAW -> 1_000L
+    }
 }

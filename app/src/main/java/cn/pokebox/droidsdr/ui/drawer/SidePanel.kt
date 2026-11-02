@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Switch
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -353,32 +355,46 @@ fun ControlSidePanel(
             ) { controller.setTuningMode(it) }
         }
 
+        SectionDivider()
         BandPlanSection(onBandsReload)
+        SectionDivider()
 
-        PanelSection("关于") {
-            Text("droidSDR 原生界面", color = c.textSecondary, style = t.body)
+        // 署名只留一行：App 名已在标题栏，这里不重复。
+        Text(
+            "by PokeBox",
+            style = t.caption,
+            color = c.textTertiary,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp, bottom = 4.dp),
+            textAlign = TextAlign.Center
+        )
+        // native 加载失败是硬错误，不能因为"只留署名"就吞掉
+        if (!SdrNative.available) {
             Text(
-                "解调与信号处理取自 SDR++ dsp 上游（FM/AM/SSB/CW/BroadcastFM、FIR、多相重采样、AGC、去加重），" +
-                    "界面为 Android 原生实现。",
-                style = t.hint,
-                color = c.textHint
+                "native 库加载失败：${SdrNative.loadError ?: "unknown"}",
+                style = t.caption,
+                color = c.danger,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
             )
-            Text(
-                "ADS-B 解调与 CPR 解码移植自 dump1090（BSD-3-Clause）。" +
-                    "完整许可见 NOTICE。",
-                style = t.hint,
-                color = c.textHint
-            )
-            if (!SdrNative.available) {
-                Text(
-                    "native 库加载失败：${SdrNative.loadError ?: "unknown"}",
-                    style = t.caption,
-                    color = c.danger
-                )
-            }
         }
         Spacer(Modifier.height(32.dp))
     }
+}
+
+/**
+ * 侧栏大分区之间的分割线。
+ *
+ * 只用在「频率刻度」上下：它既是设置区与内容区的边界，也是内容区与关于页的边界。
+ * 其余小节靠标题的字号与颜色区分，加线会让侧栏变成一堆横条。
+ */
+@Composable
+private fun SectionDivider() {
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        thickness = 1.dp,
+        color = SdrTheme.colors.borderSubtle
+    )
 }
 
 @Composable
@@ -406,6 +422,19 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
     }
 
+    // 导出当前表（内置或自定义）：列定义写在文件头的注释里，界面上不再重复说明
+    val exporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val ok = BandChart.exportCsv(ctx, uri)
+        Toast.makeText(
+            ctx,
+            if (ok) "已导出 ${BandChart.load(ctx).size} 段" else "导出失败",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     PanelSection("频率刻度") {
         Text("当前频段表：$label", style = t.body, color = c.textPrimary)
         Spacer(Modifier.height(4.dp))
@@ -415,11 +444,19 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
             color = c.textHint
         )
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 三个动作在窄抽屉里可能放不下，整行可横向滑动而不是压窄按钮
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState())
+        ) {
             TextButton(onClick = {
                 runCatching { picker.launch(arrayOf("text/*", "text/csv", "application/csv", "*/*")) }
                     .onFailure { Toast.makeText(ctx, "打不开文件选择器", Toast.LENGTH_SHORT).show() }
             }) { Text("导入 CSV") }
+            TextButton(onClick = {
+                runCatching { exporter.launch("bandplan.csv") }
+                    .onFailure { Toast.makeText(ctx, "打不开保存对话框", Toast.LENGTH_SHORT).show() }
+            }) { Text("导出 CSV") }
             if (custom) {
                 TextButton(onClick = {
                     BandChart.resetToBuiltin(ctx)
@@ -430,12 +467,6 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
                 }) { Text("恢复内置") }
             }
         }
-        Text(
-            "格式：起始,结束,名称[,模式]，例：87.5,108,FM 广播,wfm\n" +
-                "单位默认 MHz，可写 108000000（Hz）或 108M / 530k；# 为注释。",
-            style = t.hint,
-            color = c.textHint
-        )
     }
 }
 
@@ -608,19 +639,16 @@ internal fun OutlineAction(text: String, color: androidx.compose.ui.graphics.Col
 
 @Composable
 private fun RateChooser(rates: List<Int>, current: Int, enabled: Boolean, onSelect: (Int) -> Unit) {
-    // 单行等宽：采样率是"选一个"的互斥选项，分两行会让 16M/20M 看起来像另一类参数，
-    // 而且用户报的正是"16M/20M 跑到第二行"。6 档挤一行靠 weight 均分，不再换行。
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-        rates.forEach { r ->
-            Chip(
-                label = FreqFormat.sampleRate(r).replace(" MS/s", "M"),
-                active = r == current,
-                enabled = enabled,
-                modifier = Modifier.weight(1f),
-                fillWidth = true
-            ) { onSelect(r) }
-        }
-    }
+    // 档位标签长短不一（1.536M / 2.4M / 3.2M / 10M）。按容器宽度均分会把最长的
+    // 压成 `1.…`——截断比"多滑一下"糟得多。这里 chip 按内容取宽，整行横向滚动，
+    // 与「模拟带宽」「抽取」保持同一种交互。
+    ChipScrollRow(
+        options = rates,
+        current = current,
+        labelOf = { FreqFormat.sampleRate(it).replace(" MS/s", "M") },
+        enabled = enabled,
+        onSelect = onSelect
+    )
 }
 
 /**

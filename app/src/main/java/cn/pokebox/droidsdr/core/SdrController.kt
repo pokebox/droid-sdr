@@ -67,6 +67,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** fd 由 UsbDeviceConnection 持有，必须保持引用到断开为止。 */
     private var usbHandle: UsbAccess.Handle? = null
 
+    /**
+     * 自动选模式上一次命中的频段名，按通道记。
+     *
+     * 用途只有一个：判断这次落点是不是"刚跨进新频段"。同段内不再动模式与步进，
+     * 用户手改的步进才不会被抢回去；落在未知频段时删除，下次再进仍会触发一次。
+     */
+    private val autoBandByVfo = HashMap<Int, String>()
+
     /** 断开时的原生释放任务；connect() 必须等它跑完再碰 USB。 */
     private var releaseJob: Job? = null
 
@@ -595,10 +603,35 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
 
         // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
-        if (autoMode && st.autoBandPlan) {
-            val rec = BandPlan.modeFor(target)
-            if (rec != null && rec != vfo.mode) setVfoMode(id, rec)
+        if (autoMode && st.autoBandPlan) applyBandAuto(id, target)
+    }
+
+    /**
+     * 跨入新频段时，按推荐模式补一次解调模式与调谐步进。
+     *
+     * 三个约束（都是用户明确要求的）：
+     * 1. **只在跨段那一下动**：同段内继续调频不动任何东西，用户在同段里手改的步进
+     *    不会被抢回去；
+     * 2. 关闭「按频段自动选模式」后完全不动（调用方已判 `autoBandPlan`，这里再挡一次）；
+     * 3. 落在未知频段 → 清掉记录，下次再进已知频段仍会触发一次。
+     */
+    private fun applyBandAuto(id: Int, hz: Long) {
+        if (!_uiState.value.autoBandPlan) return
+        val band = BandPlan.nameFor(hz)
+        if (band == null) {
+            autoBandByVfo.remove(id)
+            return
         }
+        if (autoBandByVfo[id] == band) return
+        autoBandByVfo[id] = band
+
+        val vfo = _uiState.value.vfos.firstOrNull { it.id == id } ?: return
+        val rec = BandPlan.modeFor(hz)
+        if (rec != null && rec != vfo.mode) setVfoMode(id, rec)
+        // 步进跟着该段的推荐模式走。setVfoStep 内部会再调一次 setVfoFreq 做对齐，
+        // 那时 autoBandByVfo 已经是本段，不会递归触发。
+        val step = BandPlan.stepFor(rec ?: vfo.mode)
+        if (step != vfo.stepHz) setVfoStep(id, step)
     }
 
     /** 一次调谐对视图/硬件中心的影响。 */
@@ -727,7 +760,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 手势结束：清掉拖动累加器，并按最终频率对齐一次解调模式。
+     * 手势结束：清掉拖动累加器，并按最终频率对齐一次解调模式与调谐步进。
      *
      * 拖动过程中 `tuneVfoByFraction` 传的是 `autoMode = false` —— 每帧重建解调链
      * （重分配缓冲、重设滤波器）代价太高，手感会卡。所以"按频段自动选模式"放在
@@ -741,8 +774,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (!st.autoBandPlan) return
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
-        val rec = BandPlan.modeFor(vfo.freqHz) ?: return
-        if (vfo.mode != rec) setVfoMode(id, rec)
+        applyBandAuto(id, vfo.freqHz)
     }
 
     /** 设置某条通道的调谐粒度（会顺带把当前频率对齐到新网格）。 */
@@ -883,6 +915,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
             rfSquelchDb = settings.lastRfSquelchDb
         )
+        // 建通道不算"跨段"：把当前频段记下来，否则第一次微调就会把手选步进改掉
+        BandPlan.nameFor(freq)?.let { autoBandByVfo[id] = it }
         _uiState.value = st.copy(vfos = st.vfos + vfo, selectedVfoId = id, editingVfoId = id)
         applyVfoSettings(vfo)
         // 通道数量变了要落盘，否则下次启动只恢复"上次关掉前存过的那一份"
@@ -2084,14 +2118,6 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     val adsb = AdsbEngine()
 
     /**
-     * 进入 ADS-B 之前的通道静音状态。
-     *
-     * 进 ADS-B 会把所有通道静音（它们的调谐点都在带外，出声只有噪声）。
-     * 退出时必须**还原**而不是一律取消静音 —— 用户本来静音的那几路不该被打开。
-     */
-    private var mutedBeforeAdsb: Map<Int, Boolean>? = null
-
-    /**
      * 进入 ADS-B 之前的射频状态（信号源配置 / 硬件中心 / 视图）。
      *
      * 退出时**必须整套还原**：只清 adsbMode 的话，顶部回到 433.7 而频谱还停在
@@ -2119,7 +2145,6 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
-        mutedBeforeAdsb = st.vfos.associate { it.id to it.muted }
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
         // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
@@ -2140,7 +2165,6 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             ),
             hwCenterHz = ADSB_FREQ_HZ,
             view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
-            vfos = st.vfos.map { it.copy(muted = true) },
             adsbMode = true
         )
         persist()
@@ -2158,9 +2182,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) {
                         val cur = _uiState.value
                         val back = rfBeforeAdsb
-                        val restore = mutedBeforeAdsb
                         rfBeforeAdsb = null
-                        mutedBeforeAdsb = null
                         _uiState.value = if (back == null) {
                             cur.copy(adsbMode = false)
                         } else {
@@ -2168,10 +2190,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                                 adsbMode = false,
                                 source = back.first,
                                 hwCenterHz = back.second,
-                                view = back.third,
-                                vfos = cur.vfos.map { v ->
-                                    v.copy(muted = restore?.get(v.id) ?: v.muted)
-                                }
+                                view = back.third
                             )
                         }
                         reportError(ConnectionError.SourceStartFailed)
@@ -2207,14 +2226,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             enterAdsbMode()
         } else {
             adsb.stop()
-            val restore = mutedBeforeAdsb
-            mutedBeforeAdsb = null
             val st = _uiState.value
-            val vfos = if (restore == null) {
-                st.vfos
-            } else {
-                st.vfos.map { v -> v.copy(muted = restore[v.id] ?: v.muted) }
-            }
+            // vfos.muted 全程未改，这里就是用户自己的静音状态，原样下发给 native
+            val vfos = st.vfos
             val rf = rfBeforeAdsb
             rfBeforeAdsb = null
             _uiState.value = if (rf == null) {
@@ -2228,6 +2242,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     view = rf.third
                 )
             }
+            // 退出 ADS-B 立刻把恢复后的射频参数落盘：enterAdsbMode 已经写过一次盘，
+            // 不覆盖就会留下"2 MS/s + 1090 MHz"的配置。
+            persist()
             if (SdrNative.available) {
                 // 恢复采样率同样是"停流→重写寄存器→重起流"，RSP1 上要几百毫秒，
                 // 不能放在主线程；失败同样意味着设备失联，要把句柄丢掉。
@@ -2480,6 +2497,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun setAutoBandPlan(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(autoBandPlan = on)
+        // 关掉就忘掉落点记录：重新打开后"第一次跨段"应当重新生效；
+        // 关闭期间 applyBandAuto 直接返回，模式与步进一律不动。
+        autoBandByVfo.clear()
         persist()
     }
 
@@ -3110,6 +3130,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 view = ViewState(centerHz = hwCenter, spanHz = st.effectiveSampleRateHz.toLong())
             )
             vfos.forEach { applyVfoSettings(it) }
+            // 连接落点不算"跨段"：预置频段记录，避免连上后第一下微调就改掉步进
+            autoBandByVfo.clear()
+            vfos.forEach { v -> BandPlan.nameFor(v.freqHz)?.let { autoBandByVfo[v.id] = it } }
             refreshTxFiles()
 
             audio.start()

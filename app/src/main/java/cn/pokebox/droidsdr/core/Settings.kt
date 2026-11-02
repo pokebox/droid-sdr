@@ -320,6 +320,16 @@ class Settings(context: Context) {
         get() = sp.getBoolean("sstvAutoSave", false)
         set(v) = sp.edit().putBoolean("sstvAutoSave", v).apply()
 
+    /**
+     * 上次选用的 SSTV 模式（[SstvMode.id]，如 `martin_m1`）。空串 = 用默认模式。
+     *
+     * 收发共用同一个值：发送用它编码，接收在自动识别失败时用它兜底解码，
+     * 所以只存一份即可，不必分 rx/tx。
+     */
+    var sstvModeId: String
+        get() = sp.getString("sstvModeId", "").orEmpty()
+        set(v) = sp.edit().putString("sstvModeId", v).apply()
+
     var colormap: String
         get() = sp.getString("colormap", "turbo") ?: "turbo"
         set(v) = sp.edit().putString("colormap", v).apply()

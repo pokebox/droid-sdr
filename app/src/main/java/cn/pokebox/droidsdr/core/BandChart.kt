@@ -4,6 +4,9 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /** 一段频率范围的含义。 */
 data class BandEntry(
@@ -155,6 +158,44 @@ object BandChart {
         appendLine("# start,end,name — 单位 MHz 或加 k/M 后缀")
         entries.forEach { appendLine("${it.startHz / 1e6},${it.endHz / 1e6},${it.name}") }
     }
+
+    /**
+     * 把当前生效的表导出成 CSV（内置或自定义）。
+     *
+     * 列定义写在文件头的 `#` 注释里，而不是留在界面上：需要查格式的人一定是正在
+     * 编辑这个文件的人，说明跟文件走才有用。`#` 开头在 [parse] 里被忽略，
+     * 所以导出的文件可以原样再导入回来。
+     */
+    fun exportCsv(ctx: Context, uri: Uri): Boolean = runCatching {
+        val entries = load(ctx)
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
+        val text = buildString {
+            appendLine("# droidSDR 频率刻度表")
+            appendLine("# 导出时间：$stamp")
+            appendLine("# 来源：${if (hasCustom(ctx)) "自定义" else "内置"}，共 ${entries.size} 段")
+            appendLine("#")
+            appendLine("# 列定义：起始,结束,名称[,模式]")
+            appendLine("#   起始/结束  单位 MHz；也接受 87500000（Hz）或 87.5M / 530k")
+            appendLine("#   名称       显示在频谱标尺下方，不要留空")
+            appendLine("#   模式       可选，wfm nfm am usb lsb cw dsb raw；留空表示不改当前模式")
+            appendLine("#")
+            appendLine("# 以 # 开头的行是注释，导入时忽略；列分隔符可用逗号、制表符或分号。")
+            appendLine("#")
+            entries.forEach { e ->
+                append(fmtMhz(e.startHz)).append(',').append(fmtMhz(e.endHz)).append(',').append(e.name)
+                e.mode?.let { append(',').append(it.name.lowercase()) }
+                appendLine()
+            }
+        }
+        val out = ctx.contentResolver.openOutputStream(uri) ?: return false
+        out.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+        Log.i(TAG, "exported ${entries.size} bands")
+        true
+    }.getOrDefault(false)
+
+    /** MHz 数值：去掉多余的小数零，`108.000000` → `108`，`0.526500` → `0.5265`。 */
+    private fun fmtMhz(hz: Long): String =
+        String.format(Locale.US, "%.6f", hz / 1e6).trimEnd('0').trimEnd('.')
 
     /** 给界面显示用：把一段频率压成 "87.5–108 MHz" 这种。 */
     fun rangeLabel(e: BandEntry): String {

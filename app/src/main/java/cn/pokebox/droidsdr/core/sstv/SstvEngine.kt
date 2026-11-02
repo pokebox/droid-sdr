@@ -188,7 +188,9 @@ class SstvEngine(
             rawMic = prefs.sstvRawMic,
             freeRun = prefs.sstvFreeRun,
             autoDetect = prefs.sstvAutoDetect,
-            autoSave = prefs.sstvAutoSave
+            autoSave = prefs.sstvAutoSave,
+            // 沿用上次选用的模式：发送按它编码，接收在 VIS 识别失败时按它兜底。
+            mode = SstvMode.byId(prefs.sstvModeId) ?: SstvMode.default
         )
     )
     val state: StateFlow<SstvUiState> = _state.asStateFlow()
@@ -244,6 +246,8 @@ class SstvEngine(
         // 换模式要把图重新适配到新尺寸：320×256 与 800×616 的黑边不一样
         val img = st.image?.let { SstvImage.fit(it.argb, it.width, it.height, mode.width, mode.height) }
         _state.value = withPreview(st.copy(mode = mode, image = img))
+        // 记住这次选择：下次打开面板仍是这个模式
+        prefs.sstvModeId = mode.id
         // 持续解码时换模式要立刻生效，否则用户选了新模式还在用旧模式解
         decoder?.setFallback(mode)
     }
