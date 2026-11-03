@@ -3138,7 +3138,10 @@ fun ValueSlider(
                 value = local,
                 onValueChange = {
                     val v = if (step > 0f) {
-                        val q = range.start + round((it - range.start) / step) * step
+                        // 按**绝对栅格**取整，而不是相对 range.start。
+                        // 视窗起点若不是步进的整数倍，相对取整会让每个落点都带着同样的偏移，
+                        // 于是扫描停在 87.35/87.45 这种频率上，永远对不齐频道中心。
+                        val q = round(it / step) * step
                         q.coerceIn(range.start, range.endInclusive)
                     } else {
                         it

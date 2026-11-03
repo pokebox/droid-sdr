@@ -2686,10 +2686,25 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         cfgEnd = st.scanner.endHz
     )
 
+    /**
+     * 扫描用的有效步进。
+     *
+     * 不能细于该解调模式的信道间隔：WFM 的间隔是 100 kHz，用 25 kHz 步进扫，
+     * 落点永远偏离频道中心，听感就是一直偏频带杂音。用户的步进更粗时取其整数倍，
+     * 保证落点仍然落在信道栅格上。
+     */
+    private fun effectiveScanStep(vfo: VfoState?, requested: Long): Long {
+        val grid = (vfo?.mode?.snapHz ?: 1_000L).coerceAtLeast(1_000L)
+        val r = requested.coerceAtLeast(1_000L)
+        return if (r <= grid) grid else (r / grid) * grid
+    }
+
     fun setScanStart(hz: Long) {
         val st = _uiState.value
         val (s0, e0) = scanRange(st)
-        val v = hz.coerceIn(st.view.startHz + st.scanner.stepHz, e0 - st.scanner.stepHz)
+        val step = effectiveScanStep(st.selectedVfo, st.scanner.stepHz)
+        val v = snapToStep(hz, step)
+            .coerceIn(st.view.startHz + step, e0 - step)
         _uiState.value = st.copy(scanner = st.scanner.copy(startHz = v))
         persist()
     }
@@ -2697,7 +2712,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun setScanEnd(hz: Long) {
         val st = _uiState.value
         val (s0, _) = scanRange(st)
-        val v = hz.coerceIn(s0 + st.scanner.stepHz, st.view.endHz - st.scanner.stepHz)
+        val step = effectiveScanStep(st.selectedVfo, st.scanner.stepHz)
+        val v = snapToStep(hz, step)
+            .coerceIn(s0 + step, st.view.endHz - step)
         _uiState.value = st.copy(scanner = st.scanner.copy(endHz = v))
         persist()
     }
@@ -2751,12 +2768,19 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         if (scanJob?.isActive == true) return
-        val (s0, e0) = scanRange(st0)
-        val cfg = st0.scanner.copy(startHz = s0, endHz = e0)
+        val step = effectiveScanStep(vfo0, st0.scanner.stepHz)
+        val st1 = st0.copy(scanner = st0.scanner.copy(stepHz = step))
+        val (s0r, e0r) = scanRange(st1)
+        // 起止都落到栅格上：扫描过程中只做 += step，起点不对齐则每一站都偏。
+        // 起点向上取整、终点向下取整——往里收，不会越过 scanRange 留出的通带边距。
+        val s0 = ((s0r + step - 1) / step) * step
+        val e0 = (e0r / step) * step.coerceAtLeast(s0 + step)
+        val cfg = st1.scanner.copy(startHz = s0, endHz = e0)
         _uiState.value = st0.copy(
             scanner = cfg,
             scan = ScannerStatus(running = true, currentHz = s0)
         )
+        persist()
         scanJob = viewModelScope.launch(Dispatchers.Default) {
             var current = s0
             var receiving = false
