@@ -96,7 +96,7 @@ fun AircraftInfoCard(
         // 文案统一由 AircraftTypes 生成，主界面详情抽屉用的是同一份。
         CardRow("航空公司", AircraftTypes.airlineLabel(aircraft))
         CardRow("机型", AircraftTypes.typeLabel(aircraft))
-        CardRow("高度", Units.altitude(aircraft.altitudeFt, imperial))
+        CardRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
         CardRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
         CardRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
         CardRow("升降", Units.verticalRate(aircraft.verticalRateFpm, imperial))

@@ -22,11 +22,31 @@ object Units {
     private const val FPM_TO_MS = 0.00508
     const val KM_PER_NM = 1.852
 
-    /** 高度。入参是 ADS-B 原始英尺。公制一律 km。 */
+    /**
+     * 高度的**概览**写法。入参是 ADS-B 原始英尺。公制一律 km。
+     *
+     * 列表行、地图气泡、雷达图标签用它：一行里还要塞速度和航迹，km 的粗粒度
+     * 正好当"几千英尺"的档次看。
+     */
     fun altitude(ft: Int?, imperial: Boolean): String = when {
         ft == null -> "—"
         imperial -> "$ft ft"
         else -> kmText(ft * FT_TO_M / 1000.0)
+    }
+
+    /**
+     * 高度的**详情**写法：公制到米。
+     *
+     * 详情卡不是概览——"9.1km"看不出巡航高度差几百米，而 ADS-B 的高度本来就是
+     * 25 ft（≈7.6 m）一档、报到个位米不损失真实精度（只是舍入到整数）。
+     * 英制本来就只有 ft，与 [altitude] 一致。
+     *
+     * 雷达图例（[altitudeBands]）与列表行仍走 [altitude]，公制保持 km。
+     */
+    fun altitudeDetail(ft: Int?, imperial: Boolean): String = when {
+        ft == null -> "—"
+        imperial -> "$ft ft"
+        else -> "${(ft * FT_TO_M).roundToInt()} m"
     }
 
     /**

@@ -267,8 +267,9 @@ internal fun MapSurfaceCore(
         planes
     }
 
-    // 只有选中的飞机才画航迹，所以也只转换它的点（一条最多 720 点）。
-    // 早先给每架都转，几十架 × 720 点的三角函数会让数据刷新那一下明显卡顿。
+    // 只有选中的飞机才画航迹，所以也只转换它的点（抽稀后一条最多 3600 点）。
+    // 早先给每架都转，几十架 × 上千点的三角函数会让数据刷新那一下明显卡顿；
+    // 单架 3600 点约 2 ms，2.5 Hz 刷新下看不出来。
     val selectedTrail = remember(adsb, selectedIcao) {
         val a = adsb.aircraft.firstOrNull { it.icao == selectedIcao }
         a?.trail?.map { xform(it.lat, it.lon) } ?: emptyList()

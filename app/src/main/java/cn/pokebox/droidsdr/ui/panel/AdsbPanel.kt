@@ -426,7 +426,7 @@ private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -
             // 是靠呼号前缀 + 离线机型库查出来的，主界面同样需要它们才知道"这是谁在飞"。
             DetailRow("航空公司", AircraftTypes.airlineLabel(aircraft))
             DetailRow("机型", AircraftTypes.typeLabel(aircraft))
-            DetailRow("高度", Units.altitude(aircraft.altitudeFt, imperial))
+            DetailRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
             DetailRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
             DetailRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
             DetailRow("垂直速率", Units.verticalRate(aircraft.verticalRateFpm, imperial))

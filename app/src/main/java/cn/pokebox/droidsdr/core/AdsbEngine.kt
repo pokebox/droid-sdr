@@ -57,16 +57,10 @@ class AdsbEngine {
         private const val POLL_MS = 100L
 
         /**
-         * 每条轨迹最多保留的点数。
-         *
-         * 位置报文约 2.5 s 一次（甚至更快），720 点约覆盖 30 分钟 —— 目标是
-         * "一架飞机从进入接收到消失，轨迹是完整的一条"，而不是只留最后 100 秒。
-         * 内存代价：720 × 2 double ≈ 11 KB/架，几十架也在百 KB 量级。
+         * 每条轨迹最多保留的点数。规则与实现都在 [TrailBuilder]，这里只是
+         * 给界面/模型引用一个稳定名字。
          */
-        const val TRAIL_MAX = 720
-
-        /** 轨迹抽稀阈值（度）：约 80 m，低于它认为飞机没动。 */
-        private const val TRAIL_MIN_DEG = 0.0007
+        const val TRAIL_MAX = TrailBuilder.MAX
     }
 
     // ---------------------------------------------------------------- 开关
@@ -237,9 +231,9 @@ class AdsbEngine {
                 if (rLat != null && rLon != null) {
                     val p = AdsbDecoder.decodeSurfaceCpr(cpr, rLat, rLon)
                     if (p != null) {
-                        out = out.copy(
-                            lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
-                            trail = appendTrail(out.trail, p)
+                        out = TrailBuilder.append(
+                            out.copy(lat = p.lat, lon = p.lon, lastPositionMs = nowMs),
+                            p, nowMs
                         )
                     }
                 }
@@ -247,9 +241,9 @@ class AdsbEngine {
                 if (cpr.odd) cprOdd[u.icao] = cpr else cprEven[u.icao] = cpr
                 val pos = resolvePosition(u.icao, cpr)
                 if (pos != null) {
-                    out = out.copy(
-                        lat = pos.lat, lon = pos.lon, lastPositionMs = nowMs,
-                        trail = appendTrail(out.trail, pos)
+                    out = TrailBuilder.append(
+                        out.copy(lat = pos.lat, lon = pos.lon, lastPositionMs = nowMs),
+                        pos, nowMs
                     )
                 }
             }
@@ -275,24 +269,6 @@ class AdsbEngine {
         val even = cprEven[icao] ?: return null
         val odd = cprOdd[icao] ?: return null
         return AdsbDecoder.decodeGlobalCpr(even, odd, cpr.odd)
-    }
-
-    /**
-     * 往轨迹里追加一个点。
-     *
-     * 位移小于 [TRAIL_MIN_DEG]（约 80 m）就不记：同一个位置报文会被反复解出，
-     * 每个点都存会让轨迹变成一团毛刺，而且很快把容量占满。
-     */
-    private fun appendTrail(trail: List<LatLon>, p: LatLon): List<LatLon> {
-        val last = trail.lastOrNull()
-        if (last != null &&
-            kotlin.math.abs(last.lat - p.lat) < TRAIL_MIN_DEG &&
-            kotlin.math.abs(last.lon - p.lon) < TRAIL_MIN_DEG
-        ) {
-            return trail
-        }
-        val next = trail + p
-        return if (next.size > TRAIL_MAX) next.subList(next.size - TRAIL_MAX, next.size) else next
     }
 
     private fun prune(nowMs: Long) {

@@ -34,6 +34,15 @@ data class CprFrame(
 data class LatLon(val lat: Double, val lon: Double)
 
 /**
+ * 航迹上的一个点。
+ *
+ * 带时间戳是为了做**跳点判定**：判断"这次位移是不是物理上可能"，必须知道
+ * 与上一个点隔了多久。只留坐标的话，10 秒后的正常位移和 0.5 秒后的解码错误
+ * 长得一模一样。
+ */
+data class TrailPoint(val lat: Double, val lon: Double, val timeMs: Long)
+
+/**
  * 一条报文解析出的字段集合。
  *
  * 所有字段都可空：ADS-B 把信息拆在不同类型的报文里（呼号、位置、速度各一种），
@@ -93,10 +102,19 @@ data class Aircraft(
     /**
      * 历史位置，按时间从旧到新，最多 [AdsbEngine.TRAIL_MAX] 个点。
      *
-     * 只在地图上用来画航迹。抽稀规则见 AdsbEngine.appendTrail()：位移小于
-     * 阈值不记，否则同一点被反复解出来时会画出毛刺。
+     * 只在地图上用来画航迹。三个处理规则都在 AdsbEngine.appendTrail()：
+     * 位移过小不记（避免同一点反复解出画出毛刺）、位移大得不合理判为解码
+     * 跳点丢弃、超容量时把最老的一段抽稀而不是整段扔掉（长航迹才留得住）。
      */
-    val trail: List<LatLon> = emptyList()
+    val trail: List<TrailPoint> = emptyList(),
+    /**
+     * 连续被判定为"跳点"的次数。
+     *
+     * 一次跳点是解码错误，丢掉就完事；连着三四次都"跳"，说明不是解码错，
+     * 而是先前那半条轨迹本身就错了（比如刚开机时全局解码解出的镜像点）。
+     * 到阈值就清空轨迹、从新位置重新起头，否则轨迹会永远停在错误的位置上。
+     */
+    val trailRejects: Int = 0
 ) {
     /** 有没有可用于地图/雷达的坐标。 */
     val hasPosition: Boolean get() = lat != null && lon != null
