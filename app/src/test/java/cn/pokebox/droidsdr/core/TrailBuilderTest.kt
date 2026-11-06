@@ -152,6 +152,28 @@ class TrailBuilderTest {
         assertTrue("最大偏离 ${dev}° 过大，转弯被拉直了", dev < 0.002)
     }
 
+    @Test
+    fun `爬升与改平的拐点不会被水平直线掩盖`() {
+        val pts = ArrayList<TrailPoint>(4_000)
+        // 水平匀速前进；前 2000 帧以 20 ft/帧（2400 ft/min）匀速爬升到 40000 ft，之后改平
+        for (i in 0 until 4_000) {
+            val alt = if (i < 2_000) i * 20 else 40_000
+            pts.add(TrailPoint(24.0 + i * 0.0001, 109.0, i * 500L, alt))
+        }
+
+        val out = TrailBuilder.compact(pts)
+        assertTrue(out.size <= TrailBuilder.MAX)
+
+        // 改平是这条航迹唯一的三维拐点：水平方向是纯直线，只有高度会拐，
+        // 二维抽稀会把它当成直线整段压掉，三维垂距才能看出来
+        val level = out.filter { it.timeMs in 990_000L..1_010_000L }
+        assertTrue("改平处应保留点，实际这一带没有点", level.isNotEmpty())
+        assertTrue("改平后高度应为 40000 ft", level.any { it.altitudeFt == 40_000 })
+
+        val dev = maxDeviation3dDeg(pts, out)
+        assertTrue("最大三维偏离 ${dev}° 过大，高度曲线被压平了", dev < 0.003)
+    }
+
     // ------------------------------------------------------------ 工具
 
     /** 点到线段的距离（度，按纬度收缩经度）。 */
@@ -177,6 +199,38 @@ class TrailBuilderTest {
             var best = Double.MAX_VALUE
             for (i in 0 until simp.size - 1) {
                 val d = segDistDeg(p, simp[i], simp[i + 1])
+                if (d < best) best = d
+            }
+            if (best > worst) worst = best
+        }
+        return worst
+    }
+
+    /** 高度折算成"度"，与 [TrailBuilder] 内部同一比例。 */
+    private fun zOf(p: TrailPoint, base: Int): Double =
+        ((p.altitudeFt ?: base) - base) * 0.3048 / 111_000.0
+
+    /** 三维点到线段距离（度），用于验证高度曲线有没有被抽没。 */
+    private fun segDist3dDeg(p: TrailPoint, a: TrailPoint, b: TrailPoint): Double {
+        val k = cos(Math.toRadians(p.lat))
+        val base = a.altitudeFt ?: 0
+        val dx = (b.lon - a.lon) * k
+        val dy = b.lat - a.lat
+        val dz = zOf(b, base)
+        val px = (p.lon - a.lon) * k
+        val py = p.lat - a.lat
+        val pz = zOf(p, base)
+        val len2 = dx * dx + dy * dy + dz * dz
+        val t = if (len2 < 1e-18) 0.0 else ((px * dx + py * dy + pz * dz) / len2).coerceIn(0.0, 1.0)
+        return hypot(px - t * dx, hypot(py - t * dy, pz - t * dz))
+    }
+
+    private fun maxDeviation3dDeg(raw: List<TrailPoint>, simp: List<TrailPoint>): Double {
+        var worst = 0.0
+        for (p in raw) {
+            var best = Double.MAX_VALUE
+            for (i in 0 until simp.size - 1) {
+                val d = segDist3dDeg(p, simp[i], simp[i + 1])
                 if (d < best) best = d
             }
             if (best > worst) worst = best

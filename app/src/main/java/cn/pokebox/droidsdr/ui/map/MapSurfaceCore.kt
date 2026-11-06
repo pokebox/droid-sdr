@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -44,6 +45,7 @@ import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.FADE_START_MS
 import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.core.TrailPoint
 import cn.pokebox.droidsdr.ui.panel.AircraftInfoCard
 import cn.pokebox.droidsdr.ui.panel.aircraftGlyph
 import cn.pokebox.droidsdr.ui.panel.rememberDeviceHeading
@@ -55,6 +57,7 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -84,6 +87,126 @@ private fun mapAltitudeColor(altFt: Int?): Color = when {
 
 /** 机型未知的目标：红点。与高度色区分开 —— 那是"知道是什么，只是不知道高度"。 */
 private val UnknownDot = Color(0xFFE53935)
+
+/**
+ * 航迹高度色标。三个强调色对应"地面 / 爬升 / 巡航"三个可一眼分辨的阶段，
+ * 中间线性过渡 —— 爬升段的颜色是连续变化的，不会在 10000 ft 处突然换色。
+ *
+ * 和 [mapAltitudeColor] 一样取深色系：底图是浅色，亮色航迹会糊进路网。
+ *
+ * 地面用绿、低空用青，而不是反过来：底图上大片的绿是机场草坪、公园、山体，
+ * 航迹贴地滑行时和它们重合无所谓（本来就该"隐身"，飞行中的线才是要看的信息）；
+ * 一旦离地，颜色必须从那片绿里跳出来 —— 低空还常和无人机高度重叠，越显眼越好。
+ */
+private val TrailGroundInk = Color(0xFF1B7F3B)   // 地面/滑行：绿（融进底图的绿地）
+private val TrailLowInk = Color(0xFF00695C)      // 低空：深青（从绿色底图里跳出来）
+private val TrailClimbInk = Color(0xFFB4560A)    // 爬升中：琥珀
+private val TrailCruiseInk = Color(0xFF0D47A1)   // 巡航：深蓝
+private val TrailHighInk = Color(0xFF4A148C)     // 极高空：紫
+private val TrailUnknownInk = Color(0xFF54606D)  // 高度未知：灰
+
+/**
+ * 航迹着色的高度量化档位（英尺）。
+ *
+ * 不按每个点一个颜色画：那会变成几千次 drawPath，一帧就把 UI 线程压满。
+ * 按 1500 ft 归并后，一次航程（0–35000 ft）最多二十几条 path，
+ * 每条 path 只画一次描边、一次主色，档间的颜色差肉眼已经是渐变。
+ */
+private const val TRAIL_BAND_FT = 1_500
+private const val TRAIL_BAND_MAX = 30            // 45000 ft / 1500
+
+/** 高度 → 色标索引；-1 表示这一帧还没有高度。 */
+private fun trailBand(altFt: Int?): Int =
+    if (altFt == null) -1 else (altFt / TRAIL_BAND_FT).coerceIn(0, TRAIL_BAND_MAX - 1)
+
+/** 档位 → 颜色，取档位中点的高度去插值，避免整档同色。 */
+private fun trailColor(band: Int): Color {
+    if (band < 0) return TrailUnknownInk
+    val ft = (band * TRAIL_BAND_FT + TRAIL_BAND_FT / 2).toFloat()
+    return when {
+        ft < 5_000f -> lerp(TrailGroundInk, TrailLowInk, ft / 5_000f)
+        ft < 15_000f -> lerp(TrailLowInk, TrailClimbInk, (ft - 5_000f) / 10_000f)
+        ft < 25_000f -> lerp(TrailClimbInk, TrailCruiseInk, (ft - 15_000f) / 10_000f)
+        else -> lerp(TrailCruiseInk, TrailHighInk, ((ft - 25_000f) / 15_000f).coerceIn(0f, 1f))
+    }
+}
+
+/** 航迹顶点：已经是 GCJ-02 坐标，绘制时只需投影到屏幕。 */
+private data class TrailVertex(val lat: Double, val lon: Double, val altFt: Int?)
+
+/**
+ * 引擎的航迹点 → 叠加层顶点：顺便把高度做五点滑动平均。
+ *
+ * 为什么要平滑：ADS-B 气压高度是 25 ft 量化，卡在档位边界（1500 ft 的整数倍）
+ * 时会一格一格来回跳，画出来是一串 1 像素宽的碎色块。滑动平均把这种抖动抹平，
+ * 而真实的爬升是几百英尺/帧的量级，五点平均只会让它晚一个点。
+ */
+private fun trailVertices(
+    trail: List<TrailPoint>,
+    xform: (Double, Double) -> LatLon
+): List<TrailVertex> {
+    if (trail.isEmpty()) return emptyList()
+    val out = ArrayList<TrailVertex>(trail.size)
+    for (i in trail.indices) {
+        val g = xform(trail[i].lat, trail[i].lon)
+        var sum = 0.0
+        var cnt = 0
+        for (k in (i - 2).coerceAtLeast(0)..(i + 2).coerceAtMost(trail.lastIndex)) {
+            trail[k].altitudeFt?.let {
+                sum += it
+                cnt++
+            }
+        }
+        out.add(TrailVertex(g.lat, g.lon, if (cnt == 0) null else (sum / cnt).roundToInt()))
+    }
+    return out
+}
+
+/**
+ * 按高度分段画航迹。
+ *
+ * 同色档的连续点合成一条 path 一次画完；档位切换时让当前段多连一个点
+ * （lineTo 到下一档的首点），否则两段接缝处会露出底图 —— 那条缝白描边和
+ * 彩色线都没盖住，看起来像航迹断了。
+ *
+ * 每条 path 画两遍（白描边 + 彩色主线），和原来单色航迹的画法一致：
+ * 航迹会横穿路网，单色线在浅底上会断断续续。
+ */
+private fun DrawScope.drawAltitudeTrail(
+    projector: LocalProjector,
+    trail: List<TrailVertex>,
+    alpha: Float
+) {
+    if (trail.size < 2) return
+    val haloWidth = 3.dp.toPx()
+    val coreWidth = 1.5.dp.toPx()
+    val join = StrokeJoin.Round
+
+    var i = 0
+    while (i < trail.size - 1) {
+        val band = trailBand(trail[i].altFt)
+        val path = Path()
+        val head = projector.toScreen(trail[i].lat, trail[i].lon)
+        path.moveTo(head.x, head.y)
+        var j = i + 1
+        while (j < trail.size && trailBand(trail[j].altFt) == band) {
+            val o = projector.toScreen(trail[j].lat, trail[j].lon)
+            path.lineTo(o.x, o.y)
+            j++
+        }
+        if (j < trail.size) {
+            // 跨档的那一小段留给本段画，接缝才不会断
+            val o = projector.toScreen(trail[j].lat, trail[j].lon)
+            path.lineTo(o.x, o.y)
+        }
+        drawPath(path, MapHalo.copy(alpha = alpha), style = Stroke(width = haloWidth, join = join))
+        drawPath(
+            path, trailColor(band).copy(alpha = 0.85f * alpha),
+            style = Stroke(width = coreWidth, join = join)
+        )
+        i = j
+    }
+}
 
 /** 距离圆的采样边数。48 边形在手机上仍看不出棱角；采样点同时用来挑标签锚点，
  *  32 边形在只有一小段弧入屏时太稀疏，容易找不到能放牌子的位置。 */
@@ -270,9 +393,11 @@ internal fun MapSurfaceCore(
     // 只有选中的飞机才画航迹，所以也只转换它的点（抽稀后一条最多 3600 点）。
     // 早先给每架都转，几十架 × 上千点的三角函数会让数据刷新那一下明显卡顿；
     // 单架 3600 点约 2 ms，2.5 Hz 刷新下看不出来。
+    // 高度一起带过来：航迹按高度上色，颜色信息只能在这里的原始点上取，
+    // 投影之后只剩屏幕坐标，再回头查高度就得每帧重建索引。
     val selectedTrail = remember(adsb, selectedIcao) {
         val a = adsb.aircraft.firstOrNull { it.icao == selectedIcao }
-        a?.trail?.map { xform(it.lat, it.lon) } ?: emptyList()
+        trailVertices(a?.trail.orEmpty(), xform)
     }
 
     val meGcj = remember(me) { me?.let { xform(it.lat, it.lon) } }
@@ -348,30 +473,12 @@ internal fun MapSurfaceCore(
                 )
             }
 
-            // ---- 航迹（只画选中的那架）----
+            // ---- 航迹（只画选中的那架，按高度分段上色）----
             if (selectedTrail.size >= 2) {
-                val path = Path()
-                var started = false
-                for (p in selectedTrail) {
-                    val o = projector.toScreen(p.lat, p.lon)
-                    if (!started) {
-                        path.moveTo(o.x, o.y)
-                        started = true
-                    } else {
-                        path.lineTo(o.x, o.y)
-                    }
-                }
-                if (started) {
-                    // 先白后彩：航迹会横穿路网，单色线在浅底上断断续续
-                    val trailAlpha = aircraftFade(
-                        adsb.aircraft, selectedIcao, android.os.SystemClock.elapsedRealtime()
-                    )
-                    drawPath(path, MapHalo.copy(alpha = trailAlpha), style = Stroke(width = 3.dp.toPx()))
-                    drawPath(
-                        path, MapInk.copy(alpha = 0.75f * trailAlpha),
-                        style = Stroke(width = 1.5.dp.toPx())
-                    )
-                }
+                val trailAlpha = aircraftFade(
+                    adsb.aircraft, selectedIcao, android.os.SystemClock.elapsedRealtime()
+                )
+                drawAltitudeTrail(projector, selectedTrail, trailAlpha)
             }
 
             // ---- 飞机 ----

@@ -81,8 +81,11 @@ object TrailBuilder {
     fun append(a: Aircraft, p: LatLon, nowMs: Long): Aircraft {
         val trail = a.trail
         val last = trail.lastOrNull()
+        // 高度报文比位置报文稀疏：这一帧没带高度不等于飞机没高度，沿用上一点，
+        // 否则航迹会在每个位置帧上冒出一段"高度未知"的灰色
+        val alt = a.altitudeFt ?: last?.altitudeFt
         if (last == null) {
-            return a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs)), trailRejects = 0)
+            return a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0)
         }
 
         // 同一个位置报文会被反复解出：不记，记了只是给航迹添毛刺、白占容量
@@ -101,19 +104,19 @@ object TrailBuilder {
                 val dPrev = AdsbDecoder.distanceKm(prev.lat, prev.lon, p.lat, p.lon)
                 if (dPrev <= limitKm(nowMs - prev.timeMs)) {
                     val fixed = trail.subList(0, trail.size - 1)
-                    return a.copy(trail = push(fixed, p, nowMs), trailRejects = 0)
+                    return a.copy(trail = push(fixed, p, nowMs, alt), trailRejects = 0)
                 }
             }
             // 连续接不上：不是解码错误，是这段轨迹本身就偏了，重锚
             val rejects = a.trailRejects + 1
             return if (rejects >= REANCHOR_AFTER) {
-                a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs)), trailRejects = 0)
+                a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0)
             } else {
                 a.copy(trailRejects = rejects)
             }
         }
 
-        return a.copy(trail = push(trail, p, nowMs), trailRejects = 0)
+        return a.copy(trail = push(trail, p, nowMs, alt), trailRejects = 0)
     }
 
     /** 一次位移在物理上是否可能：速度上限 × 时间差，至少有 [MIN_JUMP_KM] 的余量。 */
@@ -122,10 +125,10 @@ object TrailBuilder {
         return maxOf(MIN_JUMP_KM, MAX_SPEED_MPS * dt / 1000.0)
     }
 
-    private fun push(trail: List<TrailPoint>, p: LatLon, nowMs: Long): List<TrailPoint> {
+    private fun push(trail: List<TrailPoint>, p: LatLon, nowMs: Long, altFt: Int?): List<TrailPoint> {
         val out = ArrayList<TrailPoint>(trail.size + 1)
         out.addAll(trail)
-        out.add(TrailPoint(p.lat, p.lon, nowMs))
+        out.add(TrailPoint(p.lat, p.lon, nowMs, altFt))
         return if (out.size > MAX) compact(out) else out
     }
 
@@ -170,12 +173,15 @@ object TrailBuilder {
     /**
      * 取 `[from, to)` 这一段里最多 [quota] 个点：首尾必留，其余按离弦距离取最大。
      *
-     * 用的是"到首尾连线的垂距"而不是转角：直线上一来一回的小抖动转角很大、
-     * 垂距却接近零，用转角会把这些噪声留在航迹上；而真正的拐点两者都大。
+     * 距离是**三维**的（水平 + 高度），否则"水平笔直、一路爬升"的航段会被
+     * 当成直线整段压掉，爬升曲线和它的渐变色就全没了。匀速爬升的点仍然落在
+     * 三维弦上（本来就不需要中间点），加/减爬升率的地方才会被留下。
      *
-     * 垂距小于 [MIN_DEVIATION_DEG] 的点**一个都不留**——直线段因此只占两个点，
-     * 省下来的容量全给正在转弯的那几桶。这一步是"三小时"能成立的关键：
-     * 全是直线的航迹压缩后只有满配的 1/2，跨度自然翻倍。
+     * 用垂距而不是转角：直线上的抖动转角很大、垂距却接近零，用转角会把这些
+     * 噪声留在航迹上；而真正的拐点两者都大。
+     *
+     * 距离小于 [MIN_DEVIATION_DEG] 的点**一个都不留**——直线段因此只占两个点，
+     * 省下来的容量全给正在转弯或改高度的那几桶。
      */
     private fun simplifyBucket(
         trail: List<TrailPoint>,
@@ -193,21 +199,28 @@ object TrailBuilder {
         val b = trail[to - 1]
         // 经度按纬度收缩，否则高纬度的垂距会被算大
         val cosLat = kotlin.math.cos(Math.toRadians((a.lat + b.lat) * 0.5))
+        val baseAlt = a.altitudeFt ?: 0
         val dx = (b.lon - a.lon) * cosLat
         val dy = b.lat - a.lat
-        val len = kotlin.math.sqrt(dx * dx + dy * dy)
+        val dz = altZ(b, baseAlt)
+        val len2 = dx * dx + dy * dy + dz * dz
 
-        // 中间点的垂距（度）。点数最多几十个，直接排序即可
+        // 中间点到首尾三维连线的距离（度）。点数最多几十个，直接排序即可
         val mid = n - 2
         val scored = ArrayList<Pair<Int, Double>>(mid)
         for (k in from + 1 until to - 1) {
             val p = trail[k]
             val px = (p.lon - a.lon) * cosLat
             val py = p.lat - a.lat
-            val d = if (len < 1e-12) {
-                kotlin.math.sqrt(px * px + py * py)   // 首尾重合：退化成到点的距离
+            val pz = altZ(p, baseAlt)
+            val d = if (len2 < 1e-18) {
+                kotlin.math.sqrt(px * px + py * py + pz * pz)   // 首尾重合：退化成到点的距离
             } else {
-                kotlin.math.abs(dx * py - dy * px) / len
+                val t = ((px * dx + py * dy + pz * dz) / len2).coerceIn(0.0, 1.0)
+                val ex = px - t * dx
+                val ey = py - t * dy
+                val ez = pz - t * dz
+                kotlin.math.sqrt(ex * ex + ey * ey + ez * ez)
             }
             scored.add(k to d)
         }
@@ -223,5 +236,11 @@ object TrailBuilder {
             }
         }
         for (k in keep) out.add(trail[k])
+    }
+
+    /** 高度折算成与经纬度同一量纲的"度"：1 ft = 0.3048 m，1 度纬度 ≈ 111 km。 */
+    private fun altZ(p: TrailPoint, baseAlt: Int): Double {
+        val alt = p.altitudeFt ?: baseAlt
+        return (alt - baseAlt) * 0.3048 / 111_000.0
     }
 }

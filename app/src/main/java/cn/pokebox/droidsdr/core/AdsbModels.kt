@@ -39,8 +39,17 @@ data class LatLon(val lat: Double, val lon: Double)
  * 带时间戳是为了做**跳点判定**：判断"这次位移是不是物理上可能"，必须知道
  * 与上一个点隔了多久。只留坐标的话，10 秒后的正常位移和 0.5 秒后的解码错误
  * 长得一模一样。
+ *
+ * 带高度是为了给航迹按高度上色（地面 / 爬升 / 巡航三段强调色）—— 也是抽稀
+ * 必须考虑的一维，否则"水平笔直但一直在爬升"的航段会被当成直线整段压掉。
  */
-data class TrailPoint(val lat: Double, val lon: Double, val timeMs: Long)
+data class TrailPoint(
+    val lat: Double,
+    val lon: Double,
+    val timeMs: Long,
+    /** 该点的气压高度（英尺）。没收到高度报文时沿用上一点，全都没有就是 null。 */
+    val altitudeFt: Int? = null
+)
 
 /**
  * 一条报文解析出的字段集合。
