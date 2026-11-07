@@ -95,6 +95,42 @@ class TrailBuilderTest {
         assertEquals(2, a.trail.size)
     }
 
+    @Test
+    fun `跳点不会把当前显示位置挪走`() {
+        // 弱信号下一帧坏 CPR 就是一个几百公里外的随机点：航迹拒收它，
+        // 图标也必须钉在原地 —— 否则地图上表现为"瞬移再弹回"的乱跳
+        var a = TrailBuilder.append(plane(), p(24.0), nowMs = 0L)
+        a = TrailBuilder.append(a, p(25.0), nowMs = 1_000L)
+        assertEquals(24.0, a.lat!!, 1e-9)
+        assertEquals(0L, a.lastPositionMs)
+    }
+
+    @Test
+    fun `重锚后当前显示位置跟着新锚走`() {
+        var a = TrailBuilder.append(plane(), p(24.0), nowMs = 0L)
+        a = TrailBuilder.append(a, p(25.0), nowMs = 1_000L)
+        a = TrailBuilder.append(a, p(26.0), nowMs = 2_000L)
+        // 连续第三次接不上：认定旧锚是伪解，位置和轨迹一起搬到新点
+        a = TrailBuilder.append(a, p(27.0), nowMs = 3_000L)
+        assertEquals(27.0, a.lat!!, 1e-9)
+        assertEquals(3_000L, a.lastPositionMs)
+    }
+
+    @Test
+    fun `好坏帧交错时轨迹不会被反复清空`() {
+        // 开机镜像点场景：解出来的位置在两个点之间来回摆。旧实现里每次摆动
+        // 都把 rejects +1，很快凑满三次触发重锚清轨迹 —— 用户看到的就是
+        // "飞机轨迹消失"。现在好帧会把计数清零，轨迹得以保住
+        var a = TrailBuilder.append(plane(), p(24.0), nowMs = 0L)
+        for (i in 1..5) {
+            a = TrailBuilder.append(a, p(25.0 + i), nowMs = 1_000L * i)      // 坏点：被拒
+            assertEquals("坏点不得挪动当前位置", 24.0 + 0.002 * (i - 1), a.lat!!, 1e-9)
+            a = TrailBuilder.append(a, p(24.0 + 0.002 * i), nowMs = 1_000L * i + 100L) // 好点
+        }
+        assertEquals(6, a.trail.size)
+        assertEquals(0, a.trailRejects)
+    }
+
     // ------------------------------------------------------------ 超容量抽稀
 
     /** 三小时、2 Hz、笔直向北的航迹：21600 个点。 */

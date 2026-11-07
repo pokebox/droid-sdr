@@ -779,14 +779,27 @@ internal fun altitudeColor(altFt: Int?): Color = when {
  *
  * 选 provider 不能按固定顺序 —— 以前是"有 GPS 就用 GPS"，但 `getLastKnownLocation`
  * 返回的是**缓存**，GPS 缓存可能是十分钟前在别处留下的，反而不如刚更新的网络位置。
- * 现在两个都取，按 [Location.getAccuracy] 挑更准的；精度一并交给引擎，
- * 地图上画成半透明精度圈。
+ * 现在先按 [RECEIVER_STALE_MS] 过期弃用，再在新鲜候选里按 [Location.getAccuracy]
+ * 挑更准的；精度一并交给引擎，地图上画成半透明精度圈。
  */
+/**
+ * 接收机定位缓存的有效期。超过它就不作为本地 CPR 解码的参考。
+ *
+ * 为什么必须有时效：`getLastKnownLocation` 是缓存，几小时前在另一个城市留下的
+ * GPS fix 一样带着 10 m 的"精度"。本地 CPR 拿它选分区时可以整区选错（偏 
+ * ~660 km），且 LOCAL_MAX_KM 的距离校验是相对**这个错误参考点**算的，永远拦
+ * 不住 —— 飞机就被画到错误位置，和真实坐标完全对不上。宁可不给参考走全局
+ * 解码（位置仍然正确），也不要拿过期的参考去赌分区。
+ */
+private const val RECEIVER_STALE_MS = 30 * 60 * 1000L
+
 private fun pushReceiverLocation(ctx: Context, engine: AdsbEngine) {
     val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return
     var best: Location? = null
     for (p in listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)) {
         val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+        // 过期缓存直接弃用（见 RECEIVER_STALE_MS 的注释）
+        if (System.currentTimeMillis() - loc.time > RECEIVER_STALE_MS) continue
         // getAccuracy 在极少数机型上返回负数，当作"未知"，排到最后
         val acc = if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else Float.MAX_VALUE
         val bestAcc = best?.let { b ->

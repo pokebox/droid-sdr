@@ -219,10 +219,12 @@ class AdsbEngine {
         u.trackDeg?.let { out = out.copy(trackDeg = it) }
         u.verticalRateFpm?.let { out = out.copy(verticalRateFpm = it) }
         u.squawk?.let { out = out.copy(squawk = it) }
-        if (u.onGround) out = out.copy(onGround = true)
 
         val cpr = u.cpr
         if (cpr != null) {
+            // 位置报文是"空中/地面"的权威：起飞后 TC 从 5-8 变 9-18，必须跟着翻回来。
+            // 只置 true 不复位的话，刚起飞的飞机会在列表里挂一辈子"地面"
+            out = out.copy(onGround = u.onGround)
             if (u.onGround) {
                 // 地面位置走 90° 网格，**不能**塞进空中的奇偶配对里 ——
                 // 混进去会把同一架飞机的纬度算到另一个半球去。
@@ -231,20 +233,16 @@ class AdsbEngine {
                 if (rLat != null && rLon != null) {
                     val p = AdsbDecoder.decodeSurfaceCpr(cpr, rLat, rLon)
                     if (p != null) {
-                        out = TrailBuilder.append(
-                            out.copy(lat = p.lat, lon = p.lon, lastPositionMs = nowMs),
-                            p, nowMs
-                        )
+                        // 位置是否采纳由 TrailBuilder 统一裁决（跳点不挪当前位置），
+                        // 不能先写 lat/lon 再判 —— 那样一帧坏解码就会把图标瞬移走
+                        out = TrailBuilder.append(out, p, nowMs)
                     }
                 }
             } else {
                 if (cpr.odd) cprOdd[u.icao] = cpr else cprEven[u.icao] = cpr
                 val pos = resolvePosition(u.icao, cpr)
                 if (pos != null) {
-                    out = TrailBuilder.append(
-                        out.copy(lat = pos.lat, lon = pos.lon, lastPositionMs = nowMs),
-                        pos, nowMs
-                    )
+                    out = TrailBuilder.append(out, pos, nowMs)
                 }
             }
         }

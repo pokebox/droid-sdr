@@ -74,6 +74,13 @@ object TrailBuilder {
     /**
      * 追加一个位置点，返回更新后的飞机。
      *
+     * **位置与航迹是同一个决定**：点位被接受（含孤立点回滚修复）时
+     * lat/lon/lastPositionMs 与 trail 一起更新；被判为跳点时**三者都不动** ——
+     * 图标绝不能跟着解码错误瞬移，否则一帧坏 CPR（弱信号下靠单比特纠错才
+     * 过了 CRC 的位置帧，CPR 字段早已面目全非）就把飞机甩到几百公里外，
+     * 下一帧好点又拉回来，在地图上看起来就是"坐标乱跳"。只有连续跳点达到
+     * [REANCHOR_AFTER] 次、认定旧锚本身是伪解时，才整体重锚到新位置。
+     *
      * 返回整架飞机而不只是新列表，因为判为跳点时还要连带改 [Aircraft.trailRejects]
      * 甚至清空轨迹 —— 这些状态必须一起更新，否则会出现"位置回滚了、计数没清"
      * 的半截状态。
@@ -85,14 +92,18 @@ object TrailBuilder {
         // 否则航迹会在每个位置帧上冒出一段"高度未知"的灰色
         val alt = a.altitudeFt ?: last?.altitudeFt
         if (last == null) {
-            return a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0)
+            return a.copy(
+                lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
+                trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0
+            )
         }
 
-        // 同一个位置报文会被反复解出：不记，记了只是给航迹添毛刺、白占容量
+        // 同一个位置报文会被反复解出：不记，记了只是给航迹添毛刺、白占容量。
+        // 位置本身要刷新（它就是最新解），只是不入轨
         if (kotlin.math.abs(last.lat - p.lat) < MIN_STEP_DEG &&
             kotlin.math.abs(last.lon - p.lon) < MIN_STEP_DEG
         ) {
-            return a
+            return a.copy(lat = p.lat, lon = p.lon, lastPositionMs = nowMs, trailRejects = 0)
         }
 
         val d = AdsbDecoder.distanceKm(last.lat, last.lon, p.lat, p.lon)
@@ -104,19 +115,30 @@ object TrailBuilder {
                 val dPrev = AdsbDecoder.distanceKm(prev.lat, prev.lon, p.lat, p.lon)
                 if (dPrev <= limitKm(nowMs - prev.timeMs)) {
                     val fixed = trail.subList(0, trail.size - 1)
-                    return a.copy(trail = push(fixed, p, nowMs, alt), trailRejects = 0)
+                    return a.copy(
+                        lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
+                        trail = push(fixed, p, nowMs, alt), trailRejects = 0
+                    )
                 }
             }
             // 连续接不上：不是解码错误，是这段轨迹本身就偏了，重锚
             val rejects = a.trailRejects + 1
             return if (rejects >= REANCHOR_AFTER) {
-                a.copy(trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0)
+                a.copy(
+                    lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
+                    trail = listOf(TrailPoint(p.lat, p.lon, nowMs, alt)), trailRejects = 0
+                )
             } else {
+                // 跳点：位置钉在原地。一帧坏解码只该表现为"短暂不动"，
+                // 不该表现为"瞬移再弹回"
                 a.copy(trailRejects = rejects)
             }
         }
 
-        return a.copy(trail = push(trail, p, nowMs, alt), trailRejects = 0)
+        return a.copy(
+            lat = p.lat, lon = p.lon, lastPositionMs = nowMs,
+            trail = push(trail, p, nowMs, alt), trailRejects = 0
+        )
     }
 
     /** 一次位移在物理上是否可能：速度上限 × 时间差，至少有 [MIN_JUMP_KM] 的余量。 */
