@@ -534,10 +534,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         else -> runCatching { SdrNative.vfoRdsInfo(v.id) }
                             .getOrNull()?.let(::parseRds) ?: v.rdsInfo
                     }
+                    val tone = if (v.squelchMode >= 2 && v.mode != DemodMode.CW && v.mode != DemodMode.RAW) {
+                        runCatching { SdrNative.vfoCtcssTone(v.id) }.getOrDefault(CtcssTones.NONE)
+                    } else {
+                        CtcssTones.NONE
+                    }
                     v.copy(
                         levelDb = lvl,
                         rfLevelDb = rf,
                         rawLevelDb = raw,
+                        ctcssDetected = tone,
                         recording = recorders.containsKey(v.id),
                         rdsInfo = rds
                     )
@@ -1180,6 +1186,35 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(rfSquelchDb = v) else it })
         if (SdrNative.available) SdrNative.vfoSetRfSquelch(id, v)
         settings.lastRfSquelchDb = v
+        persist()
+    }
+
+    /**
+     * 静噪模式，对应 SDR++ 的 Squelch Mode：0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode)。
+     *
+     * 切到 CTCSS 会改动 AF 链拓扑（插入/移除检测块），由 native 侧重建该通道。
+     */
+    fun setVfoSquelchMode(id: Int, mode: Int) {
+        if (!canEdit(id)) return
+        val m = mode.coerceIn(0, 3)
+        val st = _uiState.value
+        val cur = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map {
+            if (it.id == id) it.copy(squelchMode = m) else it
+        })
+        if (SdrNative.available) SdrNative.vfoSetSquelchMode(id, m, cur.ctcssTone)
+        persist()
+    }
+
+    /** CTCSS 音调（-2 = Any，0..50 = 标准音调）；Mute 模式下不匹配就静音。 */
+    fun setVfoCtcssTone(id: Int, tone: Int) {
+        if (!canEdit(id)) return
+        val st = _uiState.value
+        val cur = st.vfos.firstOrNull { it.id == id } ?: return
+        _uiState.value = st.copy(vfos = st.vfos.map {
+            if (it.id == id) it.copy(ctcssTone = tone) else it
+        })
+        if (SdrNative.available) SdrNative.vfoSetSquelchMode(id, cur.squelchMode, tone)
         persist()
     }
 
@@ -2145,6 +2180,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetDeempMode(v.id, v.deempMode)
         // IF 降噪也要在模式设定之后：它挂在 IF 链上，设模式会重建整条链
         SdrNative.vfoSetIfNr(v.id, v.ifNrOn, v.ifNrPreset)
+        // 静噪模式同理（CTCSS 会改 AF 链），必须在模式与门限之后下发
+        SdrNative.vfoSetSquelchMode(v.id, v.squelchMode, v.ctcssTone)
         // 噪声抑制必须放在模式设定之后：设模式会重建链，提前下发会被重建覆盖掉
         SdrNative.vfoSetNoiseBlanker(v.id, v.noiseBlanker, v.noiseBlankerLevel)
         if (v.mode == DemodMode.WFM) {
@@ -3182,7 +3219,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         noiseBlankerLevel = sv.noiseBlankerLevel,
                         colorIndex = sv.colorIndex,
                         ifNrOn = sv.ifNrOn,
-                        ifNrPreset = sv.ifNrPreset
+                        ifNrPreset = sv.ifNrPreset,
+                        squelchMode = sv.squelchMode,
+                        ctcssTone = sv.ctcssTone
                     )
                 }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")

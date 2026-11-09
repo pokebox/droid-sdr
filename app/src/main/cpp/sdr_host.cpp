@@ -1259,6 +1259,16 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetIfNr(JNIEnv*, jobject, jint id, jb
 }
 
 JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetSquelchMode(JNIEnv*, jobject, jint id, jint mode, jint tone) {
+    sdr::Engine::get().setVfoSquelchMode(id, mode, tone);
+}
+
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoCtcssTone(JNIEnv*, jobject, jint id) {
+    return (jint)sdr::Engine::get().vfoCtcssTone(id);
+}
+
+JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetDelay(JNIEnv*, jobject, jint id, jint ms) {
     sdr::Engine::get().setVfoDelay(id, ms);
 }

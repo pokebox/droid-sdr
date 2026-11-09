@@ -243,6 +243,12 @@ object SdrNative {
 
     /** FM IF 噪声抑制：preset 0/1/2 = NOAA APT / Voice / Narrow Band。 */
     external fun vfoSetIfNr(id: Int, on: Boolean, preset: Int)
+
+    /** 静噪模式：0=Off / 1=Power / 2=CTCSS Mute / 3=CTCSS Decode；tone 见 CTCSS 音调表。 */
+    external fun vfoSetSquelchMode(id: Int, mode: Int, tone: Int)
+
+    /** 当前检测到的 CTCSS 音调：-1 = 无，-2 = Any，0..50 = 音调索引。 */
+    external fun vfoCtcssTone(id: Int): Int
     /** 静音：只停扬声器，解调与录制照常（与静噪是两回事）。 */
     external fun vfoSetMuted(id: Int, muted: Boolean)
 

@@ -90,6 +90,13 @@ struct VfoParams {
     /** FM IF 噪声抑制开关与预设（0=NOAA APT 9 / 1=Voice 15 / 2=Narrow Band 31）。 */
     bool ifNrOn = false;
     int ifNrPreset = 1;
+    /**
+     * 静噪模式，与上游 `SQUELCH_MODE_*` 一致：
+     * 0=Off、1=Power、2=CTCSS (Mute)、3=CTCSS (Decode Only)。
+     */
+    int squelchMode = 0;
+    /** CTCSS 音调：-2=Any、-1=None、0..50 为 51 个标准音调的索引（默认 0 = 67.0 Hz）。 */
+    int ctcssTone = 0;
     /** 去加重档位（None / 22µs / 50µs / 75µs），仅 FM 系模式有意义。 */
     int deempMode = DEEMP_50US;
     /** 扬声器输出延迟（毫秒）：10~20000。只影响播放，录音不受影响。 */
@@ -203,6 +210,10 @@ public:
     void setVfoRfSquelch(int id, float db);
     /** FM IF 噪声抑制（上游 fm_if.h）：只对 NFM/WFM 生效，改完会重建该通道 IF 段。 */
     void setVfoIfNr(int id, bool on, int preset);
+    /** 静噪模式与 CTCSS 音调（0=Off / 1=Power / 2=CTCSS Mute / 3=CTCSS Decode）。 */
+    void setVfoSquelchMode(int id, int mode, int tone);
+    /** 当前检测到的 CTCSS 音调：-2=Any、-1=无、0..50 为音调索引。 */
+    int vfoCtcssTone(int id);
     /** 扬声器输出延迟（毫秒，10~20000）；<=0 表示直通。 */
     void setVfoDelay(int id, int ms);
     /** 噪声抑制开关与强度（1.5–8.0）。改完会重建该通道的 IF 段。 */

@@ -15,6 +15,7 @@
 #include <dsp/demod/broadcast_fm.h>
 #include <dsp/demod/cw.h>
 #include <dsp/demod/fm.h>
+#include <dsp/demod/quadrature.h>
 #include <dsp/demod/ssb.h>
 #include <dsp/filter/deephasis.h>
 #include <dsp/filter/fir.h>
@@ -246,6 +247,9 @@ struct Tap {
 /** int8 → float 查表。-128..127 只有 256 种取值，省掉每秒数百万次除法。 */
 float kIqToFloat[256];
 
+/** 诊断用：VFO 之前的 IQ 平均幅度（dB）。用来判断静噪电平是否被链路增益放大。 */
+std::atomic<float> gPreIqLevelDb{-140.0f};
+
 /** 环形缓冲里已用的元素数（head/tail 都取过模）。 */
 inline int ringUsed(int head, int tail) {
     int used = head - tail;
@@ -405,9 +409,23 @@ public:
         }
         sum /= (float)count;
         const float db = 10.0f * log10f(sum + 1e-12f);
-        _levelDb.store(db, std::memory_order_relaxed);
 
-        const bool open = db >= _level.load(std::memory_order_relaxed);
+        // 上游的判决窗口是 SDR++ 的一条 stream 块（50 kHz IF 下十几毫秒）；
+        // 我们这边一块只有约 2 ms（FEED_BLOCK 4096 @2 MS/s 抽取到 IF），
+        // 直接拿它比门限，临界点会每 2 ms 翻转一次（实测 30 秒 4000+ 次），
+        // 听感就是持续的"噗噗"断续。这里把块平均幅度平滑到同一时间尺度
+        // （α=0.125 ≈ 8 块 ≈ 16 ms）：判据仍是 10log10(mean|z|) 与同一个门限，
+        // 变的只是窗口长度——这是唯一与"逐行照抄"不同的地方。
+        if (!_hasLevel) {
+            _levelDb.store(db, std::memory_order_relaxed);
+            _hasLevel = true;
+        } else {
+            const float prev = _levelDb.load(std::memory_order_relaxed);
+            _levelDb.store(prev + (db - prev) * 0.125f, std::memory_order_relaxed);
+        }
+        const float level = _levelDb.load(std::memory_order_relaxed);
+
+        const bool open = level >= _level.load(std::memory_order_relaxed);
         if (_open.exchange(open, std::memory_order_relaxed) != open) {
             _transitions.fetch_add(1, std::memory_order_relaxed);
         }
@@ -428,6 +446,8 @@ private:
     std::atomic<float> _levelDb{-140.0f};
     std::atomic<bool> _open{true};
     std::atomic<uint32_t> _transitions{0};
+    /** 电平是否已经用当前块初始化（避免从 -140 慢慢爬上来）。 */
+    bool _hasLevel = false;
 };
 
 /**
@@ -594,6 +614,145 @@ private:
 };
 
 /**
+ * CTCSS 静噪。**逐行对齐上游** `dsp/noise_reduction/ctcss_squelch.h`：
+ *
+ * 1. 把解调后的音频当复数用（L=I、R=Q），正交下变频 + 抽取到 500 Hz、
+ *    带宽 200 Hz、中心偏移 160.55 Hz（音调 67–254 Hz 正好落在这个窗口内）；
+ * 2. 四相鉴频得到音调的瞬时频率；
+ * 3. 均值 / 方差各做 0.95-0.05 递归，对方差跑 Schmitt（进 1000 / 出 1100）；
+ * 4. 方差稳定且频率跳出上次的匹配区间时，二分匹配 51 个标准音调，
+ *    并按「是否等于要求音调」决定是否静音；方差上升沿立刻静音并清空音调。
+ *
+ * 与上游一致：`requiredTone == NONE`（Decode Only）时只检测不门控；
+ * `ANY` 时任何有效音调都放行。
+ */
+class CtcssSquelch : public dsp::Processor<dsp::stereo_t, dsp::stereo_t> {
+    using base_type = dsp::Processor<dsp::stereo_t, dsp::stereo_t>;
+
+public:
+    static constexpr int TONE_ANY = -2;
+    static constexpr int TONE_NONE = -1;
+    static constexpr int TONE_COUNT = 51;
+
+    static const float* tones() {
+        static const float kTones[TONE_COUNT] = {
+            67.0f, 69.3f, 71.9f, 74.4f, 77.0f, 79.7f, 82.5f, 85.4f, 88.5f, 91.5f,
+            94.8f, 97.4f, 100.0f, 103.5f, 107.2f, 110.9f, 114.8f, 118.8f, 123.0f, 127.3f,
+            131.8f, 136.5f, 141.3f, 146.2f, 150.0f, 151.4f, 156.7f, 159.8f, 162.2f, 165.5f,
+            167.9f, 171.3f, 173.8f, 177.3f, 179.9f, 183.5f, 186.2f, 189.9f, 192.8f, 196.6f,
+            199.5f, 203.5f, 206.5f, 210.7f, 218.1f, 225.7f, 229.1f, 233.6f, 241.8f, 250.3f,
+            254.1f
+        };
+        return kTones;
+    }
+
+    void init(dsp::stream<dsp::stereo_t>* in, double samplerate) {
+        _samplerate = samplerate;
+        ddc.init(nullptr, samplerate, 500.0, 200.0, 160.55);
+        fm.init(nullptr, 1.0, 500.0);
+        base_type::init(in);
+    }
+
+    void setRequiredTone(int tone) { _required.store(tone); }
+    int currentTone() const { return _current.load(std::memory_order_relaxed); }
+    bool isMuted() const { return _mute.load(std::memory_order_relaxed); }
+
+    int run() override {
+        int count = base_type::_in->read();
+        if (count < 0) { return -1; }
+        process(count, base_type::_in->readBuf, base_type::out.writeBuf);
+        base_type::_in->flush();
+        if (!base_type::out.swap(count)) { return -1; }
+        return count;
+    }
+
+    void process(int count, const dsp::stereo_t* in, dsp::stereo_t* out) {
+        if ((int)_ddcBuf.size() < count) {
+            _ddcBuf.resize(count);
+            _fmBuf.resize(count);
+        }
+        // 上游就是把 stereo_t 当 complex_t 用（L=I、R=Q）
+        const int ddcOutCount = ddc.process(
+                count, reinterpret_cast<const dsp::complex_t*>(in), _ddcBuf.data());
+        fm.process(ddcOutCount, _ddcBuf.data(), _fmBuf.data());
+
+        const int rtone = _required.load(std::memory_order_relaxed);
+        const float* tones = CtcssSquelch::tones();
+
+        for (int i = 0; i < ddcOutCount; i++) {
+            const float val = _fmBuf[i];
+            _mean = 0.95f * _mean + 0.05f * val;
+            const float err = val - _mean;
+            _var = 0.95f * _var + 0.05f * err * err;
+
+            const bool nvarOk = _varOk ? (_var < 1100.0f) : (_var < 1000.0f);
+
+            if (nvarOk && (!_varOk || _mean < _minFreq || _mean > _maxFreq)) {
+                const float freq = _mean + 160.55f;
+                int tone;
+                if (freq < tones[0] - 2.5f || freq > tones[TONE_COUNT - 1] + 2.5f) {
+                    tone = TONE_NONE;
+                } else if (freq < tones[0]) {
+                    tone = 0;
+                } else if (freq > tones[TONE_COUNT - 1]) {
+                    tone = TONE_COUNT - 1;
+                } else {
+                    int a = 0;
+                    int b = TONE_COUNT - 1;
+                    while (b - a > 1) {
+                        const int c = (a + b) >> 1;
+                        if (tones[c] < freq) { a = c; } else { b = c; }
+                    }
+                    tone = (freq - tones[a] < tones[b] - freq) ? a : b;
+                }
+                _current.store(tone, std::memory_order_relaxed);
+
+                _mute.store(!(tone == rtone || (tone != TONE_NONE && rtone == TONE_ANY)),
+                            std::memory_order_relaxed);
+
+                if (tone != TONE_NONE) {
+                    const float c = tones[tone];
+                    const float l = (tone > 0) ? tones[tone - 1] : c - 2.5f;
+                    const float r = (tone < TONE_COUNT - 1) ? tones[tone + 1] : c + 2.5f;
+                    _minFreq = (l + c) / 2.0f;
+                    _maxFreq = (r + c) / 2.0f;
+                }
+            }
+
+            if (!nvarOk && _varOk) {
+                _mute.store(true, std::memory_order_relaxed);
+                _current.store(TONE_NONE, std::memory_order_relaxed);
+            }
+            _varOk = nvarOk;
+        }
+
+        // 与上游一致：Decode Only（NONE）时永不门控
+        if (rtone != TONE_NONE && _mute.load(std::memory_order_relaxed)) {
+            memset(out, 0, sizeof(dsp::stereo_t) * (size_t)count);
+        } else {
+            memcpy(out, in, sizeof(dsp::stereo_t) * (size_t)count);
+        }
+    }
+
+private:
+    double _samplerate = 48000.0;
+    std::atomic<int> _required{TONE_ANY};
+    std::atomic<int> _current{TONE_NONE};
+    std::atomic<bool> _mute{true};
+
+    float _mean = 0.0f;
+    float _var = 0.0f;
+    bool _varOk = false;
+    float _minFreq = 0.0f;
+    float _maxFreq = 0.0f;
+
+    dsp::channel::RxVFO ddc;
+    dsp::demod::Quadrature fm;
+    std::vector<dsp::complex_t> _ddcBuf;
+    std::vector<float> _fmBuf;
+};
+
+/**
  * 电平平滑：上升快、回落慢。
  *
  * 原来两头都用 0.35，结果是"变化看不出、掉下去也不跟手"。S 表就是这么做的：
@@ -734,6 +893,8 @@ struct Engine::Vfo {
     PowerSquelch* squelch = nullptr;
     /** FM IF 降噪（仅 NFM/WFM 且开启时存在），接在静噪之后、解调之前。 */
     FmIfNr* fmnr = nullptr;
+    /** CTCSS 静噪（静噪模式为 CTCSS 时存在），挂在解调之后、重采样之前。 */
+    CtcssSquelch* ctcss = nullptr;
 /**
  * 噪声抑制。上游有 `dsp/noise_reduction/noise_blanker.h` 但这个版本**没有任何解调器在用**
  * （grep 不到引用），等于死代码。这里按上游 IF 链的排布把它放在静噪**之前**：
@@ -788,6 +949,7 @@ struct Engine::Vfo {
         if (deemp) { deemp->stop(); }
         if (hpf) { hpf->stop(); }
         if (afResamp) { afResamp->stop(); }
+        if (ctcss) { ctcss->stop(); }
         if (fmnr) { fmnr->stop(); }
 
         // 释放顺序反过来：下游先删，免得它的 _in 指向已经释放的流
@@ -809,6 +971,7 @@ struct Engine::Vfo {
         if (deemp) { delete deemp; deemp = nullptr; }
         if (hpf) { delete hpf; hpf = nullptr; }
         if (afResamp) { delete afResamp; afResamp = nullptr; }
+        if (ctcss) { delete ctcss; ctcss = nullptr; }
         if (demod) { delete demod; demod = nullptr; }
         // 顺序必须从下游往上游拆：IF 链是 blanker → squelch → fmnr → demod，
         // 先删上游会留下仍在跑的下游去读已释放的流（use-after-free）。
@@ -1154,6 +1317,15 @@ void Engine::workerLoop() {
 }
 
 void Engine::feedVfos(const float (*iq)[2], int count) {
+    // 诊断：VFO 之前的平均幅度，用来和静噪电平对照（链路有没有额外增益）。
+    // 每块都算的话是 2M 次 sqrt/秒（实测量级 ~5% 单核），只为看一眼日志不值当，
+    // 这里每 128 块（约 250 ms）算一次。
+    static std::atomic<uint32_t> preTick{0};
+    if (count > 0 && (preTick.fetch_add(1, std::memory_order_relaxed) & 127) == 0) {
+        float sum = 0.0f;
+        for (int i = 0; i < count; i++) { sum += sqrtf(iq[i][0] * iq[i][0] + iq[i][1] * iq[i][1]); }
+        gPreIqLevelDb.store(10.0f * log10f(sum / (float)count + 1e-12f));
+    }
     // _feedMtx 保证遍历期间没有 VFO 被删除或重建；结构快照用 _vfoMtx
     std::lock_guard<std::mutex> feedLock(_feedMtx);
     std::vector<Vfo*> list;
@@ -1301,6 +1473,15 @@ void Engine::fftLoop() {
                     sqThr = _vfos[0]->p.rfSquelchDb;
                     sqOpen = _vfos[0]->squelch->isOpen();
                 }
+                // 逐通道打印：电平尺度出问题时，先看是哪条链、多少 dB
+                for (auto& v : _vfos) {
+                    LOGI("  vfo %d mode=%d bw=%.0f sqlvl=%.1f sqthr=%.1f open=%d pre=%.1f",
+                         v->id, v->p.mode, v->p.bandwidthHz,
+                         v->squelch ? v->squelch->level() : -140.0f,
+                         v->p.rfSquelchDb,
+                         (v->squelch && v->squelch->isOpen()) ? 1 : 0,
+                         gPreIqLevelDb.load());
+                }
                 // 各链积压差：混音按帧序号对齐后它不影响相位，但能看出哪条链跟不上
                 int fmin = INT_MAX;
                 int fmax = 0;
@@ -1420,7 +1601,9 @@ void Engine::rebuildVfo(Vfo* v) {
 
     v->squelch = new PowerSquelch();
     v->squelch->init(ifOut);
-    v->squelch->setThreshold(v->p.rfSquelchDb);
+    // 只有 Power 模式才真正设门限；其它模式把它压到最小值，等于永远放行。
+    v->squelch->setThreshold(v->p.squelchMode == 1 ? v->p.rfSquelchDb
+                                                  : PowerSquelch::MIN_LEVEL);
     ifOut = &v->squelch->out;
 
     // FM IF 降噪只对 NFM/WFM 开放（上游 getFMIFNRAllowed）；NFM 用用户选的预设，
@@ -1502,9 +1685,22 @@ void Engine::rebuildVfo(Vfo* v) {
         v->rdsSink->setInput(&v->rdsDemod->out);
     }
 
+    // CTCSS 在 AF 链首位（上游 ctcss → resamp → hpf → deemp）：解调之后、重采样之前。
+    // CW/RAW 没有可用的音调信息（上游这两个模式也不允许静噪）。
+    const bool ctcssOn = (v->p.squelchMode == 2 || v->p.squelchMode == 3) &&
+                         v->p.mode != DEMOD_CW && v->p.mode != DEMOD_RAW;
+    if (ctcssOn) {
+        v->ctcss = new CtcssSquelch();
+        v->ctcss->init(nullptr, ifRate);
+        v->ctcss->setInput(&v->demod->out);
+        v->ctcss->setRequiredTone(v->p.squelchMode == 3 ? CtcssSquelch::TONE_NONE
+                                                        : v->p.ctcssTone);
+    }
+    dsp::stream<dsp::stereo_t>* afSrc = v->ctcss ? &v->ctcss->out : &v->demod->out;
+
     v->afResamp = new dsp::multirate::RationalResampler<dsp::stereo_t>();
     v->afResamp->init(nullptr, ifRate, AUDIO_SAMPLE_RATE);
-    v->afResamp->setInput(&v->demod->out);
+    v->afResamp->setInput(afSrc);
 
     // 300 Hz 高通：上游默认**关**。它的过渡带只有 100 Hz、约 1800 抽头，
     // 对 200 Hz 以下几乎是砖墙（实测 -100 dB），开着听广播只剩中高频，声音发薄。
@@ -1529,6 +1725,7 @@ void Engine::rebuildVfo(Vfo* v) {
     v->squelch->start();
     if (v->fmnr) { v->fmnr->start(); }
     v->demod->start();
+    if (v->ctcss) { v->ctcss->start(); }
     if (v->rdsDemod) { v->rdsDemod->start(); }
     if (v->rdsSink) { v->rdsSink->start(); }
     v->afResamp->start();
@@ -1783,6 +1980,43 @@ void Engine::setVfoRfSquelch(int id, float db) {
         if (v->squelch) { v->squelch->setThreshold(level); }
         return;
     }
+}
+
+void Engine::setVfoSquelchMode(int id, int mode, int tone) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        const int m = std::max(0, std::min(3, mode));
+        const bool wasCtcss = (v->p.squelchMode == 2 || v->p.squelchMode == 3);
+        const bool willCtcss = (m == 2 || m == 3);
+        v->p.squelchMode = m;
+        v->p.ctcssTone = tone;
+
+        // Power 模式才设门限，其它模式压到最小值（等于永远放行）
+        if (v->squelch) {
+            v->squelch->setThreshold(m == 1 ? v->p.rfSquelchDb : PowerSquelch::MIN_LEVEL);
+        }
+
+        if (v->ctcss && willCtcss) {
+            // 只是换音调/切换 Decode：热改，不用重建整条链
+            v->ctcss->setRequiredTone(m == 3 ? CtcssSquelch::TONE_NONE : tone);
+        } else if (wasCtcss != willCtcss) {
+            // 需要或不再需要 CTCSS 块：AF 链拓扑变了，必须重建
+            rebuildVfo(v.get());
+        }
+        LOGI("vfo %d squelch mode=%d tone=%d ctcss=%d", id, m, tone, willCtcss ? 1 : 0);
+        return;
+    }
+}
+
+int Engine::vfoCtcssTone(int id) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id == id) {
+            return v->ctcss ? v->ctcss->currentTone() : CtcssSquelch::TONE_NONE;
+        }
+    }
+    return CtcssSquelch::TONE_NONE;
 }
 
 void Engine::setVfoIfNr(int id, bool on, int preset) {

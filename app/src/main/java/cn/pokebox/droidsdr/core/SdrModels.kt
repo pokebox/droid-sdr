@@ -334,6 +334,15 @@ data class VfoState(
     val ifNrOn: Boolean = false,
     /** IF NR 预设：0=NOAA APT(9) / 1=Voice(15) / 2=Narrow Band(31)，上游默认 Voice。 */
     val ifNrPreset: Int = 1,
+    /**
+     * 静噪模式，与 SDR++ `SQUELCH_MODE_*` 一致：
+     * 0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode Only)。
+     */
+    val squelchMode: Int = 0,
+    /** CTCSS 音调：-2=Any / -1=None / 0..50 为 51 个标准音调索引（默认 0 = 67.0 Hz）。 */
+    val ctcssTone: Int = 0,
+    /** 当前检测到的 CTCSS 音调（只读，轮询回来；-1 = 无）。 */
+    val ctcssDetected: Int = CtcssTones.NONE,
     /** 当前通道功率（dBFS），只读，用来看着调门限。 */
     val rfLevelDb: Float = -140f,
     /** 通道电平：解调之后的音频电平（音量之前），静音/移出窗口时仍有值。 */
@@ -741,7 +750,11 @@ data class SavedVfo(
     /** FM IF 噪声抑制开关（仅 NFM/WFM）；旧快照缺省关（上游默认）。 */
     val ifNrOn: Boolean = false,
     /** IF NR 预设 0/1/2 = NOAA APT / Voice / Narrow Band；旧快照缺省 Voice。 */
-    val ifNrPreset: Int = 1
+    val ifNrPreset: Int = 1,
+    /** 静噪模式（0/1/2/3）；旧快照缺省 Off。 */
+    val squelchMode: Int = 0,
+    /** CTCSS 音调索引；旧快照缺省 67.0 Hz。 */
+    val ctcssTone: Int = 0
 ) {
     companion object {
         /**
@@ -775,7 +788,9 @@ data class SavedVfo(
             noiseBlankerLevel = v.noiseBlankerLevel,
             colorIndex = v.colorIndex,
             ifNrOn = v.ifNrOn,
-            ifNrPreset = v.ifNrPreset
+            ifNrPreset = v.ifNrPreset,
+            squelchMode = v.squelchMode,
+            ctcssTone = v.ctcssTone
         )
     }
 }
@@ -1025,5 +1040,41 @@ object BandPlan {
         DemodMode.USB, DemodMode.LSB -> 1_000L
         DemodMode.CW -> 100L
         DemodMode.RAW -> 1_000L
+    }
+}
+
+/**
+ * CTCSS 音调表。
+ *
+ * 顺序必须与 native `CtcssSquelch::tones()`（即 SDR++ `ctcss_squelch.h`）逐项一致，
+ * 否则界面上选 88.5 Hz、实际匹配的是别的音调。
+ */
+object CtcssTones {
+    /** 任意有效音调都放行（SDR++ `CTCSS_TONE_ANY`）。 */
+    const val ANY = -2
+
+    /** 没有检测到音调 / Decode Only（SDR++ `CTCSS_TONE_NONE`）。 */
+    const val NONE = -1
+
+    val HZ = floatArrayOf(
+        67.0f, 69.3f, 71.9f, 74.4f, 77.0f, 79.7f, 82.5f, 85.4f, 88.5f, 91.5f,
+        94.8f, 97.4f, 100.0f, 103.5f, 107.2f, 110.9f, 114.8f, 118.8f, 123.0f, 127.3f,
+        131.8f, 136.5f, 141.3f, 146.2f, 150.0f, 151.4f, 156.7f, 159.8f, 162.2f, 165.5f,
+        167.9f, 171.3f, 173.8f, 177.3f, 179.9f, 183.5f, 186.2f, 189.9f, 192.8f, 196.6f,
+        199.5f, 203.5f, 206.5f, 210.7f, 218.1f, 225.7f, 229.1f, 233.6f, 241.8f, 250.3f,
+        254.1f
+    )
+
+    val count: Int get() = HZ.size
+
+    /** 界面标签：整数音调不显示小数，避免 "100.0 Hz" 这种冗余。 */
+    fun label(index: Int): String = when (index) {
+        ANY -> "Any"
+        NONE -> "无"
+        in HZ.indices -> {
+            val hz = HZ[index]
+            if (hz == hz.toInt().toFloat()) "${hz.toInt()} Hz" else "%.1f Hz".format(hz)
+        }
+        else -> "无"
     }
 }

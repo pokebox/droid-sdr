@@ -122,6 +122,7 @@ import cn.pokebox.droidsdr.core.AudioEncoders
 import cn.pokebox.droidsdr.core.BandPlan
 import cn.pokebox.droidsdr.core.Bookmark
 import cn.pokebox.droidsdr.core.ConnectionState
+import cn.pokebox.droidsdr.core.CtcssTones
 import cn.pokebox.droidsdr.core.DemodMode
 import cn.pokebox.droidsdr.core.DeempMode
 import cn.pokebox.droidsdr.core.FreqFormat
@@ -138,6 +139,7 @@ import cn.pokebox.droidsdr.core.normalizeDb
 import cn.pokebox.droidsdr.core.VFO_COLORS
 import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.drawer.ChipRow
+import cn.pokebox.droidsdr.ui.drawer.ChipScrollRow
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.Dispatchers
@@ -752,58 +754,75 @@ fun VfoPanel(
                 )
             }
         }
-        // 静噪：与 SDR++ 一致，只有 IF 域的功率静噪（解调前整块判决）。
-        // 门限口径也是原版的 10*log10(平均幅度)，范围 -100..0 dB，-100 等于不静音。
-        val sqOn = vfo.rfSquelchDb > -100f
-        val squelchSummary = if (sqOn) "功率 ${FreqFormat.db(vfo.rfSquelchDb)}" else "关"
-        CollapsibleSection(
-            title = "静噪",
-            summary = squelchSummary,
-            alert = false,
-            active = sqOn,
-            defaultExpanded = false
-        ) {
-            // 功率静噪：与 SDR++ 完全一致 —— 解调前按输入块的平均幅度判决，
-            // 低于门限整块置零。上游只有一个静噪，没有音频域那一层。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        if (sqOn) {
-                            controller.setVfoRfSquelch(vfo.id, -100f)
-                        } else {
-                            val t = (vfo.rfLevelDb + 3f).coerceIn(-99f, 0f)
-                            controller.setVfoRfSquelch(vfo.id, t)
-                        }
-                    }
+        // 静噪：模式与 SDR++ 的 Squelch Mode 一一对应。
+        // 上游只有 IF 域的功率静噪与音频域的 CTCSS，没有我们以前那层"音频静噪"。
+        val sqMode = vfo.squelchMode
+        val sqAllowed = vfo.mode != DemodMode.CW && vfo.mode != DemodMode.RAW
+        val squelchSummary = when {
+            !sqAllowed -> "该模式不支持"
+            sqMode == 1 -> "功率 ${FreqFormat.db(vfo.rfSquelchDb)}"
+            sqMode == 2 -> "CTCSS ${CtcssTones.label(vfo.ctcssTone)}"
+            sqMode == 3 -> "CTCSS 解码 · ${CtcssTones.label(vfo.ctcssDetected)}"
+            else -> "关"
+        }
+        if (sqAllowed) {
+            CollapsibleSection(
+                title = "静噪",
+                summary = squelchSummary,
+                alert = false,
+                active = sqMode != 0,
+                defaultExpanded = false
             ) {
-                Switch(
-                    checked = sqOn,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
+                ChipRow(
+                    options = listOf(0, 1, 2, 3),
+                    current = sqMode,
+                    labelOf = { SQ_MODE_LABELS[it] },
+                    onSelect = { controller.setVfoSquelchMode(vfo.id, it) }
                 )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("功率静噪（解调前）", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                if (sqMode == 1) {
+                    Spacer(Modifier.height(6.dp))
+                    // 上游这个指标是 `10log10(平均幅度)`，量级只有 -20…0 dB（幅度 dB，
+                    // 不是功率 dB）：滑杆若照搬 -100…0，96% 的行程都在无效区，
+                    // 手机上最后几 dB 根本按不准，表现就是“拉到满也不静噪”。
+                    // 判决逻辑与量纲都不变，只把 UI 行程收到实际可用区间。
                     Text(
-                        "当前 ${FreqFormat.db(vfo.rfLevelDb)}" +
-                            if (sqOn) " · 门限 ${FreqFormat.db(vfo.rfSquelchDb)}" else " · 关闭",
+                        "当前 ${FreqFormat.db(vfo.rfLevelDb)}",
+                        style = SdrTheme.type.hint,
+                        color = SdrTheme.colors.textHint
+                    )
+                    ValueSlider(
+                        title = "门限",
+                        value = vfo.rfSquelchDb,
+                        range = -60f..0f,
+                        label = FreqFormat.db(vfo.rfSquelchDb),
+                        step = 0.5f,
+                        hint = "与 SDR++ 同口径：10*log10(平均幅度)，低于门限整块静音。",
+                        onChange = { controller.setVfoRfSquelch(vfo.id, it) }
+                    )
+                }
+                if (sqMode == 2 || sqMode == 3) {
+                    Spacer(Modifier.height(6.dp))
+                    // Any + 51 个标准音调；顺序与 native 的 ctcss_squelch.h 一致
+                    ChipScrollRow(
+                        options = listOf(CtcssTones.ANY) + CtcssTones.HZ.indices.toList(),
+                        current = if (sqMode == 3) CtcssTones.ANY else vfo.ctcssTone,
+                        enabled = sqMode == 2,
+                        labelOf = { CtcssTones.label(it) },
+                        onSelect = { controller.setVfoCtcssTone(vfo.id, it) }
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        when {
+                            sqMode == 3 -> "仅解码：检测到 ${CtcssTones.label(vfo.ctcssDetected)}"
+                            vfo.ctcssDetected == vfo.ctcssTone ->
+                                "检测到 ${CtcssTones.label(vfo.ctcssDetected)}，已放行"
+                            vfo.ctcssDetected == CtcssTones.NONE -> "未检测到音调，已静音"
+                            else -> "检测到 ${CtcssTones.label(vfo.ctcssDetected)}，与所选不符"
+                        },
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )
                 }
-            }
-            if (sqOn) {
-                ValueSlider(
-                    title = "门限",
-                    value = vfo.rfSquelchDb,
-                    range = -100f..0f,
-                    label = FreqFormat.db(vfo.rfSquelchDb),
-                    step = 0.5f,
-                    hint = "与 SDR++ 同口径：10*log10(平均幅度)，-100 dB 等于不静音。",
-                    onChange = { controller.setVfoRfSquelch(vfo.id, it) }
-                )
             }
         }
         // IF Noise Reduction：SDR++ 的 FM IF 降噪，只对 NFM/WFM 开放。
@@ -2657,6 +2676,9 @@ private val CTCSS_HZ = floatArrayOf(
 
 /** IF Noise Reduction 预设名，下标即 native 的 preset 值（对应上游 ifnrTaps 9/15/31）。 */
 private val IFNR_PRESETS = listOf("NOAA APT", "Voice", "Narrow Band")
+
+/** 静噪模式名，下标即 native 的 squelchMode（对应 SDR++ 的 SQUELCH_MODE_*）。 */
+private val SQ_MODE_LABELS = listOf("关", "功率", "CTCSS 静音", "CTCSS 解码")
 
 private fun ctcssLabel(idx: Int): String {
     if (idx <= 0) { return "关闭" }

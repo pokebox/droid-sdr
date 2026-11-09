@@ -421,7 +421,10 @@ class Settings(context: Context) {
                     colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1,
                     // 第 24 列起是 FM IF 降噪。旧快照没有这两列：关、预设 Voice。
                     ifNrOn = p.getOrNull(23)?.let { it == "1" } ?: false,
-                    ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1
+                    ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
+                    // 第 26 列起是静噪模式与 CTCSS 音调。旧快照：Off + 67.0 Hz（上游默认）。
+                    squelchMode = p.getOrNull(25)?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
+                    ctcssTone = p.getOrNull(26)?.toIntOrNull() ?: 0
                 )
             }
             .toList()
@@ -598,7 +601,8 @@ class Settings(context: Context) {
             "\u0001${if (it.nfmLowPass) 1 else 0}\u0001${it.agcAttackMs}" +
             "\u0001${it.agcDecayMs}\u0001${if (it.carrierAgc) 1 else 0}\u0001${it.cwToneHz}" +
             "\u0001${if (it.noiseBlanker) 1 else 0}\u0001${it.noiseBlankerLevel}\u0001${it.colorIndex}" +
-            "\u0001${if (it.ifNrOn) 1 else 0}\u0001${it.ifNrPreset}"
+            "\u0001${if (it.ifNrOn) 1 else 0}\u0001${it.ifNrPreset}" +
+            "\u0001${it.squelchMode}\u0001${it.ctcssTone}"
     }
 
     companion object {
