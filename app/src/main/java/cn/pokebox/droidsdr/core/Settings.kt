@@ -199,7 +199,7 @@ class Settings(context: Context) {
 
     /** 上次用过的射频静噪门限，新开的 VFO 继承。 */
     var lastRfSquelchDb: Float
-        get() = sp.getFloat("lastRfSquelchDb", -120f)
+        get() = sp.getFloat("lastRfSquelchDb", -100f)
         set(v) = sp.edit().putFloat("lastRfSquelchDb", v).apply()
 
     // ---- 发射（IQ 回放 + 对讲）----
@@ -393,7 +393,9 @@ class Settings(context: Context) {
                     bandwidthHz = p[2].toIntOrNull() ?: return@mapNotNull null,
                     volume = p[3].toFloatOrNull() ?: 0.7f,
                     squelchDb = p[4].toFloatOrNull() ?: -120f,
-                    rfSquelchDb = p[5].toFloatOrNull() ?: -120f,
+                    // 旧包门限口径是 dBFS（-120 表示关），新口径是上游的 -100..0；
+                    // 旧值一律夹到 -100，等于"跟着原版默认不静音"。
+                    rfSquelchDb = (p[5].toFloatOrNull() ?: -100f).coerceIn(-100f, 0f),
                     muted = p[6] == "1",
                     deemp = p[7] == "1",
                     stepHz = p[8].toLongOrNull() ?: 1_000L,
@@ -416,7 +418,10 @@ class Settings(context: Context) {
                     // 第 21 列起是噪声抑制与配色。旧快照没有这几列。
                     noiseBlanker = p.getOrNull(20)?.let { it == "1" } ?: false,
                     noiseBlankerLevel = p.getOrNull(21)?.toFloatOrNull() ?: 3f,
-                    colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1
+                    colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1,
+                    // 第 24 列起是 FM IF 降噪。旧快照没有这两列：关、预设 Voice。
+                    ifNrOn = p.getOrNull(23)?.let { it == "1" } ?: false,
+                    ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1
                 )
             }
             .toList()
@@ -592,7 +597,8 @@ class Settings(context: Context) {
             "\u0001${if (it.highPass) 1 else 0}\u0001${if (it.rds) 1 else 0}" +
             "\u0001${if (it.nfmLowPass) 1 else 0}\u0001${it.agcAttackMs}" +
             "\u0001${it.agcDecayMs}\u0001${if (it.carrierAgc) 1 else 0}\u0001${it.cwToneHz}" +
-            "\u0001${if (it.noiseBlanker) 1 else 0}\u0001${it.noiseBlankerLevel}\u0001${it.colorIndex}"
+            "\u0001${if (it.noiseBlanker) 1 else 0}\u0001${it.noiseBlankerLevel}\u0001${it.colorIndex}" +
+            "\u0001${if (it.ifNrOn) 1 else 0}\u0001${it.ifNrPreset}"
     }
 
     companion object {

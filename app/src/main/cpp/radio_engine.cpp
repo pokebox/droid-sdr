@@ -357,55 +357,39 @@ private:
 };
 
 /**
- * 射频静噪（功率静噪）。对应上游 `dsp/noise_reduction/power_squelch.h`，
- * 但上游那个文件自己标着 "TODO: Rewrite better!!!!!"，有两处必须补：
+ * 功率静噪。**逐行对齐上游** `dsp/noise_reduction/power_squelch.h`：
  *
- * 1. 上游用 `10*log10(平均幅度)` 当门限，刻度既不是 dBFS 也不是 dBm，没法在界面上讲清楚。
- *    这里改成 `10*log10(均方)` = **通道功率 dBFS**，与界面其它电平同一套刻度。
- * 2. 上游是硬切（整块置零/整块通过），门限附近会"咔咔"响。这里加渐变保持：
- *    打开快（0.5）、关闭慢（0.08），听感接近对讲机的静噪尾音。
+ *   volk_32fc_magnitude_32f(mag, in, count);   // 逐样本取模
+ *   sum = 平均幅度;
+ *   if (10*log10f(sum) >= level) 原样输出 else 整块写 0;
  *
- * 关掉时（门限 <= -119）依然统计电平，界面上要一直能看到当前信号强度。
+ * 位置也一样：接在通道滤波器之后、解调之前，按块判决，没有回差、没有平滑、
+ * 没有渐变门。之前这里做过三处"改良"（dBFS 归一化、拿频谱 bin 当电平、
+ * 6 dB 回差 + 渐变门），听感更稳但开关特性和门限刻度和原版都对不上，
+ * 现在全部去掉，只保留上游那一份逻辑。
+ *
+ * 电平口径同样是 `10*log10(平均幅度)`（不是 20*log10），范围 -100..0 dB。
  */
 class PowerSquelch : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::complex_t>;
 
 public:
+    /** 上游 radio_module.h 的 MIN_SQUELCH / MAX_SQUELCH。 */
+    static constexpr float MIN_LEVEL = -100.0f;
+    static constexpr float MAX_LEVEL = 0.0f;
+
     void init(dsp::stream<dsp::complex_t>* in) { base_type::init(in); }
 
-    void setThreshold(float db) { _threshold.store(db); }
-
-    /** 时域功率口径的归一化（带宽/bin 宽），外部电平不可用时才用它。 */
-    void setNormDb(float db) { _normDb.store(db); }
-
-    /**
-     * 用频谱上该频点的 bin 幅度作为静噪电平。
-     *
-     * 时域统计（通道均方功率）会被三件事污染：本振泄漏、带内噪声、滤波器增益，
-     * 实测能算出比频谱高七十多 dB 的值。频谱本身已经把窗、归一化、dBFS 口径
-     * 都算好了，直接取那个 bin 的读数，界面上写多少门限就按多少判，不会对不上。
-     * 每帧 FFT 下发一次（默认 20 Hz），静噪响应延迟约 50 ms，听感无差别。
-     */
-    void setExternalLevel(float db) {
-        if (!std::isfinite(db)) { return; }
-        // 静噪只看慢包络：FFT 每帧的单个 bin 会随噪声抖动几 dB，直接拿瞬时值
-        // 和门限比较，在临界点就会一帧开、一帧关（听感是持续“噗噗”断续）。
-        // 20 fps 下 0.10 的系数约 500 ms 时间常数，比语音音节慢、比慢衰落快。
-        const float clamped = std::max(-140.0f, std::min(10.0f, db));
-        if (!_hasExt.load()) {
-            _extDb.store(clamped);
-            _hasExt.store(true);
-        } else {
-            const float prev = _extDb.load();
-            _extDb.store(prev + (clamped - prev) * 0.10f);
-        }
+    void setThreshold(float db) {
+        _level.store(std::max(MIN_LEVEL, std::min(MAX_LEVEL, db)));
     }
 
-    float level() const {
-        return _hasExt.load() ? _extDb.load() : _levelDb.load();
-    }
+    /** 最近一块的判决电平（dB，10*log10(平均幅度)），界面直接显示它。 */
+    float level() const { return _levelDb.load(std::memory_order_relaxed); }
 
-    /** 开关状态变化次数，只用于诊断“临界点是否在抖”。 */
+    bool isOpen() const { return _open.load(std::memory_order_relaxed); }
+
+    /** 开关状态变化次数，仅用于诊断临界点是否在抖。 */
     uint32_t transitions() const { return _transitions.load(std::memory_order_relaxed); }
 
     int run() override {
@@ -415,78 +399,23 @@ public:
         const dsp::complex_t* in = base_type::_in->readBuf;
         dsp::complex_t* dst = base_type::out.writeBuf;
 
-        // 先减掉 I/Q 均值再算功率：HackRF 的 LO 泄漏在通道中心是一根很强的
-        // 零频尖峰，均方功率会被它主导——实测把电平顶到 -4 dB，而频谱上
-        // 真实信号才 -46 dB，于是「电平-6」算出来恒等于 -10，看起来像"门限顶死"。
-        // 减去均值等价于在频域抠掉 0 Hz bin，物理上就是"不把本振泄漏当成信号"。
-        float meanRe = 0.0f;
-        float meanIm = 0.0f;
+        float sum = 0.0f;
         for (int i = 0; i < count; i++) {
-            meanRe += in[i].re;
-            meanIm += in[i].im;
+            sum += sqrtf(in[i].re * in[i].re + in[i].im * in[i].im);
         }
-        meanRe /= (float)count;
-        meanIm /= (float)count;
+        sum /= (float)count;
+        const float db = 10.0f * log10f(sum + 1e-12f);
+        _levelDb.store(db, std::memory_order_relaxed);
 
-        float acc = 0.0f;
-        for (int i = 0; i < count; i++) {
-            const float re = in[i].re - meanRe;
-            const float im = in[i].im - meanIm;
-            acc += re * re + im * im;
-        }
-        const float power = acc / (float)count;
-        // 换成与频谱同口径的"单 bin 幅度"
-        const float db = 10.0f * log10f(power + 1e-12f) - _normDb.load();
-
-        // 电平做一阶平滑，界面上的数字才不跳。
-        // 必须先钳制：输入偶发异常（NaN / inf / 越界样本）时 db 会飙到几百 dB，
-        // 平滑值一旦被拉上去就再也降不回来 —— 界面表现为"越跑越高"，
-        // 而且**瞬时值大于门限**会让静噪永久放行（门限看上去完全无效）。
-        if (std::isfinite(db)) {
-            const float clamped = std::max(-140.0f, std::min(10.0f, db));
-            const float prev = _levelDb.load();
-            _levelDb.store(prev + (clamped - prev) * 0.35f);
-        }
-
-        const float thr = _threshold.load();
-        // 判门限用**界面显示的那个数**：
-        // - 有外部电平时（每帧 FFT 下发的该频点 bin 幅度），它就是频谱上的读数；
-        // - 没有时退回时域功率的平滑值。
-        // 绝不能拿当帧瞬时值判：单帧尖峰会顶开一帧（听感"咔哒"漏音），
-        // 更糟的是界面写着 -46 却按 +342 在判，门限怎么调都无效。
-        const float level = _hasExt.load() ? _extDb.load() : _levelDb.load();
-        const bool wasOpenState = _open.load();
-        // 开/关使用不同门限（6 dB 回差），而不是同一个阈值反复穿越：
-        // 已开时跌到 thr-6 才关，已关时升到 thr+6 才开。真机在临界点实测：
-        // 3 dB 回差下 20 秒仍会有 4~5 次状态翻转（噪声 + 慢衰落），听感是断续；
-        // 6 dB 留出完整语音动态余量，代价只是弱信号要多 3 dB 才重新打开。
-        bool open;
-        if (thr <= -119.0f) {
-            open = true;
-        } else {
-            const bool wasOpen = _open.load();
-            open = wasOpen ? (level > thr - 6.0f) : (level > thr + 6.0f);
-        }
-        _open.store(open);
-        if (open != wasOpenState) {
+        const bool open = db >= _level.load(std::memory_order_relaxed);
+        if (_open.exchange(open, std::memory_order_relaxed) != open) {
             _transitions.fetch_add(1, std::memory_order_relaxed);
         }
 
-        float g = _gate.load();
-        g += ((open ? 1.0f : 0.0f) - g) * (open ? 0.5f : 0.08f);
-        if (g < 0.002f) { g = 0.0f; }
-        if (g > 0.998f) { g = 1.0f; }
-        _gate.store(g);
-
-        if (g >= 1.0f) {
-            memcpy(dst, in, sizeof(dsp::complex_t) * count);
-        } else if (g <= 0.0f) {
-            memset(dst, 0, sizeof(dsp::complex_t) * count);
+        if (open) {
+            memcpy(dst, in, sizeof(dsp::complex_t) * (size_t)count);
         } else {
-            for (int i = 0; i < count; i++) {
-                dst[i].re = in[i].re * g;
-                dst[i].im = in[i].im * g;
-            }
+            memset(dst, 0, sizeof(dsp::complex_t) * (size_t)count);
         }
 
         base_type::_in->flush();
@@ -495,15 +424,173 @@ public:
     }
 
 private:
-    std::atomic<float> _threshold{-120.0f};
-    std::atomic<float> _normDb{0.0f};
+    std::atomic<float> _level{MIN_LEVEL};
     std::atomic<float> _levelDb{-140.0f};
-    // 外部电平（频谱该频点 bin 幅度）。有它就以它为准，时域统计只做兜底。
-    std::atomic<float> _extDb{-140.0f};
-    std::atomic<bool> _hasExt{false};
-    std::atomic<float> _gate{1.0f};
     std::atomic<bool> _open{true};
     std::atomic<uint32_t> _transitions{0};
+};
+
+/**
+ * FM IF 噪声抑制。**逐行对齐上游** `dsp/noise_reduction/fm_if.h`：
+ *
+ * 每个输入样本取最近 bins 个样本、乘 Nuttall 窗、做 FFT，只保留幅度最大的
+ * 那一个 bin，其余清零后逆变换，取中心样本作为输出。效果是"每时每刻只放行
+ * 最强的那根谱线"——弱信号和噪声被压掉，语音仍然连得上。
+ *
+ * 上游用 fftw，支持任意 N（预设 9/15/31/32）；这里用 radix-2 FFT，
+ * 所以 N 取最近的 2 的幂（8/16/32/32），窗长与等效带宽差不到 10%。
+ *
+ * 只保留一个 bin 后，逆变换在 m=N/2 处就是 X[k]*(-1)^k（FFTW 逆变换不归一化），
+ * 因此不需要真的做 IFFT：算出 X[k] 取最大幅度再乘个符号即可。
+ */
+class FmIfNr : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
+    using base_type = dsp::Processor<dsp::complex_t, dsp::complex_t>;
+
+public:
+    void init(dsp::stream<dsp::complex_t>* in, int bins) {
+        _bins = std::max(4, bins);
+        _n = nextPow2(_bins);
+        buildTables();
+        base_type::init(in);
+    }
+
+    /** 上游 setBins：在块边界重建（上游同样是 tempStop / 重建 / tempStart）。 */
+    void setBins(int bins) {
+        if (bins != _pending.load(std::memory_order_relaxed)) {
+            _pending.store(std::max(4, bins), std::memory_order_relaxed);
+        }
+    }
+
+    int bins() const { return _bins; }
+
+    int run() override {
+        int count = base_type::_in->read();
+        if (count < 0) { return -1; }
+
+        const int pend = _pending.load(std::memory_order_relaxed);
+        if (pend != _bins) {
+            _bins = pend;
+            _n = nextPow2(_bins);
+            buildTables();
+        }
+
+        const dsp::complex_t* in = base_type::_in->readBuf;
+        dsp::complex_t* dst = base_type::out.writeBuf;
+
+        for (int i = 0; i < count; i++) {
+            _hist[_pos] = in[i];
+            if (++_pos == _n) { _pos = 0; }
+
+            // 按时间顺序（最旧 → 最新）加窗
+            int idx = _pos;
+            for (int j = 0; j < _n; j++) {
+                const dsp::complex_t s = _hist[idx];
+                _re[j] = s.re * _win[j];
+                _im[j] = s.im * _win[j];
+                if (++idx == _n) { idx = 0; }
+            }
+
+            fft();
+
+            int best = 0;
+            float bestAmp = -1.0f;
+            for (int k = 0; k < _n; k++) {
+                const float a = _re[k] * _re[k] + _im[k] * _im[k];
+                if (a > bestAmp) { bestAmp = a; best = k; }
+            }
+
+            // 逆变换取 m = N/2：e^{+j2πk(N/2)/N} = (-1)^k
+            const float sign = (best & 1) ? -1.0f : 1.0f;
+            dst[i].re = _re[best] * sign;
+            dst[i].im = _im[best] * sign;
+        }
+
+        base_type::_in->flush();
+        if (!base_type::out.swap(count)) { return -1; }
+        return count;
+    }
+
+private:
+    static int nextPow2(int v) {
+        int n = 4;
+        while (n < v && n < 256) { n <<= 1; }
+        return n;
+    }
+
+    void buildTables() {
+        _win.resize(_n);
+        // 上游：window::nuttall(i, _bins - 1)，系数与 dsp/window/cosine.h 一致
+        const double denom = (double)std::max(1, _n - 1);
+        for (int i = 0; i < _n; i++) {
+            const double x = 2.0 * PI_D * (double)i / denom;
+            _win[i] = (float)(0.355768 - 0.487396 * cos(x)
+                              + 0.144232 * cos(2.0 * x) - 0.012604 * cos(3.0 * x));
+        }
+
+        _rev.resize(_n);
+        int bits = 0;
+        while ((1 << bits) < _n) { bits++; }
+        for (int i = 0; i < _n; i++) {
+            int r = 0;
+            for (int b = 0; b < bits; b++) {
+                if (i & (1 << b)) { r |= 1 << (bits - 1 - b); }
+            }
+            _rev[i] = r;
+        }
+
+        _twRe.resize(_n / 2);
+        _twIm.resize(_n / 2);
+        for (int i = 0; i < _n / 2; i++) {
+            const double a = -2.0 * PI_D * (double)i / (double)_n;
+            _twRe[i] = (float)cos(a);
+            _twIm[i] = (float)sin(a);
+        }
+
+        _re.assign(_n, 0.0f);
+        _im.assign(_n, 0.0f);
+        _hist.assign(_n, dsp::complex_t{0.0f, 0.0f});
+        _pos = 0;
+    }
+
+    /** 就地 radix-2 FFT，**不做归一化**（与 FFTW_FORWARD 一致）。 */
+    void fft() {
+        const int n = _n;
+        for (int i = 0; i < n; i++) {
+            const int s = _rev[i];
+            if (s > i) {
+                std::swap(_re[i], _re[s]);
+                std::swap(_im[i], _im[s]);
+            }
+        }
+        for (int len = 2; len <= n; len <<= 1) {
+            const int half = len >> 1;
+            const int step = n / len;
+            for (int i = 0; i < n; i += len) {
+                for (int k = 0; k < half; k++) {
+                    const float wr = _twRe[k * step];
+                    const float wi = _twIm[k * step];
+                    const int a = i + k;
+                    const int b = a + half;
+                    const float tr = _re[b] * wr - _im[b] * wi;
+                    const float ti = _re[b] * wi + _im[b] * wr;
+                    _re[b] = _re[a] - tr;
+                    _im[b] = _im[a] - ti;
+                    _re[a] += tr;
+                    _im[a] += ti;
+                }
+            }
+        }
+    }
+
+    int _bins = 15;
+    int _n = 16;
+    int _pos = 0;
+    std::atomic<int> _pending{15};
+    std::vector<float> _win;
+    std::vector<float> _twRe, _twIm;
+    std::vector<int> _rev;
+    std::vector<float> _re, _im;
+    std::vector<dsp::complex_t> _hist;
 };
 
 /**
@@ -620,6 +707,20 @@ double vfoCenterOffset(const VfoParams& p, double bw, double center) {
     return off;
 }
 
+/**
+ * IF Noise Reduction 预设 → 上游 `ifnrTaps`（bins 数）。
+ * 0=NOAA APT 9，1=Voice 15，2=Narrow Band 31，其它（WFM 固定）Broadcast 32。
+ */
+int ifNrBinsForPreset(int preset) {
+    switch (preset) {
+        case 0: return 9;
+        case 2: return 31;
+        case 3: return 32;
+        case 1:
+        default: return 15;
+    }
+}
+
 }  // namespace
 
 /** 单条 VFO 链。成员顺序即创建顺序，析构自动逆序释放。 */
@@ -631,11 +732,13 @@ struct Engine::Vfo {
 
     dsp::channel::RxVFO* rx = nullptr;
     PowerSquelch* squelch = nullptr;
-    /**
-     * 噪声抑制。上游有 `dsp/noise_reduction/noise_blanker.h` 但这个版本**没有任何解调器在用**
-     * （grep 不到引用），等于死代码；这里把它接在静噪之后、解调之前，位置与 AM/SSB 的
-     * 传统做法一致：脉冲在进解调器之前就该被削掉，否则会经 AGC 拖出一长串尾巴。
-     */
+    /** FM IF 降噪（仅 NFM/WFM 且开启时存在），接在静噪之后、解调之前。 */
+    FmIfNr* fmnr = nullptr;
+/**
+ * 噪声抑制。上游有 `dsp/noise_reduction/noise_blanker.h` 但这个版本**没有任何解调器在用**
+ * （grep 不到引用），等于死代码。这里按上游 IF 链的排布把它放在静噪**之前**：
+ * 脉冲在进静噪判决前就该被削掉，否则一个尖峰会顶开整块静噪。
+ */
     dsp::noise_reduction::NoiseBlanker* blanker = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
     // ---- RDS 支路（仅 WFM 且开启 RDS 时存在）----
@@ -669,10 +772,6 @@ struct Engine::Vfo {
     std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
     std::atomic<bool> sawAudio{false};
     std::atomic<bool> muteSeen{false};
-    /** 音频静噪的开关状态；配合 2 dB 回差，避免阈值附近逐块通断。 */
-    bool audioSqOpen = true;
-    std::atomic<uint32_t> audioSqTransitions{0};
-    float gate = 1.0f;
 
     void destroy() {
         // 停止顺序有讲究：BroadcastFM 会往 rdsOut 里写，而 rdsOut **没有**注册成
@@ -689,6 +788,7 @@ struct Engine::Vfo {
         if (deemp) { deemp->stop(); }
         if (hpf) { hpf->stop(); }
         if (afResamp) { afResamp->stop(); }
+        if (fmnr) { fmnr->stop(); }
 
         // 释放顺序反过来：下游先删，免得它的 _in 指向已经释放的流
         if (sink) { delete sink; sink = nullptr; }
@@ -710,10 +810,11 @@ struct Engine::Vfo {
         if (hpf) { delete hpf; hpf = nullptr; }
         if (afResamp) { delete afResamp; afResamp = nullptr; }
         if (demod) { delete demod; demod = nullptr; }
-        // 顺序必须从下游往上游拆：blanker 的输入是 squelch.out，
-        // 先删 squelch 会留下一个仍在跑的 blanker 去读已释放的流（use-after-free）。
-        if (blanker) { blanker->stop(); delete blanker; blanker = nullptr; }
+        // 顺序必须从下游往上游拆：IF 链是 blanker → squelch → fmnr → demod，
+        // 先删上游会留下仍在跑的下游去读已释放的流（use-after-free）。
+        if (fmnr) { fmnr->stop(); delete fmnr; fmnr = nullptr; }
         if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
+        if (blanker) { blanker->stop(); delete blanker; blanker = nullptr; }
         if (rx) { rx->stop(); delete rx; rx = nullptr; }
         dsp::taps::free(hpfTaps);
     }
@@ -881,9 +982,6 @@ void Engine::setDecimation(int ratio) {
             v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
         }
     }
-    // 注意：refreshSquelchNorm() 自己会锁 _vfoMtx，必须**出了上面那个作用域**再调，
-    // 否则非递归锁自锁（第一版就是这么写的，主机测试直接挂死在这里）。
-    refreshSquelchNorm();
     LOGI("decimation=%d (effective %.0f Hz)", r, eff);
 }
 
@@ -924,7 +1022,6 @@ void Engine::setFftSize(int n) {
      * 真正的重配放在 publishFft（worker）里，由它发现目标值变了再切换。
      */
     _fftSize.store(p);
-    refreshSquelchNorm();
 }
 
 void Engine::setFftRate(int hz) {
@@ -1163,7 +1260,6 @@ void Engine::fftLoop() {
         q.fftBusy.store(false);
 
         // 静噪取这一帧的 bin 电平（上游也是在 FFT 之后做的）
-        applyFftSquelchLevels();
 
     // 每 2 秒打一行诊断：出问题时（没声音/卡）先看这里
     static std::atomic<int> dbg{0};
@@ -1186,7 +1282,10 @@ void Engine::fftLoop() {
         }
         uint64_t aproduced = 0;
         uint32_t sqCount = 0;
-        uint32_t asqCount = 0;
+        int ifnrBins = 0;
+        float sqLevel = -140.0f;
+        float sqThr = -100.0f;
+        bool sqOpen = true;
         int afill = 0;
         int afillSpread = 0;
         {
@@ -1196,7 +1295,12 @@ void Engine::fftLoop() {
                 aproduced = _vfos[0]->audio.pushed;
                 afill = _vfos[0]->audio.fill;
                 sqCount = _vfos[0]->squelch ? _vfos[0]->squelch->transitions() : 0;
-                asqCount = _vfos[0]->audioSqTransitions.load();
+                ifnrBins = _vfos[0]->fmnr ? _vfos[0]->fmnr->bins() : 0;
+                if (_vfos[0]->squelch) {
+                    sqLevel = _vfos[0]->squelch->level();
+                    sqThr = _vfos[0]->p.rfSquelchDb;
+                    sqOpen = _vfos[0]->squelch->isOpen();
+                }
                 // 各链积压差：混音按帧序号对齐后它不影响相位，但能看出哪条链跟不上
                 int fmin = INT_MAX;
                 int fmax = 0;
@@ -1205,10 +1309,10 @@ void Engine::fftLoop() {
             }
         }
         LOGI("status: center=%.0f sr=%.0f fft=%d vfos=%d vfo0=%.0f(off %.0f) q=%d drop=%llu "
-             "idle=%d afill=%d spread=%d aframes=%llu sq=%u asq=%u",
+             "idle=%d afill=%d spread=%d aframes=%llu sq=%u ifnr=%d sqlvl=%.1f sqthr=%.1f sqopen=%d",
              _center.load(), _effSr.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
              (unsigned long long)dropped, _audioUnderruns.load(), afill, afillSpread,
-             (unsigned long long)aproduced, sqCount, asqCount);
+             (unsigned long long)aproduced, sqCount, ifnrBins, sqLevel, sqThr, sqOpen ? 1 : 0);
         // 每条通道的 (模式, 带宽) 一起打出来：出"两种声音叠在一起"这类问题时，
         // 先看这里是一条通道还是两条，以及带宽是不是顶到了会旁路滤波器的值。
         {
@@ -1225,72 +1329,6 @@ void Engine::fftLoop() {
         }
     }
 }
-}
-
-void Engine::applyFftSquelchLevels() {
-    struct Target {
-        PowerSquelch* sq;
-        double hz;
-        double bw;
-        int mode;
-    };
-    std::vector<Target> targets;
-    {
-        std::lock_guard<std::mutex> lk(_vfoMtx);
-        targets.reserve(_vfos.size());
-        for (auto& v : _vfos) {
-            if (v->squelch) {
-                targets.push_back({v->squelch, v->p.freqHz, v->p.bandwidthHz, v->p.mode});
-            }
-        }
-    }
-    if (targets.empty()) { return; }
-
-    std::vector<float> spec;
-    {
-        std::lock_guard<std::mutex> lk(_fftMtx);
-        // 每帧 16 KB（4096 float）拷贝，20 fps 下 320 KB/s，可忽略；
-        // 拷贝出来是为了不在持锁期间做下面的循环
-        spec = _fftOut;
-    }
-    const int n = (int)spec.size();
-    const double sr = _effSr.load();
-    if (n <= 0 || sr <= 0.0) { return; }
-    const double center = _center.load();
-
-    for (auto& t : targets) {
-        // VFO 的 hz 是“调谐参考点”：SSB 在边沿，而通道功率中心要往里偏半个带宽。
-        // 用参考点当中心会把一半功率算到另一侧，USB/LSB 的静噪门限尤其不准。
-        double channelCenter = t.hz;
-        if (t.mode == DEMOD_USB) { channelCenter += t.bw / 2.0; }
-        else if (t.mode == DEMOD_LSB) { channelCenter -= t.bw / 2.0; }
-        // fftshift 之后索引 n/2 对应 0 Hz（硬件中心频率）
-        const double rel = (channelCenter - center) / sr;
-        const int centerBin = (int)std::llround(rel * (double)n) + n / 2;
-        if (centerBin < 0 || centerBin >= n) {
-            t.sq->setExternalLevel(-140.0f);
-            continue;
-        }
-        // 按**通道带宽内的平均功率**判决，而不是只看中心一个 bin：
-        // 1) 这才是“功率静噪”的物理口径；
-        // 2) 信号偏离 bin 中心或窄带信号在 bin 间移动时，单 bin 读数会忽高忽低；
-        // 3) 平均后随机噪声的帧间方差也小得多，临界点不会频繁通断。
-        // dB 先还原成功率再平均，避免把几个深衰落 bin 的 dB 直接平均后偏高。
-        const int halfBins = std::max(1, (int)std::llround(
-                (t.bw / std::max(1.0, sr / (double)n)) / 2.0));
-        const int lo = std::max(0, centerBin - halfBins);
-        const int hi = std::min(n - 1, centerBin + halfBins);
-        double power = 0.0;
-        int used = 0;
-        for (int b = lo; b <= hi; b++) {
-            power += std::pow(10.0, (double)spec[b] / 10.0);
-            used++;
-        }
-        const float level = used > 0
-                ? (float)(10.0 * std::log10(power / used + 1e-14))
-                : -140.0f;
-        t.sq->setExternalLevel(level);
-    }
 }
 
 int Engine::readFft(float* out, int maxLen) {
@@ -1367,12 +1405,33 @@ void Engine::rebuildVfo(Vfo* v) {
     v->rx = new dsp::channel::RxVFO();
     v->rx->init(&v->in, sr, ifRate, bw, offset);
 
-    // 射频静噪接在 RxVFO 之后、解调之前（与上游 radio 模块的 IF 链位置一致）
+    // IF 链顺序与上游 radio_module.h 完全一致：
+    //   NoiseBlanker → PowerSquelch → FMIF Noise Reduction → 解调
+    dsp::stream<dsp::complex_t>* ifOut = &v->rx->out;
+
+    if (v->p.noiseBlanker) {
+        // 一阶包络跟随器的系数：1/1000 样本的时间常数（50 kHz IF 下约 20 ms），
+        // 够慢到不被单个脉冲带走、够快到能跟住语音包络。
+        v->blanker = new dsp::noise_reduction::NoiseBlanker();
+        v->blanker->init(nullptr, 0.001, (double)v->p.noiseBlankerLevel);
+        v->blanker->setInput(ifOut);
+        ifOut = &v->blanker->out;
+    }
+
     v->squelch = new PowerSquelch();
-    v->squelch->init(nullptr);
-    v->squelch->setInput(&v->rx->out);
+    v->squelch->init(ifOut);
     v->squelch->setThreshold(v->p.rfSquelchDb);
-    v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz));
+    ifOut = &v->squelch->out;
+
+    // FM IF 降噪只对 NFM/WFM 开放（上游 getFMIFNRAllowed）；NFM 用用户选的预设，
+    // 其余模式固定 Broadcast(32)，与上游 selectDemod 的写法一致。
+    const bool ifnrAllowed = (v->p.mode == DEMOD_NFM || v->p.mode == DEMOD_WFM);
+    if (ifnrAllowed && v->p.ifNrOn) {
+        const int bins = (v->p.mode == DEMOD_NFM) ? ifNrBinsForPreset(v->p.ifNrPreset) : 32;
+        v->fmnr = new FmIfNr();
+        v->fmnr->init(ifOut, bins);
+        ifOut = &v->fmnr->out;
+    }
 
     switch (v->p.mode) {
         case DEMOD_WFM: {
@@ -1426,16 +1485,7 @@ void Engine::rebuildVfo(Vfo* v) {
             v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, v->p.nfmLowPass);
             break;
     }
-    if (v->p.noiseBlanker) {
-        // 一阶包络跟随器的系数：1/1000 样本的时常数（50 kHz IF 下约 20 ms），
-        // 够慢到不被单个脉冲带走、够快到能跟住语音包络。
-        v->blanker = new dsp::noise_reduction::NoiseBlanker();
-        v->blanker->init(nullptr, 0.001, (double)v->p.noiseBlankerLevel);
-        v->blanker->setInput(&v->squelch->out);
-        v->demod->setInput(&v->blanker->out);
-    } else {
-        v->demod->setInput(&v->squelch->out);
-    }
+    v->demod->setInput(ifOut);
 
     // ---- RDS 支路 ----
     // 必须在 demod->start() 之前建好，并且一定要有消费者：
@@ -1473,11 +1523,11 @@ void Engine::rebuildVfo(Vfo* v) {
     v->sink->init(&v->deemp->out, sinkHandler, v);
     v->sink->setInput(&v->deemp->out);
 
+    // 启动顺序必须与 IF 链一致：上游 block 先起，下游才有人喂数据。
     v->rx->start();
-    v->squelch->start();
-    // blanker 必须 start，否则它不消费输入、下游解调永远拿不到数据
-    // （表现为"一开噪声抑制就没声音"，aframes 冻结）。
     if (v->blanker) { v->blanker->start(); }
+    v->squelch->start();
+    if (v->fmnr) { v->fmnr->start(); }
     v->demod->start();
     if (v->rdsDemod) { v->rdsDemod->start(); }
     if (v->rdsSink) { v->rdsSink->start(); }
@@ -1490,7 +1540,6 @@ void Engine::rebuildVfo(Vfo* v) {
     // 否则切完模式还能听到上一段（最多 0.5 s），像是两条链在同时出声。
     v->audio.flushRing(_audioClock);
     v->delay.flush();
-    v->gate = 1.0f;   // 静噪增益归位，别把上一段的渐变带过来
 }
 
 void Engine::setVfoFreq(int id, double hz) {
@@ -1692,24 +1741,6 @@ int Engine::vfoRecordPull(int id, int16_t* out, int maxFrames) {
     return tapPull(id, TAP_RECORD, out, maxFrames);
 }
 
-/**
- * 通道带宽 ÷ FFT bin 宽度，取 10log10。射频静噪用它把"通道总功率"
- * 换算成和频谱同口径的"单 bin 幅度"，否则门限和频谱永远对不上。
- */
-float Engine::squelchNormDb(double bandwidthHz) const {
-    const double sr = _effSr.load();
-    const double binHz = sr / (double)std::max(1, _fftSize.load());
-    const double n = bandwidthHz / std::max(1.0, binHz);
-    return (float)(10.0 * log10(std::max(1.0, n)));
-}
-
-void Engine::refreshSquelchNorm() {
-    std::lock_guard<std::mutex> lk(_vfoMtx);
-    for (auto& v : _vfos) {
-        if (v->squelch) { v->squelch->setNormDb(squelchNormDb(v->p.bandwidthHz)); }
-    }
-}
-
 void Engine::setVfoNoiseBlanker(int id, bool on, float level) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -1744,11 +1775,38 @@ void Engine::setVfoDelay(int id, int ms) {
 }
 
 void Engine::setVfoRfSquelch(int id, float db) {
+    const float level = std::max(PowerSquelch::MIN_LEVEL, std::min(PowerSquelch::MAX_LEVEL, db));
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
-        v->p.rfSquelchDb = db;
-        if (v->squelch) { v->squelch->setThreshold(db); }
+        v->p.rfSquelchDb = level;
+        if (v->squelch) { v->squelch->setThreshold(level); }
+        return;
+    }
+}
+
+void Engine::setVfoIfNr(int id, bool on, int preset) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        // 只在 NFM/WFM 上生效；预设对非 NFM 无意义（上游固定 Broadcast 32）
+        if (v->p.mode != DEMOD_NFM && v->p.mode != DEMOD_WFM) { return; }
+        const bool changed = (v->p.ifNrOn != on) ||
+                             (preset != v->p.ifNrPreset && v->p.mode == DEMOD_NFM);
+        v->p.ifNrOn = on;
+        if (v->p.mode == DEMOD_NFM) { v->p.ifNrPreset = preset; }
+        if (!changed) { return; }
+        if (v->fmnr) {
+            // 只是换预设：块会自己在下一个块边界重建，不必重连整条链
+            if (on) {
+                v->fmnr->setBins(v->p.mode == DEMOD_NFM
+                        ? ifNrBinsForPreset(v->p.ifNrPreset) : 32);
+            } else {
+                rebuildVfo(v.get());
+            }
+        } else if (on) {
+            rebuildVfo(v.get());
+        }
         return;
     }
 }
@@ -2020,33 +2078,11 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         LOGI("vfo %d: 首次解调出音频 (%.1f dBFS)", v->id, db);
     }
 
-    // 音频静噪：门限以下把音频压掉，用增益渐变代替硬切（硬切会有"啪"声）。
-    // 判决用已经平滑过的 rawLevelDb，并加 2 dB 回差 —— 拿当前块的瞬时 RMS
-    // 直接比门限时，语音尾音/噪声会在临界点每几十毫秒开关一次，听感就是断续。
-    const float sqThr = v->p.squelchDb;
-    bool open;
-    if (sqThr <= -119.0f) {
-        open = true;
-    } else {
-        const float gateLevel = v->rawLevelDb.load();
-        open = v->audioSqOpen ? (gateLevel > sqThr - 2.0f) : (gateLevel > sqThr + 2.0f);
-    }
-    if (open != v->audioSqOpen) {
-        v->audioSqTransitions.fetch_add(1, std::memory_order_relaxed);
-    }
-    v->audioSqOpen = open;
-    float target = open ? 1.0f : 0.0f;
-    float gate = v->gate + (target - v->gate) * 0.15f;
-    if (gate < 0.0005f) { gate = 0.0f; }
-    v->gate = gate;
-
-    // 先把静噪之后的样本归一化出来：录制与播放都从这里取
+    // 上游没有音频域静噪：静噪在 IF 链上做（PowerSquelch 直接整块置零），
+    // 这里不能再加一级门控——多一层就多一套门限/回差，行为必然与原版不同。
     static thread_local std::vector<dsp::stereo_t> norm;
     norm.resize((size_t)count);
-    for (int i = 0; i < count; i++) {
-        norm[i].l = data[i].l * gate;
-        norm[i].r = data[i].r * gate;
-    }
+    memcpy(norm.data(), data, sizeof(dsp::stereo_t) * (size_t)count);
 
     // ---- 录制抽头 ----
     // 位置：静噪之后、音量与静音之前。

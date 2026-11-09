@@ -137,6 +137,7 @@ import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.normalizeDb
 import cn.pokebox.droidsdr.core.VFO_COLORS
 import cn.pokebox.droidsdr.core.vfoColorOf
+import cn.pokebox.droidsdr.ui.drawer.ChipRow
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.Dispatchers
@@ -751,109 +752,78 @@ fun VfoPanel(
                 )
             }
         }
-        // 静噪默认折叠：它是"信号不好才调"的参数，常开的两个开关 + 两个滑块
-        // 会把音量与去加重挤到看不见。折叠头上的摘要已经能看出开没开、门限多少。
-        val rfSqOn = vfo.rfSquelchDb > -119f
-        val audioSqOn = vfo.squelchDb > -119f
-        val squelchSummary = when {
-            !rfSqOn && !audioSqOn -> "关"
-            rfSqOn && audioSqOn -> "射频 ${FreqFormat.db(vfo.rfSquelchDb)} · 音频 ${FreqFormat.db(vfo.squelchDb)}"
-            rfSqOn -> "射频 ${FreqFormat.db(vfo.rfSquelchDb)}"
-            else -> "音频 ${FreqFormat.db(vfo.squelchDb)}"
-        }
+        // 静噪：与 SDR++ 一致，只有 IF 域的功率静噪（解调前整块判决）。
+        // 门限口径也是原版的 10*log10(平均幅度)，范围 -100..0 dB，-100 等于不静音。
+        val sqOn = vfo.rfSquelchDb > -100f
+        val squelchSummary = if (sqOn) "功率 ${FreqFormat.db(vfo.rfSquelchDb)}" else "关"
         CollapsibleSection(
             title = "静噪",
             summary = squelchSummary,
             alert = false,
-            active = rfSqOn || audioSqOn,
+            active = sqOn,
             defaultExpanded = false
         ) {
-            // 射频静噪：对讲机那种"信号不够强就不出声"。判断在解调前，
-            // 弱信号不会先放出一片噪声再压掉。
-            val rfOn = vfo.rfSquelchDb > -119f
+            // 功率静噪：与 SDR++ 完全一致 —— 解调前按输入块的平均幅度判决，
+            // 低于门限整块置零。上游只有一个静噪，没有音频域那一层。
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        if (rfOn) {
-                            controller.setVfoRfSquelch(vfo.id, -120f)
+                        if (sqOn) {
+                            controller.setVfoRfSquelch(vfo.id, -100f)
                         } else {
-                            // 下限必须**高于** -119：-120 是"关闭"的哨兵值，
-                            // 而 rfOn 的判据是 rfSquelchDb > -119f。
-                            // 通道电平很低时（未连接是 -140，弱信号也会）
-                            // 原来算出来的 (电平-6) 会被钳到 -120，与哨兵撞车，
-                            // 于是点了开关值没变化、开关永远打不开。
-                            val t = (vfo.rfLevelDb - 6f).coerceIn(-110f, 0f)
+                            val t = (vfo.rfLevelDb + 3f).coerceIn(-99f, 0f)
                             controller.setVfoRfSquelch(vfo.id, t)
                         }
                     }
             ) {
                 Switch(
-                    checked = rfOn,
+                    checked = sqOn,
                     onCheckedChange = null,
                     colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("射频静噪（信号强度）", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text("功率静噪（解调前）", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
                     Text(
                         "当前 ${FreqFormat.db(vfo.rfLevelDb)}" +
-                            if (rfOn) " · 门限 ${FreqFormat.db(vfo.rfSquelchDb)}" else " · 关闭",
+                            if (sqOn) " · 门限 ${FreqFormat.db(vfo.rfSquelchDb)}" else " · 关闭",
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )
                 }
             }
-            if (rfOn) {
+            if (sqOn) {
                 ValueSlider(
                     title = "门限",
                     value = vfo.rfSquelchDb,
-                    range = -120f..0f,
+                    range = -100f..0f,
                     label = FreqFormat.db(vfo.rfSquelchDb),
-                    step = 1f,
-                    hint = "解调前按通道功率判决；低于门限即静音。",
+                    step = 0.5f,
+                    hint = "与 SDR++ 同口径：10*log10(平均幅度)，-100 dB 等于不静音。",
                     onChange = { controller.setVfoRfSquelch(vfo.id, it) }
                 )
             }
-
-            Spacer(Modifier.height(10.dp))
-
-            // 音频静噪：解调之后再压，弱信号会先听到一片噪声，适合"能听到就行"的场景
-            val on = vfo.squelchDb > -119f
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        controller.setVfoSquelch(vfo.id, if (on) -120f else -70f)
-                    }
-            ) {
-                Switch(
-                    checked = on,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(checkedTrackColor = SdrTheme.colors.accentPrimary)
-                )
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text("音频静噪", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
-                    Text(
-                        if (on) "门限 ${FreqFormat.db(vfo.squelchDb)}" else "关闭",
-                        style = SdrTheme.type.hint,
-                        color = SdrTheme.colors.textHint
+        }
+        // IF Noise Reduction：SDR++ 的 FM IF 降噪，只对 NFM/WFM 开放。
+        // NFM 可选预设（NOAA APT / Voice / Narrow Band），WFM 在 native 固定 Broadcast。
+        if (vfo.mode == DemodMode.NFM || vfo.mode == DemodMode.WFM) {
+            PanelSection("IF 降噪") {
+                ToggleRow(
+                    "IF Noise Reduction",
+                    if (vfo.ifNrOn) "只放行最强谱线，压噪明显但会削掉弱分量" else "关（SDR++ 默认）",
+                    vfo.ifNrOn
+                ) { controller.setVfoIfNr(vfo.id, it, vfo.ifNrPreset) }
+                if (vfo.mode == DemodMode.NFM) {
+                    ChipRow(
+                        options = IFNR_PRESETS.indices.toList(),
+                        current = vfo.ifNrPreset,
+                        labelOf = { IFNR_PRESETS[it] },
+                        hint = "对应上游 ifnrTaps：NOAA APT 9 / Voice 15 / Narrow Band 31 点。",
+                        onSelect = { controller.setVfoIfNr(vfo.id, vfo.ifNrOn, it) }
                     )
                 }
-            }
-            if (on) {
-                ValueSlider(
-                    title = "门限",
-                    value = vfo.squelchDb,
-                    range = -100f..-20f,
-                    label = FreqFormat.db(vfo.squelchDb),
-                    step = 1f,
-                    hint = "按解调后音频 RMS 判决；低于门限即静音。",
-                    onChange = { controller.setVfoSquelch(vfo.id, it) }
-                )
             }
         }
         // ---- WFM 专属：立体声 / 低通 / 高通 / RDS，逐项对应 SDR++ WFM 菜单里的勾选框 ----
@@ -2684,6 +2654,9 @@ private val CTCSS_HZ = floatArrayOf(
     173.8f, 179.9f, 186.2f, 192.8f, 203.5f, 210.7f, 218.1f, 225.7f, 233.6f,
     241.8f, 250.3f
 )
+
+/** IF Noise Reduction 预设名，下标即 native 的 preset 值（对应上游 ifnrTaps 9/15/31）。 */
+private val IFNR_PRESETS = listOf("NOAA APT", "Voice", "Narrow Band")
 
 private fun ctcssLabel(idx: Int): String {
     if (idx <= 0) { return "关闭" }

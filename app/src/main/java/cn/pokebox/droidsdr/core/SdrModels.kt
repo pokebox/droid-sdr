@@ -318,13 +318,22 @@ data class VfoState(
     /** 通道配色索引（0..5）；-1 = 跟随槽位。用来在频谱上区分多个通道。 */
     val colorIndex: Int = -1,
     val volume: Float = 0.7f,
-    /** 音频静噪门限（解调后 RMS，dBFS）；-120 表示关闭。 */
+    /**
+     * 旧的"音频静噪"门限，**仅为兼容已保存配置保留**。
+     *
+     * SDR++ 只有 IF 域的功率静噪（见 [rfSquelchDb]）和 CTCSS，没有音频域静噪；
+     * 为了和原版一致，这一路已经从链路和界面上移除，字段留着只为不改快照列序。
+     */
     val squelchDb: Float = -120f,
     /**
-     * 射频静噪门限（解调前通道功率，dBFS）；-120 表示关闭。
-     * 这是对讲机那种"信号不够强就不出声"，比音频静噪更早切断，不会有噪声尾巴。
+     * 功率静噪门限。口径与 SDR++ `PowerSquelch` 完全一致：`10*log10(平均幅度)`，
+     * 范围 -100..0 dB；-100 等于不静音。
      */
-    val rfSquelchDb: Float = -120f,
+    val rfSquelchDb: Float = -100f,
+    /** FM IF 噪声抑制（SDR++ 的 IF Noise Reduction，仅 NFM/WFM）；上游默认关。 */
+    val ifNrOn: Boolean = false,
+    /** IF NR 预设：0=NOAA APT(9) / 1=Voice(15) / 2=Narrow Band(31)，上游默认 Voice。 */
+    val ifNrPreset: Int = 1,
     /** 当前通道功率（dBFS），只读，用来看着调门限。 */
     val rfLevelDb: Float = -140f,
     /** 通道电平：解调之后的音频电平（音量之前），静音/移出窗口时仍有值。 */
@@ -728,7 +737,11 @@ data class SavedVfo(
     val noiseBlanker: Boolean = false,
     val noiseBlankerLevel: Float = 3f,
     /** 通道配色索引；-1 = 跟随槽位。 */
-    val colorIndex: Int = -1
+    val colorIndex: Int = -1,
+    /** FM IF 噪声抑制开关（仅 NFM/WFM）；旧快照缺省关（上游默认）。 */
+    val ifNrOn: Boolean = false,
+    /** IF NR 预设 0/1/2 = NOAA APT / Voice / Narrow Band；旧快照缺省 Voice。 */
+    val ifNrPreset: Int = 1
 ) {
     companion object {
         /**
@@ -760,7 +773,9 @@ data class SavedVfo(
             cwToneHz = v.cwToneHz,
             noiseBlanker = v.noiseBlanker,
             noiseBlankerLevel = v.noiseBlankerLevel,
-            colorIndex = v.colorIndex
+            colorIndex = v.colorIndex,
+            ifNrOn = v.ifNrOn,
+            ifNrPreset = v.ifNrPreset
         )
     }
 }

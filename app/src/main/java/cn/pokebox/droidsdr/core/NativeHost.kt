@@ -240,6 +240,9 @@ object SdrNative {
     external fun vfoSetSquelch(id: Int, db: Float)
     /** 射频静噪门限（通道功率 dBFS，解调前）；<= -120 关闭。 */
     external fun vfoSetRfSquelch(id: Int, db: Float)
+
+    /** FM IF 噪声抑制：preset 0/1/2 = NOAA APT / Voice / Narrow Band。 */
+    external fun vfoSetIfNr(id: Int, on: Boolean, preset: Int)
     /** 静音：只停扬声器，解调与录制照常（与静噪是两回事）。 */
     external fun vfoSetMuted(id: Int, muted: Boolean)
 

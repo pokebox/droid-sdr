@@ -1150,26 +1150,33 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    fun setVfoSquelch(id: Int, db: Float) {
-        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+    /**
+     * FM IF 噪声抑制（SDR++ 的 IF Noise Reduction）。
+     *
+     * 只对 NFM / WFM 生效：NFM 用 [preset]（0=NOAA APT / 1=Voice / 2=Narrow Band），
+     * WFM 在 native 侧固定用 Broadcast(32)。
+     */
+    fun setVfoIfNr(id: Int, on: Boolean, preset: Int) {
+        if (!canEdit(id)) return
         val st = _uiState.value
-        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(squelchDb = db) else it })
-        if (SdrNative.available) SdrNative.vfoSetSquelch(id, db)
+        val p = preset.coerceIn(0, 2)
+        _uiState.value = st.copy(
+            vfos = st.vfos.map { if (it.id == id) it.copy(ifNrOn = on, ifNrPreset = p) else it }
+        )
+        if (SdrNative.available) SdrNative.vfoSetIfNr(id, on, p)
         persist()
     }
 
     /**
-     * 射频静噪门限（解调前的通道功率）。
+     * 功率静噪门限。口径与 SDR++ `PowerSquelch` 完全一致：
+     * `10*log10(平均幅度)`，范围 -100..0 dB，-100 等于不静音。
      *
-     * 与音频静噪的区别：音频静噪是在"已经解调出来、有噪声"之后再压掉，
-     * 弱信号时仍会先听到一片噪声；射频静噪在解调前就切断，弱信号直接不出声，
-     * 这是对讲机的手感。
+     * 判决在 IF 链上（解调前），整块通过或整块置零，没有回差与渐变。
      */
     fun setVfoRfSquelch(id: Int, db: Float) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
-        // 上限到 0 dB：强信号下门限要能设到信号之上，否则永远关不住
-        val v = db.coerceIn(-120f, 0f)
+        val v = db.coerceIn(-100f, 0f)
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(rfSquelchDb = v) else it })
         if (SdrNative.available) SdrNative.vfoSetRfSquelch(id, v)
         settings.lastRfSquelchDb = v
@@ -2132,11 +2139,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetBandwidth(v.id, v.bandwidthHz.toDouble())
         SdrNative.vfoSetMode(v.id, v.mode.nativeId)
         SdrNative.vfoSetVolume(v.id, v.volume)
-        SdrNative.vfoSetSquelch(v.id, v.squelchDb)
         SdrNative.vfoSetRfSquelch(v.id, v.rfSquelchDb)
         SdrNative.vfoSetMuted(v.id, v.muted)
         SdrNative.vfoSetDelay(v.id, v.delayMs)
         SdrNative.vfoSetDeempMode(v.id, v.deempMode)
+        // IF 降噪也要在模式设定之后：它挂在 IF 链上，设模式会重建整条链
+        SdrNative.vfoSetIfNr(v.id, v.ifNrOn, v.ifNrPreset)
         // 噪声抑制必须放在模式设定之后：设模式会重建链，提前下发会被重建覆盖掉
         SdrNative.vfoSetNoiseBlanker(v.id, v.noiseBlanker, v.noiseBlankerLevel)
         if (v.mode == DemodMode.WFM) {
@@ -3172,7 +3180,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         cwToneHz = sv.cwToneHz,
                         noiseBlanker = sv.noiseBlanker,
                         noiseBlankerLevel = sv.noiseBlankerLevel,
-                        colorIndex = sv.colorIndex
+                        colorIndex = sv.colorIndex,
+                        ifNrOn = sv.ifNrOn,
+                        ifNrPreset = sv.ifNrPreset
                     )
                 }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")

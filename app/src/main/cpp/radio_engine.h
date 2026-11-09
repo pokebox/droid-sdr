@@ -82,8 +82,14 @@ struct VfoParams {
     bool muted = false;
     /** 音频静噪门限（dBFS，解调后 RMS）。<= -120 表示关闭。 */
     float squelchDb = -120.0f;
-    /** 射频静噪门限（dBFS，通道功率，解调前）。<= -120 表示关闭。 */
-    float rfSquelchDb = -120.0f;
+    /**
+     * 功率静噪门限。口径与上游 `PowerSquelch` 一致：`10*log10(平均幅度)`，
+     * 范围 -100..0 dB，默认 -100（等于不静音）。
+     */
+    float rfSquelchDb = -100.0f;
+    /** FM IF 噪声抑制开关与预设（0=NOAA APT 9 / 1=Voice 15 / 2=Narrow Band 31）。 */
+    bool ifNrOn = false;
+    int ifNrPreset = 1;
     /** 去加重档位（None / 22µs / 50µs / 75µs），仅 FM 系模式有意义。 */
     int deempMode = DEEMP_50US;
     /** 扬声器输出延迟（毫秒）：10~20000。只影响播放，录音不受影响。 */
@@ -195,6 +201,8 @@ public:
     void setVfoSquelch(int id, float db);
     /** 射频静噪：解调前按通道功率门限切断信号（对讲机的静噪行为）。 */
     void setVfoRfSquelch(int id, float db);
+    /** FM IF 噪声抑制（上游 fm_if.h）：只对 NFM/WFM 生效，改完会重建该通道 IF 段。 */
+    void setVfoIfNr(int id, bool on, int preset);
     /** 扬声器输出延迟（毫秒，10~20000）；<=0 表示直通。 */
     void setVfoDelay(int id, int ms);
     /** 噪声抑制开关与强度（1.5–8.0）。改完会重建该通道的 IF 段。 */
@@ -342,17 +350,7 @@ private:
     void writeRecord(const float (*iq)[2], int count);
     void publishFft(const float* iqInterleaved, int available);
 
-    /**
-     * 把频谱上每个 VFO 所在频点的 bin 幅度下发给它的静噪器。
-     *
-     * 必须在 publishFft 返回之后调用：publishFft 内部持有 _fftMtx，
-     * 而这里要先拿 _vfoMtx 再拿 _fftMtx，嵌套顺序会死锁。
-     */
-    void applyFftSquelchLevels();
     void rebuildVfo(Vfo* v);
-    /** 通道带宽 ÷ FFT bin 宽度（10log10），用于把静噪电平换算到频谱刻度。 */
-    float squelchNormDb(double bandwidthHz) const;
-    void refreshSquelchNorm();
 
     std::atomic<bool> _inited{false};
     std::atomic<bool> _running{false};
