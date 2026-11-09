@@ -146,6 +146,8 @@ fun SpectrumWaterfall(
         // 这样"新行从顶部进入"只需要两段裁剪绘制，不用把整幅位图平移 1 像素
         // ——后者是位图自拷贝，Skia 在不同设备上的行为不一致，是瀑布花屏的常见来源。
         val headState = remember(bmpW, rows) { intArrayOf(0) }
+        /** 时间刻度当前使用的步长（毫秒），用于换档滞回，见时间刻度绘制处。 */
+        val clockStepState = remember(waterfall, bmpW, rows) { longArrayOf(0L) }
 
         // 位图包装只建一次（Skia 靠 Bitmap 的 generationId 失效纹理，不靠包装对象）。
         //
@@ -598,67 +600,69 @@ fun SpectrumWaterfall(
                 if (wfH > 24f && n >= 2) {
                     val oldest = waterfall.timeAt(0)
                     val newest = waterfall.timeAt(n - 1)
-                    val spanMs = (newest - oldest).coerceAtLeast(200L)
-                    val stepMs = clockStepMs(spanMs)
-                    // 图像里**最新一行在最上方**（bitmap 行号随年龄递增，headState 每推一行自减），
-                    // 所以年龄越小的行 y 越小：顶部就是"此刻"，整幅图往下滚。
-                    // 第一版把"最旧在上"当成图像顺序，标签方向正好和瀑布相反——看的时候完全对不上。
-                    val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
-                    var lastBucket = Long.MIN_VALUE
-                    var prevT = 0L
-                    // 缓冲区索引 → 位图行号 → 屏幕 y。
-                    //
-                    // 之前直接用 (n-1-p) 当"年龄"，等于假设位图头指针恒在 rows-1。
-                    // 实际上位图是环形缓冲，每推一行 head 自减一次，图像整体随之滚动；
-                    // 而按 (n-1-p) 算出来的标签只随行数变化 —— 于是标签和图像各滚各的，
-                    // 平板上就表现为"时间刻度跑得比瀑布快"。
-                    val head = headState[0]
-                    fun yOfBufferRow(i: Int): Float {
-                        val bmp = (head + (n - 1 - i)) % rows
-                        // "年龄"必须从位图头指针算，不能直接从位图行号倒推：
-                        // 新行写在 head、head 每推一行自减，所以**行号越大越旧**，
-                        // 年龄 = (行号 - head + rows) % rows。写成 rows-1-bmp 会让整条
-                        // 时间轴方向反过来（刻度往上跑、瀑布往下滚）。
-                        val age = ((bmp - head + rows) % rows).toFloat()
-                        return wfTop + age * pxPerRow
-                    }
-                    for (p in 0 until n) {
-                        val t = waterfall.timeAt(p)
-                        if (t <= 0L) { prevT = t; continue }
-                        val bucket = t / stepMs
-                        val pt = prevT
-                        prevT = t
-                        if (bucket == lastBucket) continue
-                        lastBucket = bucket
-                        // 刻度要落在整 5 秒/整 10 秒的边界上，不是"桶内第一行"那一刻。
-                        // 在相邻两行之间插值：边界时间夹在 (pt, t] 之间时按比例定位。
-                        // 只画"真正的边界"：缓冲区最旧那一行虽然也开了一个新桶，
-                        // 但它的时间不在整秒边界上（比如 18:30:42），画出来会破坏等间距。
-                        val boundary = bucket * stepMs
-                        if (pt <= 0L || boundary !in (pt + 1)..t) continue
-                        val frac = (boundary - pt).toFloat() / (t - pt).toFloat()
-                        // p 越大越新、y 越小；边界夹在 p-1（更旧，更靠下）与 p 之间
-                        val yNew = yOfBufferRow(p)
-                        val yOld = yOfBufferRow(p - 1)
-                        // 环形回绕处两行在屏幕上会分处首尾，插值没有意义，直接跳过
-                        if (abs(yOld - yNew) > pxPerRow * 2f) continue
-                        val y = yNew + (yOld - yNew) * frac
-                        if (y < wfTop + 4f || y > h - 2f) continue
-                        val txt = clockFmt.format(java.util.Date(boundary))
-                        val lay = textMeasurer.measure(txt, labelStyle)
-                        drawLine(
-                            color = chart.timeAxisTick,
-                            start = Offset(0f, y),
-                            end = Offset(6.dp.toPx(), y),
-                            strokeWidth = 1.dp.toPx()
-                        )
-                        // 垫一层半透明底：瀑布本身很亮，纯文字读不出来
-                        drawRect(
-                            color = chart.canvasBg.copy(alpha = 0.55f),
-                            topLeft = Offset(6.dp.toPx(), y - lay.size.height / 2f - 1f),
-                            size = Size(lay.size.width + 4f, lay.size.height + 2f)
-                        )
-                        drawText(lay, topLeft = Offset(8.dp.toPx(), y - lay.size.height / 2f))
+                    if (oldest > 0L && newest > oldest) {
+                        val spanMs = newest - oldest
+                        // 步长带滞回：当前步长算出来的标签数仍在 3~5 条时沿用，
+                        // 只有超出这个区间才换档。否则跨度在档位阈值附近抖动时，
+                        // 整批标签会在两种密度之间来回跳（看起来就是刻度闪烁）。
+                        val steady = clockStepState[0]
+                        val stepMs = if (steady > 0L && spanMs / steady in 3L..5L) steady
+                                     else clockStepMs(spanMs).also { clockStepState[0] = it }
+                        val labelStyle = TextStyle(fontSize = 8.sp, color = chart.timeAxisText)
+                        val head = headState[0]
+                        // 缓冲区索引 → 位图行号 → 屏幕 y。
+                        // 图像里最新一行在最上方，所以年龄越小 y 越小：顶部是"此刻"，整幅图往下滚。
+                        fun yOfBufferRow(i: Int): Float {
+                            val bmp = (head + (n - 1 - i)) % rows
+                            // 年龄必须从位图头指针算：head 每推一行自减，行号越大越旧。
+                            val age = ((bmp - head + rows) % rows).toFloat()
+                            return wfTop + age * pxPerRow
+                        }
+                        // 时间 → y：二分找到第一个时间 >= t 的行，再与上一行插值。
+                        // 直接按时间定位，不再依赖"相邻两行恰好夹住边界"。
+                        fun yOfTime(t: Long): Float {
+                            var lo = 0
+                            var hi = n - 1
+                            while (lo < hi) {
+                                val mid = (lo + hi) ushr 1
+                                if (waterfall.timeAt(mid) < t) lo = mid + 1 else hi = mid
+                            }
+                            val ti = waterfall.timeAt(lo)
+                            if (ti <= t || lo == 0) return yOfBufferRow(lo)
+                            val tp = waterfall.timeAt(lo - 1)
+                            val yNew = yOfBufferRow(lo)
+                            val yOld = yOfBufferRow(lo - 1)
+                            // 环形回绕处两行在屏幕上分处首尾，插值没有意义
+                            if (abs(yOld - yNew) > pxPerRow * 2f) return yNew
+                            if (ti <= tp) return yNew
+                            val frac = (t - tp).toFloat() / (ti - tp).toFloat()
+                            return yNew + (yOld - yNew) * frac
+                        }
+                        // 枚举落在 [oldest, newest] 内的每个整刻度时刻逐个画。
+                        // 逐行判断"是否跨过刻度"的做法在一行跨多个刻度、或两行时间相同时会漏标签，
+                        // 表现为部分刻度时有时无。
+                        var boundary = ((oldest + stepMs - 1) / stepMs) * stepMs
+                        while (boundary <= newest) {
+                            val y = yOfTime(boundary)
+                            if (y >= wfTop + 4f && y <= h - 2f) {
+                                val txt = clockFmt.format(java.util.Date(boundary))
+                                val lay = textMeasurer.measure(txt, labelStyle)
+                                drawLine(
+                                    color = chart.timeAxisTick,
+                                    start = Offset(0f, y),
+                                    end = Offset(6.dp.toPx(), y),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                                // 垫一层半透明底：瀑布本身很亮，纯文字读不出来
+                                drawRect(
+                                    color = chart.canvasBg.copy(alpha = 0.55f),
+                                    topLeft = Offset(6.dp.toPx(), y - lay.size.height / 2f - 1f),
+                                    size = Size(lay.size.width + 4f, lay.size.height + 2f)
+                                )
+                                drawText(lay, topLeft = Offset(8.dp.toPx(), y - lay.size.height / 2f))
+                            }
+                            boundary += stepMs
+                        }
                     }
                 }
             }
