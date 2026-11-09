@@ -368,11 +368,15 @@ private:
  *   if (10*log10f(sum) >= level) 原样输出 else 整块写 0;
  *
  * 位置也一样：接在通道滤波器之后、解调之前，按块判决，没有回差、没有平滑、
- * 没有渐变门。之前这里做过三处"改良"（dBFS 归一化、拿频谱 bin 当电平、
- * 6 dB 回差 + 渐变门），听感更稳但开关特性和门限刻度和原版都对不上，
- * 现在全部去掉，只保留上游那一份逻辑。
+ * 没有渐变门。之前这里做过几处"改良"（dBFS 归一化、拿频谱 bin 当电平、
+ * 6 dB 回差 + 渐变门、8 块电平平滑），听感更稳但开关特性和门限刻度和原版
+ * 都对不上，现在全部去掉，只保留上游那一份逻辑。
  *
  * 电平口径同样是 `10*log10(平均幅度)`（不是 20*log10），范围 -100..0 dB。
+ *
+ * 判决窗口 = 一次 process 的块长。上游一块是 `stream::read()` 返回的样本数，
+ * 我们这边是 IF 链的块长，两者量级相同但不必相等；临界点抖动幅度随之不同，
+ * 这是"逐行一致"的必然结果，不再补平滑。
  */
 class PowerSquelch : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::complex_t>;
@@ -410,22 +414,10 @@ public:
         sum /= (float)count;
         const float db = 10.0f * log10f(sum + 1e-12f);
 
-        // 上游的判决窗口是 SDR++ 的一条 stream 块（50 kHz IF 下十几毫秒）；
-        // 我们这边一块只有约 2 ms（FEED_BLOCK 4096 @2 MS/s 抽取到 IF），
-        // 直接拿它比门限，临界点会每 2 ms 翻转一次（实测 30 秒 4000+ 次），
-        // 听感就是持续的"噗噗"断续。这里把块平均幅度平滑到同一时间尺度
-        // （α=0.125 ≈ 8 块 ≈ 16 ms）：判据仍是 10log10(mean|z|) 与同一个门限，
-        // 变的只是窗口长度——这是唯一与"逐行照抄"不同的地方。
-        if (!_hasLevel) {
-            _levelDb.store(db, std::memory_order_relaxed);
-            _hasLevel = true;
-        } else {
-            const float prev = _levelDb.load(std::memory_order_relaxed);
-            _levelDb.store(prev + (db - prev) * 0.125f, std::memory_order_relaxed);
-        }
-        const float level = _levelDb.load(std::memory_order_relaxed);
-
-        const bool open = level >= _level.load(std::memory_order_relaxed);
+        // 逐块判决，与上游 process() 完全一致：不平滑、不回差、不渐变。
+        // 块长差多少，临界点抖多少，两边是同一个量级——要"更稳"就不再是原版行为。
+        _levelDb.store(db, std::memory_order_relaxed);
+        const bool open = db >= _level.load(std::memory_order_relaxed);
         if (_open.exchange(open, std::memory_order_relaxed) != open) {
             _transitions.fetch_add(1, std::memory_order_relaxed);
         }
@@ -446,8 +438,6 @@ private:
     std::atomic<float> _levelDb{-140.0f};
     std::atomic<bool> _open{true};
     std::atomic<uint32_t> _transitions{0};
-    /** 电平是否已经用当前块初始化（避免从 -140 慢慢爬上来）。 */
-    bool _hasLevel = false;
 };
 
 /**

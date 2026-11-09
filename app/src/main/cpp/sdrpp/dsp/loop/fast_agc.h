@@ -74,6 +74,12 @@ namespace dsp::loop {
                 // Update and clamp gain
                 _gain += (_setPoint - amp) * _rate;
                 if (_gain > _maxGain) { _gain = _maxGain; }
+                // 下限必须钳到 0（上游没有这一步）。增益一旦变负，输出幅度
+                // amp = |in * _gain| 会随 |_gain| 一起变大，(_setPoint - amp) 恒为负，
+                // 增益越滑越深——正反馈，之后永远出不来，表现为彻底没声，
+                // 只有重建链路才能恢复。钳到 0 后 amp 归零，下一拍
+                // (_setPoint - 0) * _rate 会把增益拉回来，能自恢复。
+                if (_gain < 0.0f) { _gain = 0.0f; }
             }
             return count;
         }
