@@ -342,7 +342,9 @@ public:
                 }
             }
         }
-        const float norm = 2.0f / (float)n;
+        // 归一化用 1/N：等效于功率谱的 |X|²/N²，满幅正弦的谱线读 -6.02 dBFS。
+        // 用 2/N 会让整条曲线高出 6.02 dB，读数和其它 SDR 软件对不上。
+        const float norm = 1.0f / (float)n;
         for (int i = 0; i < n; i++) {
             int s = (i + n / 2) % n;
             float mag = sqrtf(_re[s] * _re[s] + _im[s] * _im[s]) * norm;
