@@ -163,8 +163,8 @@ object FreqFormat {
             stepHz >= 100_000L -> 1
             else -> 2
         }
-        // 单位可强制。自动时带 M 后缀，和 SDR++ 原版一致（90.1M / 100.5M）；
-        // 强制 kHz/Hz 是为了 screenshot 对照和"只想看 kHz"的场景。
+        // 单位可强制。自动时带 M 后缀（90.1M / 100.5M）；
+        // 强制 kHz/Hz 用于只看 kHz 的场景。
         return when (unit) {
             1 -> "$hz"
             2 -> String.format(Locale.US, "%.${if (decimals == 0) 0 else 1}f", hz / 1_000.0) + "k"

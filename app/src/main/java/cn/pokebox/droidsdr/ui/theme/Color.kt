@@ -179,9 +179,9 @@ data class ChartColors(
     val fftLine: Color = Color(0xFF7FE3F5),
     val fftFillTop: Color = Color(0x2E58C8E8),
     val peakHold: Color = Color(0x99FF9E3D),
-    /** FFT Hold 曲线。上游用 theme 的 fftHoldColor，这里取一个比峰值线更暗的琥珀色。 */
+    /** FFT Hold 曲线。取一个比峰值线更暗的琥珀色。 */
     val fftHold: Color = Color(0xB3FFD166),
-    /** 书签叠加。SDR++ 用纯黄，这里压暗一点免得盖过 VFO 的橙色。 */
+    /** 书签叠加。压暗一点的黄色，免得盖过 VFO 的橙色。 */
     val bookmark: Color = Color(0xCCFFD54F),
     /** 瀑布左侧时间刻度：文字与刻度线。半透明，不压过瀑布本身的数据。 */
     val timeAxisText: Color = Color(0xE6E6EDF3),

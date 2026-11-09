@@ -153,7 +153,7 @@ import kotlin.math.roundToInt
 /**
  * 大字号频率读数 + 步进 + 直接输入。
  *
- * 与 SDR++ 一样，读数是最显眼的元素：调台时眼睛盯着的是频率，不是频谱。
+ * 读数是最显眼的元素：调台时眼睛盯着的是频率，不是频谱。
  * 分级字号（MHz 整数 / kHz 小数）让"跨频段"和"细调"都能一眼读出来。
  */
 @Composable
@@ -571,7 +571,7 @@ private fun speakerTint(db: Float): Color {
 /**
  * 当前 VFO 的解调面板。
  *
- * 参数集合与 SDR++ radio 模块严格对应：模式、带宽、静噪、音量、去加重。
+ * 参数集合：模式、带宽、静噪、音量、去加重。
  * 没有 AGC 开关（AGC 是各解调器内部实现，暴露出来只会误导）。
  */
 @Composable
@@ -754,8 +754,7 @@ fun VfoPanel(
                 )
             }
         }
-        // 静噪：模式与 SDR++ 的 Squelch Mode 一一对应。
-        // 上游只有 IF 域的功率静噪与音频域的 CTCSS，没有我们以前那层"音频静噪"。
+        // 静噪：关 / 功率 / CTCSS 静音 / CTCSS 解码。
         val sqMode = vfo.squelchMode
         val sqAllowed = vfo.mode != DemodMode.CW && vfo.mode != DemodMode.RAW
         val squelchSummary = when {
@@ -781,10 +780,10 @@ fun VfoPanel(
                 )
                 if (sqMode == 1) {
                     Spacer(Modifier.height(6.dp))
-                    // 上游这个指标是 `10log10(平均幅度)`，量级只有 -20…0 dB（幅度 dB，
-                    // 不是功率 dB）：滑杆若照搬 -100…0，96% 的行程都在无效区，
-                    // 手机上最后几 dB 根本按不准，表现就是“拉到满也不静噪”。
-                    // 判决逻辑与量纲都不变，只把 UI 行程收到实际可用区间。
+                    // 这个指标是 `10log10(平均幅度)`（幅度 dB，不是功率 dB），
+                    // 实际量级只有 -20…0 dB：滑杆若用 -100…0，96% 的行程都在无效区，
+                    // 手机上最后几 dB 按不准，表现就是“拉到满也不静噪”。
+                    // 判决逻辑与量纲不变，只把滑杆行程收到实际可用区间。
                     Text(
                         "当前 ${FreqFormat.db(vfo.rfLevelDb)}",
                         style = SdrTheme.type.hint,
@@ -796,7 +795,7 @@ fun VfoPanel(
                         range = -60f..0f,
                         label = FreqFormat.db(vfo.rfSquelchDb),
                         step = 0.5f,
-                        hint = "与 SDR++ 同口径：10*log10(平均幅度)，低于门限整块静音。",
+                        hint = "口径为 10*log10(平均幅度)，低于门限整块静音。",
                         onChange = { controller.setVfoRfSquelch(vfo.id, it) }
                     )
                 }
@@ -825,13 +824,13 @@ fun VfoPanel(
                 }
             }
         }
-        // IF Noise Reduction：SDR++ 的 FM IF 降噪，只对 NFM/WFM 开放。
+        // IF 降噪：只对 NFM/WFM 开放。
         // NFM 可选预设（NOAA APT / Voice / Narrow Band），WFM 在 native 固定 Broadcast。
         if (vfo.mode == DemodMode.NFM || vfo.mode == DemodMode.WFM) {
             PanelSection("IF 降噪") {
                 ToggleRow(
                     "IF Noise Reduction",
-                    if (vfo.ifNrOn) "只放行最强谱线，压噪明显但会削掉弱分量" else "关（SDR++ 默认）",
+                    if (vfo.ifNrOn) "只放行最强谱线，压噪明显但会削掉弱分量" else "关",
                     vfo.ifNrOn
                 ) { controller.setVfoIfNr(vfo.id, it, vfo.ifNrPreset) }
                 if (vfo.mode == DemodMode.NFM) {
@@ -839,13 +838,13 @@ fun VfoPanel(
                         options = IFNR_PRESETS.indices.toList(),
                         current = vfo.ifNrPreset,
                         labelOf = { IFNR_PRESETS[it] },
-                        hint = "对应上游 ifnrTaps：NOAA APT 9 / Voice 15 / Narrow Band 31 点。",
+                        hint = "预设分别对应 9 / 15 / 31 点滑窗。",
                         onSelect = { controller.setVfoIfNr(vfo.id, vfo.ifNrOn, it) }
                     )
                 }
             }
         }
-        // ---- WFM 专属：立体声 / 低通 / 高通 / RDS，逐项对应 SDR++ WFM 菜单里的勾选框 ----
+        // ---- WFM 专属：立体声 / 低通 / 高通 / RDS ----
         if (vfo.mode == DemodMode.WFM) {
             PanelSection("WFM 解码") {
                 ToggleRow(
@@ -862,7 +861,7 @@ fun VfoPanel(
                 // 200 Hz 以下被削掉上百 dB —— "声音单薄、没低音"就是这么来的。
                 ToggleRow(
                     "300 Hz 高通",
-                    if (vfo.highPass) "开启：低频衰减（SDR++ 默认关）" else "关（音乐节目建议关闭）",
+                    if (vfo.highPass) "开启：低频衰减" else "关（音乐节目建议关闭）",
                     vfo.highPass
                 ) { controller.setVfoHighPass(vfo.id, it) }
                 ToggleRow(
@@ -911,24 +910,24 @@ fun VfoPanel(
                 }
             }
         }
-        // ---- NFM 专属：解调器低通。SDR++ NFM 菜单里就这一项，默认开 ----
+        // ---- NFM 专属：解调器低通，默认开 ----
         if (vfo.mode.nfmLowPassEditable) {
             PanelSection("NFM") {
                 ToggleRow(
                     "解调器低通",
-                    if (vfo.nfmLowPass) "3 kHz 低通（SDR++ 默认开）" else "关闭：噪声增大，弱信号可懂度可能提升",
+                    if (vfo.nfmLowPass) "3 kHz 低通" else "关闭：噪声增大，弱信号可懂度可能提升",
                     vfo.nfmLowPass
                 ) { controller.setVfoNfmLowPass(vfo.id, it) }
             }
         }
-        // ---- AM / SSB / CW 的 AGC。上游每种模式各有一组 Attack/Decay 滑块，原来全部写死 ----
+        // ---- AM / SSB / CW 的 AGC ----
         if (vfo.mode.agcEditable) {
             PanelSection("AGC") {
                 if (vfo.mode.carrierAgcEditable) {
                     ToggleRow(
                         "载波 AGC",
                         if (vfo.carrierAgc) "按载波电平；强弱台音量一致"
-                        else "按音频电平（SDR++ 默认）",
+                        else "按音频电平",
                         vfo.carrierAgc
                     ) { controller.setVfoCarrierAgc(vfo.id, it) }
                     Spacer(Modifier.height(8.dp))
@@ -1163,7 +1162,7 @@ private fun delayLabel(ms: Int): String =
     if (ms < 1000) "$ms ms" else String.format(java.util.Locale.US, "%.2f s", ms / 1000.0)
 
 /**
- * 模式按钮网格：4 列 × 2 行，与 SDR++ radio 模块的排列一致。
+ * 模式按钮网格：4 列 × 2 行。
  *
  * 尺寸账：视觉 40dp + 命中区上下各 4dp = 48dp 命中，行距由这 4+4 给出（8dp），
  * 所以外层 Cell 高 48、Column 不再额外加间距。这样 pitch 仍是 48dp（总高一分不增），
@@ -1718,7 +1717,7 @@ private fun AudioDomain(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(48000, 32000, 24000, 16000).forEach { r ->
                     SmallChip(
-                        // 只给可选值：「（原样）」没有对照物（用户会问"什么原样"），
+                        // 只给可选值：「（原样）」含义不清（用户会问"什么原样"），
                         // 而且原始采样率已经在「文件」行的时长/大小里体现
                         label = "${r / 1000}k",
                         active = rec.sampleRate == r,
@@ -1970,7 +1969,7 @@ private fun IqDomain(
             title = "IQ 录制重放",
             paragraphs = listOf(
                 "录制解调前基带 IQ（cs16 WAV，双声道 I/Q）；中心频率与采样率记入文件名。" +
-                    "可用 SDR++ File 源回放，改带宽与解调模式重新分析。",
+                    "可用文件作为 IQ 源回放，改带宽与解调模式重新分析。",
                 "重放按文件头参数原样发射。"
             ),
             onDismiss = { showInfo = false }
@@ -2674,10 +2673,10 @@ private val CTCSS_HZ = floatArrayOf(
     241.8f, 250.3f
 )
 
-/** IF Noise Reduction 预设名，下标即 native 的 preset 值（对应上游 ifnrTaps 9/15/31）。 */
+/** IF 降噪预设名，下标即 native 的 preset 值（9/15/31 点）。 */
 private val IFNR_PRESETS = listOf("NOAA APT", "Voice", "Narrow Band")
 
-/** 静噪模式名，下标即 native 的 squelchMode（对应 SDR++ 的 SQUELCH_MODE_*）。 */
+/** 静噪模式名，下标即 native 的 squelchMode。 */
 private val SQ_MODE_LABELS = listOf("关", "功率", "CTCSS 静音", "CTCSS 解码")
 
 private fun ctcssLabel(idx: Int): String {

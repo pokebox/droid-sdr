@@ -25,11 +25,11 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 /**
  * 扫描器。
  *
- * 逐项对应上游 `misc_modules/scanner`：Start/Stop/Interval/Passband Ratio/Tuning Time/
- * Linger Time/Level，外加状态显示（Idle / Scanning / Receiving / Tuning）。
+ * 参数：Start/Stop/Interval/Passband Ratio/Tuning Time/Linger Time/Level，
+ * 外加状态显示（Idle / Scanning / Receiving / Tuning）。
  *
- * 与上游同样的约束：**只在可见跨度内扫**。上游是从 waterfall 的 FFT 里取数据，
- * 可见带外根本没有数据；这里也在一开始就把区间夹进视图，并在 UI 上写明。
+ * 约束：**只在可见跨度内扫**。电平取自 FFT 数据，可见带外根本没有数据；
+ * 所以区间在一开始就夹进视图，并在 UI 上写明。
  */
 @Composable
 fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifier = Modifier) {

@@ -2,7 +2,7 @@
 /**
  * 标量 volk 桩。
  *
- * SDR++ 的 dsp 头文件依赖 VOLK 的 SIMD 内核。Android 上不想再引一条交叉编译链
+ * dsp 头文件依赖 VOLK 的 SIMD 内核。Android 上不想再引一条交叉编译链
  * （volk 还要拉 cpu_features 子模块），所以这里只实现被 dsp 用到的内核，
  * 用最朴素的标量循环——数学结果一致，只是没有 SIMD 加速。
  *

@@ -25,8 +25,8 @@ class WaterfallBuffer(val bins: Int, val maxRows: Int) {
     /**
      * 每行写入时使用的 dB 量程。
      *
-     * 像素字节是按当时的 floor/ceil 归一化的；如果只存字节，用户之后拖 Min/Max
-     * 就只能影响新行，历史瀑布亮度不会跟着变（与 SDR++ 的 Full Waterfall Update 不同）。
+     * 像素字节是按当时的 floor/ceil 归一化的；只存字节的话，用户之后拖 Min/Max
+     * 就只能影响新行，历史瀑布亮度不会跟着变。
      * 记住每行原有量程，就能在绘制时把历史行重新映射到当前量程。
      */
     private val floors = FloatArray(maxRows)
@@ -79,8 +79,8 @@ class WaterfallBuffer(val bins: Int, val maxRows: Int) {
      * 把第 [index] 行重新映射到当前量程，并按组取最大值压到 [out]。
      *
      * 这一步是历史瀑布跟随 Min/Max 变化的关键：原始像素先还原成写入时的 dB，
-     * 再用当前 floor/ceil 量化。SDR++ 是保留原始 float FFT 后整张重建，这里用
-     * 「每行记录原量程」达到同样的亮度变化，内存只有字节缓冲加每行两个 float。
+     * 再用当前 floor/ceil 量化。这样不必保存原始 float FFT，
+     * 内存只有字节缓冲加每行两个 float。
      *
      * 调用方持锁期间完成，避免环形缓冲刚好回绕时读到另一行的量程。
      */
@@ -174,7 +174,7 @@ object WaterfallScale {
      * 把 [frame]（bins 个点）压成 [out]（更少的列），每组取**最大值**。
      *
      * 取最大而不是平均：平均会把窄带信号摊薄，瀑布上一条 12.5 kHz 的载波
-     * 压成 2048 列后就只剩一层淡影。SDR++ 的 doZoom 同样取峰值。
+     * 压成 2048 列后就只剩一层淡影。
      */
     fun lineDown(frame: FloatArray, floorDb: Float, ceilingDb: Float, out: ByteArray): ByteArray {
         val n = out.size
@@ -249,9 +249,9 @@ fun snapToStep(hz: Long, step: Long): Long = if (step <= 0) hz else (hz / step) 
 /**
  * 显示窗口跨度限制：最小 1 kHz，最大硬件带宽。
  *
- * 与 SDR++ 右侧 Zoom 滑块的下限一致（它的映射也是 1000 Hz → 全带宽）。
- * 旧实现把下限抬到 `max(2000, sr/512)`，在 20 MS/s 下变成 39 kHz，
- * 用户即使把 FFT 调到 65536 也无法再放大，和“原版能贴到载波上看”差了一截。
+ * 下限取 1 kHz：再小就只剩几个 FFT bin，曲线全是噪声起伏。
+ * 下限若按 `max(2000, sr/512)` 取，在 20 MS/s 下会变成 39 kHz，
+ * 即使用户把 FFT 调到 65536 也无法贴到载波上看。
  */
 fun clampSpan(span: Long, sampleRate: Int): Long {
     val minSpan = 1_000L.coerceAtMost(sampleRate.toLong())

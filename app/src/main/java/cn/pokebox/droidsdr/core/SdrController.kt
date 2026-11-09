@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 /**
  * 状态与数据流的持有者。
  *
- * 三条通道按变化频率拆开，理由与 SDR++ 把频谱数据流和 UI 状态分开一样：
+ * 三条通道按变化频率拆开：
  *
  * | 通道 | 频率 | 用途 |
  * |------|------|------|
@@ -47,7 +47,7 @@ import kotlin.math.roundToInt
  * | [spectrum] | 20 Hz | 频谱曲线，只被 Canvas 订阅 |
  * | [waterfall] | 20 行/秒 | 环形缓冲，完全不经过 Flow |
  *
- * 调谐模型与 SDR++ 一致：**硬件中心频率**（[SdrUiState.hwCenterHz]）+ 每个 VFO 的
+ * 调谐模型：**硬件中心频率**（[SdrUiState.hwCenterHz]）+ 每个 VFO 的
  * **绝对频率**。VFO 偏移由 native 侧算 `freq - center`，所以改中心频率不会让 VFO 漂移。
  */
 class SdrController(private val app: Application) : AndroidViewModel(app) {
@@ -382,9 +382,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         val disp = st.display
 
                         // 平滑：一阶低通，α = speed/(rate*10)。
-                        // 注意上游那行是 `buf = beta*buf + new`（new 没有乘 α），
-                        // 稳态会多出 1/α 的增益（α=0.5 就是 +6 dB）；这里按标准一阶实现，
-                        // 不做增益复刻——否则整条曲线会随平滑档位整体抬高，量程就骗人了。
+                        // 必须用标准一阶形式：稳态增益保持 1，否则整条曲线会随平滑档位
+                        // 整体抬高，量程读数就骗人了。
                         if (disp.fftSmoothing) {
                             if (!smoothSeeded || smoothBuf.size != n) {
                                 smoothBuf = target.copyOf(); smoothSeeded = true
@@ -595,13 +594,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /**
      * 设置某个 VFO 的绝对频率。
      *
-     * 落点规则逐条照抄 SDR++ `gui/tuner.cpp`：
+     * 落点规则：
      * - NORMAL：VFO 在视图内只动 VFO；出了视图先平移视图；视图和硬件带宽都放不下才搬中心。
      *   离带边时留 `viewBW/10` 的余量，这条余量是"拖到边缘还能看见信号"的来源。
      * - CENTER：VFO 永远居中，调谐等于搬硬件中心。
      *
-     * 不在这里做 DC 避让：那是 droidSDR 原来的自造规则，会让"目标频率 ≠ VFO 频率"，
-     * 与 SDR++ 的调谐手感冲突。要避 DC 应当去调模拟带宽/换频点，而不是偷偷挪。
+     * 不在这里做 DC 避让：那会让"目标频率 ≠ VFO 频率"。要避 DC 应当去调模拟带宽/换频点，
+     * 而不是偷偷挪。
      */
     fun setVfoFreq(id: Int, hz: Long, snap: Boolean = true, autoMode: Boolean = true) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
@@ -665,9 +664,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private data class Placement(val hwCenter: Long, val viewCenter: Long)
 
     /**
-     * SDR++ `normalTuning` 的等价实现（绝对频率版）。
+     * NORMAL 调谐的落点计算（绝对频率版）。
      *
-     * 上游用"相对中心的偏移"表达，这里换成绝对频率，但分支与余量逐条保持一致：
+     * 分支与余量：
      * ① 完全在视图内 → 不动视图；②/③ 超出硬件带宽 → 视图贴边、VFO 贴另一侧并搬中心；
      * ④/⑤ 在带内但出了视图 → 只平移视图，留 `span/10` 余量。
      */
@@ -736,7 +735,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** SDR++ `centerTuning`：VFO 固定在正中，只搬硬件中心。 */
+    /** CENTER 调谐：VFO 固定在正中，只搬硬件中心。 */
     private fun placeCenterTuning(st: SdrUiState, target: Long): Placement {
         val half = st.effectiveSampleRateHz / 2.0
         val viewHalf = st.view.spanHz / 2.0
@@ -908,7 +907,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Zoom 滑块（0..1）。映射与 SDR++ 右侧的 Zoom 竖滑块一致：
+     * Zoom 滑块（0..1）。映射：
      * `span = minSpan + t² × (硬件带宽 - minSpan)`，低端变化慢、高端变化快，
      * 这样在窄带附近能细调，而拉到顶刚好回到全带宽。
      *
@@ -973,7 +972,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         val slot = (0 until MAX_VFOS).firstOrNull { s -> st.vfos.none { it.slot == s } } ?: st.vfos.size
         val base = st.selectedVfo?.freqHz ?: st.view.centerHz
-        // 新 VFO 放在选中 VFO 右侧 50kHz，SDR++ 新建时也是错开的
+        // 新 VFO 放在选中 VFO 右侧 50kHz，避免与已有通道重叠
         val freq = clampHz(base + 50_000, MIN_FREQ_HZ, MAX_FREQ_HZ)
         // 落点就按频段表定制式：在调频广播段里新建一路却给 NFM，第一耳朵只有噪声
         val mode = (if (st.autoBandPlan) BandPlan.modeFor(freq) else null) ?: DemodMode.NFM
@@ -1040,7 +1039,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /**
      * 通道条上的点击：点未解锁的 → 解锁它（其余自动锁定）；
-     * 点已解锁的同一个 → 取消解锁（全部锁定），但面板仍显示它，方便对照参数。
+     * 点已解锁的同一个 → 取消解锁（全部锁定），但面板仍显示它，方便查看参数。
      */
     fun toggleEditingVfo(id: Int) {
         // ADS-B 模式下通道条只是"展示"，点它不能解锁 —— 解锁后的下一步通常就是拖动调频
@@ -1106,7 +1105,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = mode.defaultBw.coerceIn(mode.minBw, mode.maxBw)
-        // 去加重跟 SDR++ 一样按解调器的默认值重置：WFM 是 50µs，其余（含 NFM）是关闭。
+        // 去加重按解调器默认值重置：WFM 是 50µs，其余（含 NFM）是关闭。
         // 换模式时不碰立体声/低通/RDS —— 那是用户的选择，只对 WFM 有意义。
         val dfltDeemp = if (mode == DemodMode.WFM) DeempMode.US50.id else DeempMode.NONE.id
         val updated = vfo.copy(
@@ -1114,7 +1113,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             bandwidthHz = bw,
             deempMode = dfltDeemp,
             // 解调器参数同样回默认：这些是构造参数，换模式等于换了一个解调器，
-            // 把上一模式的 AGC 时间常数带过去没有意义（上游是按模式分别存的）。
+            // 把上一模式的 AGC 时间常数带过去没有意义。
             nfmLowPass = true,
             agcAttackMs = mode.defaultAgcAttackMs,
             agcDecayMs = 5f,
@@ -1157,7 +1156,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * FM IF 噪声抑制（SDR++ 的 IF Noise Reduction）。
+     * FM IF 噪声抑制。
      *
      * 只对 NFM / WFM 生效：NFM 用 [preset]（0=NOAA APT / 1=Voice / 2=Narrow Band），
      * WFM 在 native 侧固定用 Broadcast(32)。
@@ -1174,7 +1173,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 功率静噪门限。口径与 SDR++ `PowerSquelch` 完全一致：
+     * 功率静噪门限。口径：
      * `10*log10(平均幅度)`，范围 -100..0 dB，-100 等于不静音。
      *
      * 判决在 IF 链上（解调前），整块通过或整块置零，没有回差与渐变。
@@ -1190,7 +1189,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 静噪模式，对应 SDR++ 的 Squelch Mode：0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode)。
+     * 静噪模式：0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode)。
      *
      * 切到 CTCSS 会改动 AF 链拓扑（插入/移除检测块），由 native 侧重建该通道。
      */
@@ -2086,7 +2085,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    // ---- NFM / AM / SSB / CW 的解调器参数（SDR++ 各模式菜单里的滑块）----
+    // ---- NFM / AM / SSB / CW 的解调器参数 ----
 
     /** NFM 低通：热改，不重建链，可以边听边比较。 */
     fun setVfoNfmLowPass(id: Int, on: Boolean) {
@@ -2097,7 +2096,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** AGC 攻击时间（毫秒）。上游范围 1–200。 */
+    /** AGC 攻击时间（毫秒），范围 1–200。 */
     fun setVfoAgcAttack(id: Int, ms: Float) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
@@ -2108,7 +2107,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** AGC 释放时间（毫秒）。上游范围 1–20。 */
+    /** AGC 释放时间（毫秒），范围 1–20。 */
     fun setVfoAgcDecay(id: Int, ms: Float) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
@@ -2129,7 +2128,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** CW 侧音（Hz）。上游 250–1250。 */
+    /** CW 侧音（Hz），范围 250–1250。 */
     fun setVfoCwTone(id: Int, hz: Int) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
@@ -2495,7 +2494,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * RSP1 的三段增益。
      *
      * 分开而不是合成"总增益"：LNA 在射频端决定灵敏度，基带在 ADC 前只影响底噪，
-     * 两者的噪声系数完全不同。上游 miri_sdr 也是这三项分开给的。
+     * 两者的噪声系数完全不同。
      */
     fun setRsp1Gain(basebandDb: Int = -1, lnaReduced: Boolean? = null, mixerReduced: Boolean? = null) {
         val st = _uiState.value
@@ -2612,7 +2611,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** 按频段自动选解调模式（对应 SDR++ 的 band plan 自动模式）。 */
+    /** 按频段自动选解调模式。 */
     fun setAutoBandPlan(on: Boolean) {
         val st = _uiState.value
         _uiState.value = st.copy(autoBandPlan = on)
@@ -2635,7 +2634,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    // ---- 显示：FFT 窗 / Hold / 平滑 / 手动量程（SDR++ Display 菜单）----
+    // ---- 显示：FFT 窗 / Hold / 平滑 / 手动量程 ----
 
     fun setFftWindow(w: Int) {
         val st = _uiState.value
@@ -2679,9 +2678,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 手动量程上限（SDR++ 右侧 "Max"）。约束：至少比下限高 10 dB。
+     * 手动量程上限。约束：至少比下限高 10 dB。
      *
-     * 上游也是这么钳的（`fftMax = max(fftMax, fftMin + 10)`）——不钳的话
+     * 不钳的话
      * 两个滑块会交叉，瀑布直接变成一片纯色，用户看不出是设置错了。
      */
     fun setDisplayMax(db: Float) {
@@ -2693,7 +2692,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** 手动量程下限（SDR++ 右侧 "Min"）。约束：至少比上限低 10 dB。 */
+    /** 手动量程下限。约束：至少比上限低 10 dB。 */
     fun setDisplayMin(db: Float) {
         val st = _uiState.value
         val v = db.coerceIn(-160f, 0f).coerceAtMost(st.display.maxDb - 10f)
@@ -2706,8 +2705,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /**
      * 切换调谐模式。
      *
-     * 切到 CENTER 时立刻把当前 VFO 拉到正中（SDR++ 也是这么做的：
-     * 切模式那一下会 `tuner::tune(CENTER, ...)`），否则用户会看到 VFO 还在原地、
+     * 切到 CENTER 时立刻把当前 VFO 拉到正中，否则用户会看到 VFO 还在原地、
      * 但下一次调谐突然跳成居中，像"按坏了"。
      */
     fun setTuningMode(mode: TuningMode) {
@@ -2766,7 +2764,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var scanJob: Job? = null
 
     /**
-     * 参数改动。范围一律夹进当前可见跨度——上游也只在可见带内取数据。
+     * 参数改动。范围一律夹进当前可见跨度——扫描只能用可见带内的 FFT 数据。
      * 具体的内缩规则在 [ScanMath.range]（纯函数，有单测）。
      */
     private fun scanRange(st: SdrUiState): Pair<Long, Long> = ScanMath.range(
@@ -2842,14 +2840,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 开始扫描。状态机逐条照搬上游 `misc_modules/scanner`：
+     * 开始扫描。状态机：
      *
-     * - 每 100 ms 一个循环（上游写死 10 Hz）；
-     * - 每轮先把 VFO 摆到 `current`（上游是 `normalTuning`）；
+     * - 每 100 ms 一个循环（10 Hz）；
+     * - 每轮先把 VFO 摆到 `current`；
      * - **Receiving**：停在命中频率上，电平一直够就继续停；跌破门限超过 Linger 才回到 Seeking；
      * - **Seeking**：从 current 沿扫描方向按步进逐个测，命中就转 Receiving；
-     *   扫到区间尽头都没命中就整段回绕（上游也是 `current > stopFreq → startFreq`）；
-     * - **Tuning**：改频后等 Tuning Time 再测。我们改频是瞬时的，但仍要等新 FFT 数据，
+     *   扫到区间尽头都没命中就整段回绕；
+     * - **Tuning**：改频后等 Tuning Time 再测。改频是瞬时的，但仍要等新 FFT 数据，
      *   否则会拿旧帧去判新频点（表现为"扫到的东西对不上"）。
      */
     fun startScan() {
@@ -2928,7 +2926,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                                 hits++
                             }
                             if (!found && !reverseLock) {
-                                // 反向再找一遍（上游的 reverseLock：反向命中后锁定该方向）
+                                // 反向再找一遍（反向命中后锁定该方向）
                                 ScanMath.seek(
                                     f.bins, viewStart, span, current, -dir, c.stepHz,
                                     c.startHz, c.endHz, measW, c.levelDb
@@ -3244,7 +3242,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                             bandwidthHz = mode.defaultBw,
                             // 上次选的调谐粒度要接着用，否则每次启动都被打回 1 kHz
                             stepHz = settings.lastStepHz.takeIf { it > 0 } ?: mode.snapHz,
-                            // 去加重按解调器默认值：WFM 50µs，其余关闭（与 SDR++ 一致）
+                            // 去加重按解调器默认值：WFM 50µs，其余关闭
                             deempMode = if (mode == DemodMode.WFM) DeempMode.US50.id else DeempMode.NONE.id
                         )
                     )
@@ -3486,8 +3484,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             frequencyHz = vfo.freqHz,
             name = "",
             mode = vfo.mode,
-            // 带宽一起存：SDR++ 的 frequency_manager 也是这么做的，
-            // 否则回访窄带频点时会被当前模式的默认带宽撑开
+            // 带宽一起存，否则回访窄带频点时会被当前模式的默认带宽撑开
             bandwidthHz = vfo.bandwidthHz,
             note = "",
             folderId = folderId
@@ -3497,13 +3494,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return b
     }
 
-    /** 导出成 SDR++ 可读的 JSON 文本（写文件由界面层用 SAF 完成）。 */
+    /** 导出成书签 JSON 文本（写文件由界面层用 SAF 完成）。 */
     fun exportBookmarksJson(): String = BookmarkIo.export(_uiState.value.bookmarks)
 
     /**
-     * 导入上游格式的 JSON。
+     * 导入书签 JSON。
      *
-     * 与上游一致：**按名字去重**（同名跳过），导入的条目落在"未分类"。
+     * **按名字去重**（同名跳过），导入的条目落在"未分类"。
      * 返回 (新增条数, 跳过条数)；解析不出 bookmarks 键时两者都是 0。
      */
     fun importBookmarksJson(text: String): Pair<Int, Int> {
@@ -3647,8 +3644,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 紧接着再切书签模式，白重建两遍解调链。
         setVfoFreq(vfo.id, b.frequencyHz, snap = false, autoMode = false)
         setVfoMode(vfo.id, b.mode)
-        // SDR++ 的应用书签顺序是：设模式 → 设带宽 → 调谐。带宽放在设模式之后，
-        // 是因为 setVfoMode 会把带宽重置成该模式的默认值。
+        // 顺序：先调频，再设模式，最后恢复书签里的带宽——
+        // setVfoMode 会把带宽重置成该模式的默认值，带宽必须放在它之后。
         if (b.bandwidthHz > 0) setVfoBandwidth(vfo.id, b.bandwidthHz)
         return true
     }

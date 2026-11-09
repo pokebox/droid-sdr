@@ -29,7 +29,7 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
  * 从参数抽屉里提出来单独成一栏：这些选项调的是"看的方式"，不是设备参数，
  * 调的时候要同时盯着频谱看结果，藏在两层抽屉后面很不方便。
  *
- * 分组沿用 SDR++ 的语义：FFT 段决定**怎么算**（点数/刷新率/窗），
+ * 分组：FFT 段决定**怎么算**（点数/刷新率/窗），
  * 显示段决定**怎么画**（量程、色图、刻度、书签）。
  */
 @Composable
@@ -137,7 +137,7 @@ fun FftPanel(
             }
 
             Spacer(Modifier.height(8.dp))
-            // SDR++ 右侧那根 Zoom 竖滑块的等价物。手势缩放仍然保留，
+            // Zoom 滑块。手势缩放仍然保留，
             // 但滑块能给“精确回到某个跨度”和单手操作，不必双指。
             val sr = state.effectiveSampleRateHz.toDouble()
             val zoom = if (sr <= 1_000.0) 1f else
@@ -162,7 +162,7 @@ fun FftPanel(
             ) { controller.setAutoRange(it) }
 
             if (!state.display.autoRange) {
-                // SDR++ 右侧是两个独立滑块（Max / Min），不是"一个跨度"。
+                // 上限与下限分开设置，而不是只给"一个跨度"。
                 // 跨度模式下用户没法把噪声底单独抬起来看弱信号。
                 ValueSlider(
                     title = "上限 Max",
@@ -194,7 +194,7 @@ fun FftPanel(
             ) { onPrefsChange(prefs.copy(colormap = it)) }
 
             Spacer(Modifier.height(8.dp))
-            // 对应 SDR++ Frequency Manager 的 "Bookmark display mode"
+            // 书签在频谱上的显示位置
             Text("频谱上的书签", style = t.controlLabel, color = c.textPrimary)
             ChipRow(
                 options = listOf(0, 1, 2),

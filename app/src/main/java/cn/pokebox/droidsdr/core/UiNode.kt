@@ -3,7 +3,7 @@ package cn.pokebox.droidsdr.core
 /**
  * 插件参数控件树的节点。
  *
- * 这是 Kotlin 侧对 SDR++ `SmGui::DrawList` 的等价物。原生端不认识"插件"，
+ * 原生端不认识"插件"，
  * 只认识这些原语，收到什么就渲染什么。
  *
  * [id] 必须由后端给出且跨帧稳定（建议 FNV-1a(模块名/控件路径/序号)）。

@@ -98,7 +98,7 @@ struct ErrEntry {
  * dump1090 modesInitErrorInfo()：预计算 1/2 比特错误的 syndrome 表。
  *
  * **从第 5 位开始**：DF 类型字段出错会改变报文长度，纠它反而更危险。
- * 107 个单比特 + C(107,2)=5671 个双比特 = 5778 项，与上游 NERRORINFO 相同。
+ * 107 个单比特 + C(107,2)=5671 个双比特 = 5778 项。
  *
  * 相同 syndrome 时按「比特数少的优先」排序 —— 单比特 i 与双比特 (i, parity)
  * 的 syndrome 相同（parity 位的表项是 0），先命中单比特才能通过 maxfix=1 的检查。

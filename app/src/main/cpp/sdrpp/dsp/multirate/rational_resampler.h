@@ -1,5 +1,5 @@
 #pragma once
-#include <stdio.h>   // 上游靠外部传入，单独编译时必须显式包含
+#include <stdio.h>   // 单独编译时必须显式包含
 #include <mutex>
 #include <vector>
 #include <numeric>
@@ -162,7 +162,7 @@ namespace dsp::multirate {
             double tapBandwidth = std::min<double>(_inSamplerate, _outSamplerate) / 2.0;
             double tapTransWidth = tapBandwidth * 0.1;
             // 先建新抽头、喂给多相重采样器（它会把抽头复制进分支组），再释放旧的。
-            // 原来的 free → 赋值顺序留了一个悬垂窗口。
+            // 反过来做会留一个悬垂窗口。
             tap<float> nt = taps::lowPass(tapBandwidth, tapTransWidth, tapSamplerate);
             for (int i = 0; i < nt.size; i++) { nt.taps[i] *= (float)interp; }
             resamp.setRatio(interp, decim, nt);

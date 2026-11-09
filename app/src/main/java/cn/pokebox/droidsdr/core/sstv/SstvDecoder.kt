@@ -902,7 +902,7 @@ class SstvDecoder(
         }
 
         // ── 自动识别：宽度分档 + 4 个间隔的均值/方差 ──────────────────────
-        // 瀑布模式不猜模式——上游 robot36 压根没有这层，模式只认 VIS。
+        // 瀑布模式不猜模式——只有 VIS 才决定模式。
         // 猜错的代价是整幅图按错误几何解，比"慢一点发现"严重得多。
         if (autoDetect && !modeConfirmed && !roll) {
             val guess = estimator.onSync(widthMs, ref)

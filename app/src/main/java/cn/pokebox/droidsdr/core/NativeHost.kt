@@ -280,7 +280,7 @@ object SdrNative {
     /** 去加重档位：0=关 1=22µs 2=50µs 3=75µs（[DeempMode.id]）。 */
     external fun vfoSetDeempMode(id: Int, mode: Int)
 
-    // ---- WFM 解码选项（对应 SDR++ WFM 菜单的勾选框）----
+    // ---- WFM 解码选项 ----
     /** 立体声解码；关掉＝强制单声道。 */
     external fun vfoSetStereo(id: Int, on: Boolean)
     /** 解调器内部 15 kHz 音频低通。 */
@@ -290,7 +290,7 @@ object SdrNative {
     /** RDS 解码。 */
     external fun vfoSetRds(id: Int, on: Boolean)
 
-    // ---- NFM / AM / SSB / CW 的解调器参数（对应 SDR++ radio 模块各模式菜单）----
+    // ---- NFM / AM / SSB / CW 的解调器参数 ----
     /** NFM 解调器内部低通（热改，不重建链）。 */
     external fun vfoSetNfmLowPass(id: Int, on: Boolean)
     /** AM/SSB/CW 的 AGC：attack/decay 单位为毫秒；AM 另外可选载波 AGC。 */

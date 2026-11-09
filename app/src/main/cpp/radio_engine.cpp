@@ -39,8 +39,7 @@
 namespace sdr {
 namespace {
 
-// 上限按 SDR++ 的档位表给到 65536：点数决定"能放大到多细"，
-// 4096 点在 2 MS/s 下是 488 Hz/bin，看不出窄带载波的形状。
+// 点数决定"能放大到多细"：4096 点在 2 MS/s 下是 488 Hz/bin，看不出窄带载波的形状。
 constexpr int MAX_FFT_SIZE = 65536;
 // 不用 M_PI：MinGW 下要 _USE_MATH_DEFINES 才有，Android 有，统一自带一个更省事
 constexpr double PI_D = 3.14159265358979323846;
@@ -48,13 +47,6 @@ constexpr int IQ_QUEUE_SAMPLES = 1 << 21;   // 2M 采样 ≈ 1 秒 @2MS/s
 constexpr int FEED_BLOCK = 4096;            // 单次送入 VFO 链的样本上限（< stream 缓冲）
 constexpr int AUDIO_RING_FRAMES = 96000;    // 2 秒 @48k
 
-/**
- * 每个 VFO 一个音频环形缓冲。
- *
- * **必须覆盖写，绝不能累加**：之前所有 VFO 共用一个环、写入时把新样本加到环里残留的
- * 旧值上，于是每一圈都在叠上一圈的声音——听感就是"回声 + 越叠越吵最后变成噪音"。
- * 多路混音放到读取端做（readAudio 里按帧求和）。
- */
 /**
  * 通道输出延迟线：把解调后的音频存起来，延迟 N 帧再吐出来。
  *
@@ -120,6 +112,12 @@ struct DelayLine {
     }
 };
 
+/**
+ * 每个 VFO 一个音频环形缓冲。
+ *
+ * **必须覆盖写，不能累加**：累加会把环里残留的旧样本一起加进来，
+ * 听感是回声、越叠越吵。多路混音在读取端按帧求和。
+ */
 struct AudioRing {
     std::mutex mtx;
     std::vector<int16_t> buf;
@@ -223,11 +221,10 @@ struct AudioRing {
 };
 
 /**
- * 通用音频抽头（对照 SDR++ 的 Sink）。
+ * 通用音频抽头。
  *
- * 以前每个消费者（录音、SSTV）都在 Vfo 里占一个固定环 + 一对 JNI 函数，
- * 再加一种消费者就要再写一遍。现在统一成 Tap：一个环 + 开关 + 可选重采样，
- * 消费者按 id 挂/摘/取数，native 只负责"往每个开着的抽头里推一份"。
+ * 一个环 + 开关 + 可选重采样，消费者按 id 挂/摘/取数，
+ * native 只负责"往每个开着的抽头里推一份"，加新消费者不用改 Vfo 结构。
  *
  * 抽头位置固定在**静噪之后、音量与静音之前**：静音只影响扬声器，
  * 抽头拿到的永远是解调结果（所以通道静音时 SSTV 照样能解）。
@@ -258,12 +255,13 @@ inline int ringUsed(int head, int tail) {
 }
 
 /**
- * FFT 窗。编号与 SDR++ Display 菜单的下拉顺序一致：
- * 0 = Rectangular，1 = Blackman，2 = Nuttall（上游默认 Nuttall）。
+ * FFT 窗：0 = Rectangular，1 = Blackman，2 = Nuttall。
  *
- * 系数与上游 `dsp/window/{blackman,nuttall}.h` 逐个一致，分母用 N 而不是 N-1
- * （`cosine()` 里就是 `cos(i * 2π * n / N)`）——差这一个 1 会让窗两端不为零，
- * 旁瓣抬起来，弱信号就被邻道泄漏盖住了。
+ * 窗决定旁瓣高度：矩形窗频率分辨率最高但旁瓣只 -13 dB，强台旁边的弱信号会被盖住；
+ * Nuttall 旁瓣 -93 dB，代价是主瓣宽一倍。
+ *
+ * 分母用 N 而不是 N-1：差这一个 1 会让窗两端不为零，旁瓣抬起来，
+ * 弱信号就被邻道泄漏盖住了。
  */
 static float fftWindowValue(int kind, int i, int n) {
     const double x = 2.0 * PI_D * (double)i / (double)n;
@@ -361,28 +359,21 @@ private:
 };
 
 /**
- * 功率静噪。**逐行对齐上游** `dsp/noise_reduction/power_squelch.h`：
+ * 功率静噪：按通道功率门限决定整块信号放行还是置零。
  *
- *   volk_32fc_magnitude_32f(mag, in, count);   // 逐样本取模
- *   sum = 平均幅度;
- *   if (10*log10f(sum) >= level) 原样输出 else 整块写 0;
+ *   逐样本取模 → 求平均幅度 → `10*log10(mean)` 与门限比较
+ *   高于门限：整块原样输出；低于门限：整块写 0
  *
- * 位置也一样：接在通道滤波器之后、解调之前，按块判决，没有回差、没有平滑、
- * 没有渐变门。之前这里做过几处"改良"（dBFS 归一化、拿频谱 bin 当电平、
- * 6 dB 回差 + 渐变门、8 块电平平滑），听感更稳但开关特性和门限刻度和原版
- * 都对不上，现在全部去掉，只保留上游那一份逻辑。
+ * 接在通道滤波器之后、解调之前，按块判决，没有回差、平滑或渐变。
+ * 电平口径为 `10*log10(平均幅度)`（不是 20*log10），范围 -100..0 dB。
  *
- * 电平口径同样是 `10*log10(平均幅度)`（不是 20*log10），范围 -100..0 dB。
- *
- * 判决窗口 = 一次 process 的块长。上游一块是 `stream::read()` 返回的样本数，
- * 我们这边是 IF 链的块长，两者量级相同但不必相等；临界点抖动幅度随之不同，
- * 这是"逐行一致"的必然结果，不再补平滑。
+ * 判决窗口就是一次 process 的块长；块越短，临界点抖动越频繁。
  */
 class PowerSquelch : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::complex_t>;
 
 public:
-    /** 上游 radio_module.h 的 MIN_SQUELCH / MAX_SQUELCH。 */
+    /** 门限取值范围：-100 dB 等于不静音，0 dB 为上限。 */
     static constexpr float MIN_LEVEL = -100.0f;
     static constexpr float MAX_LEVEL = 0.0f;
 
@@ -414,8 +405,7 @@ public:
         sum /= (float)count;
         const float db = 10.0f * log10f(sum + 1e-12f);
 
-        // 逐块判决，与上游 process() 完全一致：不平滑、不回差、不渐变。
-        // 块长差多少，临界点抖多少，两边是同一个量级——要"更稳"就不再是原版行为。
+        // 逐块判决：不平滑、不回差、不渐变，门限附近会随块间噪声自然通断。
         _levelDb.store(db, std::memory_order_relaxed);
         const bool open = db >= _level.load(std::memory_order_relaxed);
         if (_open.exchange(open, std::memory_order_relaxed) != open) {
@@ -441,16 +431,16 @@ private:
 };
 
 /**
- * FM IF 噪声抑制。**逐行对齐上游** `dsp/noise_reduction/fm_if.h`：
+ * FM IF 噪声抑制。
  *
  * 每个输入样本取最近 bins 个样本、乘 Nuttall 窗、做 FFT，只保留幅度最大的
  * 那一个 bin，其余清零后逆变换，取中心样本作为输出。效果是"每时每刻只放行
  * 最强的那根谱线"——弱信号和噪声被压掉，语音仍然连得上。
  *
- * 上游用 fftw，支持任意 N（预设 9/15/31/32）；这里用 radix-2 FFT，
- * 所以 N 取最近的 2 的幂（8/16/32/32），窗长与等效带宽差不到 10%。
+ * 使用 radix-2 FFT，N 取最近的 2 的幂（预设 9/15/31/32 → 8/16/32/32），
+ * 窗长与等效带宽差不到 10%。
  *
- * 只保留一个 bin 后，逆变换在 m=N/2 处就是 X[k]*(-1)^k（FFTW 逆变换不归一化），
+ * 只保留一个 bin 后，逆变换在 m=N/2 处就是 X[k]*(-1)^k（逆变换不归一化），
  * 因此不需要真的做 IFFT：算出 X[k] 取最大幅度再乘个符号即可。
  */
 class FmIfNr : public dsp::Processor<dsp::complex_t, dsp::complex_t> {
@@ -464,7 +454,7 @@ public:
         base_type::init(in);
     }
 
-    /** 上游 setBins：在块边界重建（上游同样是 tempStop / 重建 / tempStart）。 */
+    /** 改点数：只置标志，由处理线程在块边界重建表，避免与运算并发。 */
     void setBins(int bins) {
         if (bins != _pending.load(std::memory_order_relaxed)) {
             _pending.store(std::max(4, bins), std::memory_order_relaxed);
@@ -529,7 +519,7 @@ private:
 
     void buildTables() {
         _win.resize(_n);
-        // 上游：window::nuttall(i, _bins - 1)，系数与 dsp/window/cosine.h 一致
+        // Nuttall 窗，分母取 N-1 让两端落到 0
         const double denom = (double)std::max(1, _n - 1);
         for (int i = 0; i < _n; i++) {
             const double x = 2.0 * PI_D * (double)i / denom;
@@ -604,17 +594,16 @@ private:
 };
 
 /**
- * CTCSS 静噪。**逐行对齐上游** `dsp/noise_reduction/ctcss_squelch.h`：
+ * CTCSS 静噪：检测解调音频里的亚音频率，按"是否为要求音调"决定放行或静音。
  *
- * 1. 把解调后的音频当复数用（L=I、R=Q），正交下变频 + 抽取到 500 Hz、
+ * 1. 把音频当复数用（L=I、R=Q），正交下变频 + 抽取到 500 Hz、
  *    带宽 200 Hz、中心偏移 160.55 Hz（音调 67–254 Hz 正好落在这个窗口内）；
  * 2. 四相鉴频得到音调的瞬时频率；
  * 3. 均值 / 方差各做 0.95-0.05 递归，对方差跑 Schmitt（进 1000 / 出 1100）；
  * 4. 方差稳定且频率跳出上次的匹配区间时，二分匹配 51 个标准音调，
  *    并按「是否等于要求音调」决定是否静音；方差上升沿立刻静音并清空音调。
  *
- * 与上游一致：`requiredTone == NONE`（Decode Only）时只检测不门控；
- * `ANY` 时任何有效音调都放行。
+ * `requiredTone == NONE`（仅解码）时只检测不门控；`ANY` 时任何有效音调都放行。
  */
 class CtcssSquelch : public dsp::Processor<dsp::stereo_t, dsp::stereo_t> {
     using base_type = dsp::Processor<dsp::stereo_t, dsp::stereo_t>;
@@ -661,7 +650,7 @@ public:
             _ddcBuf.resize(count);
             _fmBuf.resize(count);
         }
-        // 上游就是把 stereo_t 当 complex_t 用（L=I、R=Q）
+        // stereo_t 的 L/R 直接当作 I/Q 送进下变频
         const int ddcOutCount = ddc.process(
                 count, reinterpret_cast<const dsp::complex_t*>(in), _ddcBuf.data());
         fm.process(ddcOutCount, _ddcBuf.data(), _fmBuf.data());
@@ -716,7 +705,7 @@ public:
             _varOk = nvarOk;
         }
 
-        // 与上游一致：Decode Only（NONE）时永不门控
+        // 仅解码模式（NONE）永不门控
         if (rtone != TONE_NONE && _mute.load(std::memory_order_relaxed)) {
             memset(out, 0, sizeof(dsp::stereo_t) * (size_t)count);
         } else {
@@ -745,7 +734,6 @@ private:
 /**
  * 电平平滑：上升快、回落慢。
  *
- * 原来两头都用 0.35，结果是"变化看不出、掉下去也不跟手"。S 表就是这么做的：
  * 信号一上来立刻顶到位，消失时缓缓落回去——视觉灵敏，又不会抖成一片。
  */
 static inline float smoothLevelDb(float prev, float now) {
@@ -753,7 +741,7 @@ static inline float smoothLevelDb(float prev, float now) {
     return prev + (now - prev) * a;
 }
 
-/** SDR++ 的 RAW 解调：把 IQ 直接当双声道放出来（I 左 / Q 右）。 */
+/** RAW 解调：把 IQ 原样当双声道输出（I 左 / Q 右），不做任何处理。 */
 class RawDemod : public dsp::Processor<dsp::complex_t, dsp::stereo_t> {
     using base_type = dsp::Processor<dsp::complex_t, dsp::stereo_t>;
 
@@ -798,8 +786,7 @@ size_t wavHeader(uint8_t* h, uint32_t sampleRate, uint32_t frames, uint16_t chan
 }
 
 /**
- * 去加重时间常数。与 SDR++ radio 模块的 deempTaus 表一致：
- * None / 22µs / 50µs / 75µs。None 用一个极小 tau（≈直通）。
+ * 去加重时间常数：None / 22µs / 50µs / 75µs。None 用一个极小 tau（≈直通）。
  */
 constexpr double DEEMP_TAUS[DEEMP_MODE_COUNT] = { 1e-9, 22e-6, 50e-6, 75e-6 };
 
@@ -843,8 +830,6 @@ double channelBandwidth(double requested, double ifRate) {
  *
  * SSB 的"频率"是**载波/边带边沿**，而 `RxVFO` 的 offset 是**通带中心**：
  * USB 的通带在载波之上（中心 = 载波 + bw/2），LSB 在载波之下（中心 = 载波 - bw/2）。
- * 上游 `VFOManager::VFO::setOffset` 做的就是这件事——REF_LOWER 时
- * `centerOffset = offset + bw/2`，REF_UPPER 时 `centerOffset = offset - bw/2`。
  *
  * 少了这一步，SSB 会在错误的频点上取信号：拨到 7.050 MHz USB，
  * 实际解出来的是 7.0486–7.0514 那一段，听起来"能出声但人声发闷、串到邻道"。
@@ -857,8 +842,8 @@ double vfoCenterOffset(const VfoParams& p, double bw, double center) {
 }
 
 /**
- * IF Noise Reduction 预设 → 上游 `ifnrTaps`（bins 数）。
- * 0=NOAA APT 9，1=Voice 15，2=Narrow Band 31，其它（WFM 固定）Broadcast 32。
+ * IF 降噪预设 → 滑窗点数。
+ * 0=NOAA APT 9，1=Voice 15，2=Narrow Band 31，其它（WFM 固定）32。
  */
 int ifNrBinsForPreset(int preset) {
     switch (preset) {
@@ -885,11 +870,10 @@ struct Engine::Vfo {
     FmIfNr* fmnr = nullptr;
     /** CTCSS 静噪（静噪模式为 CTCSS 时存在），挂在解调之后、重采样之前。 */
     CtcssSquelch* ctcss = nullptr;
-/**
- * 噪声抑制。上游有 `dsp/noise_reduction/noise_blanker.h` 但这个版本**没有任何解调器在用**
- * （grep 不到引用），等于死代码。这里按上游 IF 链的排布把它放在静噪**之前**：
- * 脉冲在进静噪判决前就该被削掉，否则一个尖峰会顶开整块静噪。
- */
+    /**
+     * 噪声抑制：削掉脉冲尖峰。放在静噪之前——尖峰会顶开整块静噪，
+     * 先削掉再判决，静噪才不会被单个脉冲打开。
+     */
     dsp::noise_reduction::NoiseBlanker* blanker = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
     // ---- RDS 支路（仅 WFM 且开启 RDS 时存在）----
@@ -963,8 +947,7 @@ struct Engine::Vfo {
         if (afResamp) { delete afResamp; afResamp = nullptr; }
         if (ctcss) { delete ctcss; ctcss = nullptr; }
         if (demod) { delete demod; demod = nullptr; }
-        // 顺序必须从下游往上游拆：IF 链是 blanker → squelch → fmnr → demod，
-        // 先删上游会留下仍在跑的下游去读已释放的流（use-after-free）。
+        // 释放顺序必须从后级往前级：先删前级会留下仍在跑的后级去读已释放的流。
         if (fmnr) { fmnr->stop(); delete fmnr; fmnr = nullptr; }
         if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
         if (blanker) { blanker->stop(); delete blanker; blanker = nullptr; }
@@ -978,10 +961,10 @@ struct Engine::Impl {
     /** ADS-B 解调支路。自带上限缓冲与报文队列，见 adsb_demod.h。 */
     AdsbDemod adsb;
     /**
-     * IQ 预处理（与上游 `IQFrontEnd` 的 preproc 链同序）：抽取 → 直流抑制。
+     * IQ 预处理：抽取 → 直流抑制。
      *
-     * 两个块都由 worker 线程直接调 `process()` 驱动，**不 start 线程**——
-     * 上游是靠 dsp::chain 跑的，这里只有一级，用线程反而多一次交接和一处死锁面。
+     * 两个块都由 worker 线程直接调 `process()` 驱动，不单独起线程——
+     * 只有一级链，起线程反而多一次交接和一处死锁面。
      */
     dsp::multirate::PowerDecimator<dsp::complex_t> decim;
     dsp::correction::DCBlocker<dsp::complex_t> dcBlock;
@@ -1099,7 +1082,7 @@ void Engine::setSampleRate(double sr) {
                 ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
         v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
     }
-    // 去直流的拐点也跟着采样率走（上游 genDCBlockRate = 50/sr）
+    // 去直流的拐点也跟着采样率走（50 / sr）
     {
         std::lock_guard<std::mutex> pre(_preMtx);
         if (_iqCorrection.load()) { _impl->dcBlock.setRate(50.0 / eff); }
@@ -1107,7 +1090,7 @@ void Engine::setSampleRate(double sr) {
 }
 
 void Engine::setDecimation(int ratio) {
-    // 只接受 2 的幂，且不超过上游 PowerDecimator 支持的范围
+    // 只接受 2 的幂，上限 64×
     int r = 1;
     while (r * 2 <= ratio && r < 64) { r *= 2; }
     if (r == _decimRatio.load()) { return; }
@@ -1170,8 +1153,8 @@ void Engine::setFftSize(int n) {
      * 这里**只写目标值**，不碰 Fft 内部缓冲。
      *
      * 本函数由 JNI 在 UI 线程调用，而 Fft::compute 正在 worker 线程里用同一组
-     * _win/_re/_im。以前在这里直接 configure() 会把这些 vector 重新分配掉，
-     * 和 compute 抢指针——点几下点数档位就可能崩或者卡住。
+     * _win/_re/_im。在这里直接 configure() 会把这些 vector 重新分配，
+     * 与 compute 抢指针——点几下点数档位就可能崩或卡住。
      * 真正的重配放在 publishFft（worker）里，由它发现目标值变了再切换。
      */
     _fftSize.store(p);
@@ -1284,7 +1267,7 @@ void Engine::workerLoop() {
             }
         }
 
-        // 抽取 → 直流抑制（与上游 preproc 链同序），之后的 FFT 与 VFO 都用有效采样率
+        // 抽取 → 直流抑制，之后的 FFT 与 VFO 都用有效采样率
         int dn = n;
         {
             std::lock_guard<std::mutex> lk(_preMtx);
@@ -1307,7 +1290,7 @@ void Engine::workerLoop() {
 }
 
 void Engine::feedVfos(const float (*iq)[2], int count) {
-    // 诊断：VFO 之前的平均幅度，用来和静噪电平对照（链路有没有额外增益）。
+    // 诊断：VFO 之前的平均幅度，用来和静噪电平比较，判断链路有没有额外增益。
     // 每块都算的话是 2M 次 sqrt/秒（实测量级 ~5% 单核），只为看一眼日志不值当，
     // 这里每 128 块（约 250 ms）算一次。
     static std::atomic<uint32_t> preTick{0};
@@ -1355,11 +1338,11 @@ void Engine::publishFft(const float* iq, int count) {
     // 有效采样率（抽取之后）：FFT 的 bin 宽度、每帧样本数都按它算
     const double sr = _effSr.load();
     /*
-     * 取样规则照抄 SDR++ `IQFrontEnd::genReshapeParams`：
+     * 取样规则：
      *   interval = round(sr / rate)        每帧间隔的样本数
      *   nz       = min(interval, fftSize)  这一帧真正取用的样本数
      *   skip     = interval - nz           丢掉的样本数
-     * fftSize 大于 interval 时**补零**，而不是硬等满 fftSize 个样本。
+     * fftSize 大于 interval 时补零，而不是硬等满 fftSize 个样本。
      * 后者会拉长时间窗（快速变化被抹平），而且瀑布帧率会掉到 sr/fftSize。
      */
     const int interval = std::max(1, (int)std::llround(sr / (double)_fftRate.load()));
@@ -1414,14 +1397,12 @@ void Engine::fftLoop() {
             std::lock_guard<std::mutex> lk(_fftMtx);
             if ((int)_fftOut.size() != fftSize) { _fftOut.assign(fftSize, -140.0f); }
             q.fft.compute(q.snapshot.data(), _fftOut.data());
-            // 这里不做平滑：上游 Display→FFT Smoothing 默认是关的，平滑属于显示选项，
-            // 由界面层按开关处理。而且静噪要读这一帧的原始电平，平滑会把门限拖慢。
+            // 不做平滑：平滑属于显示选项，由界面层按开关处理；
+            // 而且静噪要读原始电平，平滑会把门限反应拖慢。
             _fftSeq.fetch_add(1, std::memory_order_release);
         }
         // snapshot 现在可以交还给 worker 了
         q.fftBusy.store(false);
-
-        // 静噪取这一帧的 bin 电平（上游也是在 FFT 之后做的）
 
     // 每 2 秒打一行诊断：出问题时（没声音/卡）先看这里
     static std::atomic<int> dbg{0};
@@ -1576,8 +1557,8 @@ void Engine::rebuildVfo(Vfo* v) {
     v->rx = new dsp::channel::RxVFO();
     v->rx->init(&v->in, sr, ifRate, bw, offset);
 
-    // IF 链顺序与上游 radio_module.h 完全一致：
-    //   NoiseBlanker → PowerSquelch → FMIF Noise Reduction → 解调
+    // IF 链顺序：
+    //   NoiseBlanker → PowerSquelch → FMIF 降噪 → 解调
     dsp::stream<dsp::complex_t>* ifOut = &v->rx->out;
 
     if (v->p.noiseBlanker) {
@@ -1596,8 +1577,7 @@ void Engine::rebuildVfo(Vfo* v) {
                                                   : PowerSquelch::MIN_LEVEL);
     ifOut = &v->squelch->out;
 
-    // FM IF 降噪只对 NFM/WFM 开放（上游 getFMIFNRAllowed）；NFM 用用户选的预设，
-    // 其余模式固定 Broadcast(32)，与上游 selectDemod 的写法一致。
+    // IF 降噪只对 NFM/WFM 开放；NFM 用用户选的预设，其余模式固定 32 点。
     const bool ifnrAllowed = (v->p.mode == DEMOD_NFM || v->p.mode == DEMOD_WFM);
     if (ifnrAllowed && v->p.ifNrOn) {
         const int bins = (v->p.mode == DEMOD_NFM) ? ifNrBinsForPreset(v->p.ifNrPreset) : 32;
@@ -1608,18 +1588,16 @@ void Engine::rebuildVfo(Vfo* v) {
 
     switch (v->p.mode) {
         case DEMOD_WFM: {
-            // 必须用 init() 显式传 6 个参数，**不能**用构造函数：
-            // 上游的 BroadcastFM(...) 只把前 5 个转给 init()，rdsOut 被丢掉了
-            // （`init(in, dev, sr, stereo, lowPass)`），结果 rdsOut 恒为 false，
-            // RDS 支路一个样本都收不到。上游 radio 模块也是自己调 init()。
+            // 必须用 init() 显式传满参数，不能用构造函数：
+            // BroadcastFM 的构造函数只转发前 5 个参数，rdsOut 会被丢掉，
+            // 结果 RDS 支路一个样本都收不到。
             auto* bfm = new dsp::demod::BroadcastFM();
             bfm->init(nullptr, bw / 2.0, ifRate, v->p.stereo, v->p.lowPass, v->p.rds);
             v->demod = bfm;
             break;
         }
         case DEMOD_AM:
-            // 上游 AM 的 AGC 三件事都可调：载波/音频模式、攻击、释放。
-            // droidSDR 原来把三个值都写死，等于把上游菜单里的三个控件藏起来。
+            // AM 的 AGC 三项都可调：载波/音频模式、攻击、释放。
             v->demod = new dsp::demod::AM<dsp::stereo_t>(
                     nullptr,
                     v->p.carrierAgc ? dsp::demod::AM<dsp::stereo_t>::AGCMode::CARRIER
@@ -1654,7 +1632,7 @@ void Engine::rebuildVfo(Vfo* v) {
             break;
         }
         default:
-            // NFM：上游把 "Low Pass" 做成菜单勾选（默认开），这里改成可关。
+            // NFM：内部低通可开关，默认开。
             v->demod = new dsp::demod::FM<dsp::stereo_t>(nullptr, ifRate, bw, v->p.nfmLowPass);
             break;
     }
@@ -1675,8 +1653,8 @@ void Engine::rebuildVfo(Vfo* v) {
         v->rdsSink->setInput(&v->rdsDemod->out);
     }
 
-    // CTCSS 在 AF 链首位（上游 ctcss → resamp → hpf → deemp）：解调之后、重采样之前。
-    // CW/RAW 没有可用的音调信息（上游这两个模式也不允许静噪）。
+    // CTCSS 在 AF 链首位：解调之后、重采样之前。
+    // CW/RAW 没有可用的音调信息，这两种模式不挂 CTCSS。
     const bool ctcssOn = (v->p.squelchMode == 2 || v->p.squelchMode == 3) &&
                          v->p.mode != DEMOD_CW && v->p.mode != DEMOD_RAW;
     if (ctcssOn) {
@@ -1692,8 +1670,8 @@ void Engine::rebuildVfo(Vfo* v) {
     v->afResamp->init(nullptr, ifRate, AUDIO_SAMPLE_RATE);
     v->afResamp->setInput(afSrc);
 
-    // 300 Hz 高通：上游默认**关**。它的过渡带只有 100 Hz、约 1800 抽头，
-    // 对 200 Hz 以下几乎是砖墙（实测 -100 dB），开着听广播只剩中高频，声音发薄。
+    // 300 Hz 高通：默认关。过渡带只有 100 Hz、约 1800 抽头，
+    // 对 200 Hz 以下几乎是砖墙，开着听广播只剩中高频，声音发薄。
     if (v->p.highPass) {
         v->hpfTaps = dsp::taps::highPass(300.0, 100.0, (double)AUDIO_SAMPLE_RATE);
         v->hpf = new dsp::filter::FIR<dsp::stereo_t, float>();
@@ -1709,7 +1687,7 @@ void Engine::rebuildVfo(Vfo* v) {
     v->sink->init(&v->deemp->out, sinkHandler, v);
     v->sink->setInput(&v->deemp->out);
 
-    // 启动顺序必须与 IF 链一致：上游 block 先起，下游才有人喂数据。
+    // 按信号流向从前级往后级启动：前级先跑，后级才有数据可读。
     v->rx->start();
     if (v->blanker) { v->blanker->start(); }
     v->squelch->start();
@@ -1751,7 +1729,7 @@ void Engine::setVfoMode(int id, int mode) {
         if (v->id != id) { continue; }
         if (v->p.mode == mode) { return; }
         v->p.mode = mode;
-        // 换解调类型必须重建链（SDR++ 的 selectDemod 也是重建）
+        // 换解调类型必须重建链：滤波器抽头与解调器实例都变了
         rebuildVfo(v.get());
         return;
     }
@@ -2013,7 +1991,7 @@ void Engine::setVfoIfNr(int id, bool on, int preset) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
         if (v->id != id) { continue; }
-        // 只在 NFM/WFM 上生效；预设对非 NFM 无意义（上游固定 Broadcast 32）
+        // 只在 NFM/WFM 上生效；非 NFM 模式预设无意义，固定 32 点
         if (v->p.mode != DEMOD_NFM && v->p.mode != DEMOD_WFM) { return; }
         const bool changed = (v->p.ifNrOn != on) ||
                              (preset != v->p.ifNrPreset && v->p.mode == DEMOD_NFM);
@@ -2069,8 +2047,8 @@ void Engine::setVfoDeempMode(int id, int mode) {
 
 /**
  * WFM 的三个开关（立体声/低通/高通/RDS）都要重建整条链：
- * 上游的解调器把这几项做进了构造函数（滤波器抽头、立体声支路、RDS 重采样器），
- * 运行时改只能靠 setXxx，而 setRDSOut 还要求消费者已经在跑。
+ * 解调器把这几项做进了构造函数（滤波器抽头、立体声支路、RDS 重采样器），
+ * 运行时只能改其中一部分，而 RDS 输出还要求消费者已经在跑。
  * 重建一次几百毫秒以内，比维护两套路径可靠。
  */
 void Engine::setVfoStereo(int id, bool on) {
@@ -2102,7 +2080,7 @@ void Engine::setVfoLowPass(int id, bool on) {
 /**
  * NFM 的解调器低通。
  *
- * 与 WFM 的 Low Pass 不同，这一项上游是**热改**的（`FM::setLowPass` 只换标志），
+ * 与 WFM 的低通不同，这一项可以热改（只换解调器内部标志），
  * 不需要重建链——重建会断音几百毫秒，而用户是在边听边比较"关掉低通能不能听清"。
  */
 void Engine::setVfoNfmLowPass(int id, bool on) {
@@ -2118,8 +2096,8 @@ void Engine::setVfoNfmLowPass(int id, bool on) {
 }
 
 /**
- * AM / SSB / CW 的 AGC。上游三个模式各有独立的 attack/decay 滑块，单位毫秒，
- * 内部统一除以 IF 采样率换算成"每样本系数"；这里保持同一换算，
+ * AM / SSB / CW 的 AGC。三个模式各有独立的 attack/decay，单位毫秒，
+ * 内部统一除以 IF 采样率换算成"每样本系数"；
  * 否则同一个 50 ms 在 24k 与 15k 的 IF 下会得到不同的实际时间常数。
  */
 void Engine::setVfoAgc(int id, float attackMs, float decayMs, bool carrierAgc) {
@@ -2163,7 +2141,7 @@ void Engine::setVfoAgc(int id, float attackMs, float decayMs, bool carrierAgc) {
     }
 }
 
-/** CW 侧音。上游 250–1250 Hz，改音调等于改拍频，`setTone` 内部会重算移频。 */
+/** CW 侧音。范围 250–1250 Hz，改音调等于改拍频，内部会重算移频。 */
 void Engine::setVfoCwTone(int id, float hz) {
     std::lock_guard<std::mutex> lk(_vfoMtx);
     for (auto& v : _vfos) {
@@ -2267,7 +2245,7 @@ float Engine::vfoLevel(int id) {
 
 // ---------------------------------------------------------------- 音频
 
-/** RDS 符号流：每字节 1 bit，直接喂给上游的 rds::Decoder（内部逐块做 CRC 与组解析）。 */
+/** RDS 符号流：每字节 1 bit，送入 rds::Decoder 做 CRC 与组解析。 */
 static void rdsHandler(uint8_t* data, int count, void* ctx) {
     auto* v = static_cast<Engine::Vfo*>(ctx);
     v->rdsBlocks.fetch_add(1, std::memory_order_relaxed);
@@ -2302,18 +2280,14 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         LOGI("vfo %d: 首次解调出音频 (%.1f dBFS)", v->id, db);
     }
 
-    // 上游没有音频域静噪：静噪在 IF 链上做（PowerSquelch 直接整块置零），
-    // 这里不能再加一级门控——多一层就多一套门限/回差，行为必然与原版不同。
+    // 静噪在 IF 链上完成（整块置零），这里不再做音频域门控，避免多一套门限。
     static thread_local std::vector<dsp::stereo_t> norm;
     norm.resize((size_t)count);
     memcpy(norm.data(), data, sizeof(dsp::stereo_t) * (size_t)count);
 
     // ---- 录制抽头 ----
-    // 位置：静噪之后、音量与静音之前。
-    //   静音(mute) 只影响扬声器，录下来的内容不变；
-    //   静噪(squelch) 是解调级的决定，录下来自然也静音 —— 两者不是一回事。
-    // 每个开着的抽头各推一份（录音、SSTV，以后还有别的）。
-    // 位置固定：静噪之后、音量与静音之前——静音不影响抽头。
+    // 位置固定在静噪之后、音量与静音之前：静音只影响扬声器，抽头照常取数；
+    // 静噪是解调级的决定，录下来自然也静音。每个开着的抽头各推一份。
     if (!v->taps.empty()) {
         std::lock_guard<std::mutex> tl(v->tapMtx);
         for (auto& t : v->taps) {
@@ -2332,8 +2306,8 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     // ---- 播放 ----
     // 只有用户显式静音才停扬声器。**不能按“是否在可见窗口内”静音**：
     // 显示窗口只是屏幕上的裁剪范围，通道仍在硬件采样带内、仍有完整解调数据；
-    // 把视图移开就切断声音既不符合 SDR++ 的行为，也会在移回时因播放环时间轴
-    // 与混音对齐发生跳变，表现为音量变小或短暂无声。通道真的落到硬件带宽之外时，
+    // 把视图移开就切断声音，会在移回时因播放环时间轴与混音对齐发生跳变，
+    // 表现为音量变小或短暂无声。通道真的落到硬件带宽之外时，
     // Java 侧的 refreshBandGate() 会按 outOfBand 显式静音，那条路径才是“没有数据”。
     const bool isMuted = v->muted.load(std::memory_order_relaxed);
     if (isMuted != v->muteSeen.load()) {

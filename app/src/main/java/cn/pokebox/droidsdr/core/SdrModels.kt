@@ -5,11 +5,11 @@ import androidx.compose.ui.graphics.Color
 /**
  * 解调模式。
  *
- * [nativeId] 必须与 `radio_engine.h` 的 DemodId 完全一致（也等同 SDR++ radio 模块的
- * DemodID 枚举顺序）——native 侧按 int 分发，重排会静默解错模式。
+ * [nativeId] 必须与 `radio_engine.h` 的 DemodId 完全一致——native 侧按 int 分发，
+ * 重排会静默解错模式。
  *
- * 带宽上下限、默认值、VFO 参考点全部抄自 `decoder_modules/radio/src/demodulators` 下的头文件，
- * 不要按"听起来差不多"自己改：SSB 的 2.8k、CW 的 200Hz、WFM 的 150k 都是有依据的。
+ * 带宽上下限、默认值、VFO 参考点都有依据（SSB 2.8k、CW 200Hz、WFM 150k），
+ * 不要按"听起来差不多"随手改。
  */
 enum class DemodMode(
     val id: String,
@@ -30,15 +30,15 @@ enum class DemodMode(
     // CW 的 snap 是 10 Hz 不是 100：200 Hz 带宽里 100 Hz 一格等于只有两个落点。
     CW("CW", 5, "CW", 200, 50, 500, false, VfoRef.CENTER, 10),
     LSB("LSB", 6, "LSB", 2_800, 500, 12_000, false, VfoRef.UPPER, 100),
-    // RAW 的带宽锁死在音频采样率上，snap 与上游一致取 2500。
+    // RAW 的带宽锁死在音频采样率上，snap 取 2500。
     RAW("RAW", 7, "RAW", 48_000, 48_000, 48_000, false, VfoRef.CENTER, 2_500);
 
     /** 该模式是否真的能出声（RAW 只是把 IQ 当音频放，不算解调）。 */
     val audible: Boolean get() = this != RAW
 
     /**
-     * 该模式是否有可调的 AGC（上游 AM/USB/LSB/DSB/CW 各有 Attack/Decay 滑块，
-     * NFM/WFM/RAW 没有）。UI 据此决定要不要显示"AGC"分区。
+     * 该模式是否有可调的 AGC（AM/USB/LSB/DSB/CW 有 Attack/Decay，
+     * NFM/WFM/RAW 没有）。UI 据此决定是否显示"AGC"分区。
      */
     val agcEditable: Boolean get() = this == AM || this == DSB || this == USB || this == LSB || this == CW
 
@@ -51,7 +51,7 @@ enum class DemodMode(
     /** 只有 NFM 有解调器内部低通（WFM 的那个是 15 kHz 音频低通，另一个控件）。 */
     val nfmLowPassEditable: Boolean get() = this == NFM
 
-    /** 上游各模式的 AGC 攻击时间默认值：CW 100 ms，其余 50 ms。 */
+    /** AGC 攻击时间默认值：CW 100 ms，其余 50 ms。 */
     val defaultAgcAttackMs: Float get() = if (this == CW) 100f else 50f
 
     companion object {
@@ -60,11 +60,11 @@ enum class DemodMode(
     }
 }
 
-/** VFO 标记的参考点：SSB 用边带边沿，其余用中心。与 SDR++ WaterfallVFO 一致。 */
+/** VFO 标记的参考点：SSB 用边带边沿，其余用中心。 */
 enum class VfoRef { CENTER, LOWER, UPPER }
 
 /**
- * 调谐模式。对应 SDR++ 顶栏那个 Center/Normal 按钮（`tuner::TUNER_MODE_*`）。
+ * 调谐模式：VFO 跟随视图移动，或固定居中。
  *
  * [NORMAL]：VFO 在硬件带宽内移动，必要时平移视图；VFO 仍放不下才搬中心频率。
  * [CENTER]：VFO 永远在屏幕正中，调谐等于搬硬件中心（"旋钮就是频率"的手感）。
@@ -72,8 +72,7 @@ enum class VfoRef { CENTER, LOWER, UPPER }
 enum class TuningMode { NORMAL, CENTER }
 
 /**
- * 去加重档位。数值必须与 `radio_engine.h` 的 DeempModeId 一致，也和
- * SDR++ radio 模块的 DeemphasisMode 一一对应。
+ * 去加重档位。数值必须与 `radio_engine.h` 的 DeempModeId 一致。
  *
  * 中国/欧洲的调频广播用 50 µs；美洲用 75 µs；22 µs 是部分亚洲电台的旧标准。
  * 选错只会让高音偏亮或偏闷，不会听不出声——但和发射端的预加重配错就是"声音发尖/发闷"。
@@ -131,7 +130,7 @@ enum class SourceKind(
     /** 连接时的默认采样率。 */
     val defaultSampleRate: Int
 ) {
-    /** HackRF：2–20 MS/s，7 个常用档（与 SDR++ hackrf_source 一致）。 */
+    /** HackRF：2–20 MS/s，7 个常用档。 */
     HACKRF(
         id = "hackrf_source",
         displayName = "HackRF",
@@ -173,7 +172,7 @@ enum class SourceKind(
      * RTL-SDR（RTL2832U + R820T/R828D/E4000）。
      *
      * 0.9–3.2 MS/s：R820T 超过 3.2 会丢样，低于 0.9 驱动会自己抬回来。
-     * 没有可编程模拟滤波器——中频带宽由 tuner 与采样率共同决定，上游也没有这个旋钮。
+     * 没有可编程模拟滤波器——中频带宽由 tuner 与采样率共同决定。
      */
     RTLSDR(
         id = "rtlsdr_source",
@@ -240,7 +239,7 @@ enum class ConnectionError {
  * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益。
  * 共用的是采样率、抽取、IQ 校正、调谐偏移——这些是引擎侧的，与硬件无关。
  *
- * 没有"总增益"：合成参数会让两个入口互相覆盖，SDR++ 也是分开暴露的。
+ * 没有"总增益"：合成参数会让两个入口互相覆盖，所以分开暴露。
  */
 data class SourceConfig(
     val kind: SourceKind = SourceKind.HACKRF,
@@ -271,7 +270,7 @@ data class SourceConfig(
     /** RTL-SDR tuner 自动增益（R820T 内部 AGC），打开时手动值不生效。 */
     val rtlGainAuto: Boolean = true,
     /**
-     * 抽取比（1/2/4/8/16/32/64）。沿用 SDR++ 的 Source→Decimation。
+     * 抽取比（1/2/4/8/16/32/64）。
      *
      * 采样率先在 IQ 前端降下来，FFT 与 VFO 都跑在 `采样率/抽取比` 上：
      * CPU 降一个量级，每 bin 的动态范围也跟着改善。看到的就是带宽变窄——
@@ -284,7 +283,7 @@ data class SourceConfig(
      */
     val iqCorrection: Boolean = false,
     /**
-     * 调谐偏移（Hz）。对应上游 `sourceManager.setTuningOffset`：
+     * 调谐偏移（Hz）：
      * **硬件实际调到的频率 = 界面上显示的频率 + 这个值**。
      *
      * 用在变频器 / LNB 上（SpyVerter、Ku 波段 LNB 等）：中频进来后，
@@ -300,7 +299,7 @@ data class SourceConfig(
 /**
  * 一个 VFO（一条独立解调通道）。
  *
- * 多 VFO 是 SDR++ 的核心模型：每个 VFO 有自己的频率、模式、带宽、静噪、音量，
+ * 每个 VFO 有自己的频率、模式、带宽、静噪、音量，
  * native 侧就是一条独立的 RxVFO→demod→resample 链，音频在引擎里混音。
  */
 data class VfoState(
@@ -319,23 +318,21 @@ data class VfoState(
     val colorIndex: Int = -1,
     val volume: Float = 0.7f,
     /**
-     * 旧的"音频静噪"门限，**仅为兼容已保存配置保留**。
-     *
-     * SDR++ 只有 IF 域的功率静噪（见 [rfSquelchDb]）和 CTCSS，没有音频域静噪；
-     * 为了和原版一致，这一路已经从链路和界面上移除，字段留着只为不改快照列序。
+     * 旧的"音频静噪"门限，**仅为兼容已保存配置保留**，已不再参与任何处理。
+     * 静噪统一在 IF 域做（见 [rfSquelchDb] 与 [squelchMode]），字段留着只为不改快照列序。
      */
     val squelchDb: Float = -120f,
     /**
-     * 功率静噪门限。口径与 SDR++ `PowerSquelch` 完全一致：`10*log10(平均幅度)`，
-     * 范围 -100..0 dB；-100 等于不静音。
+     * 功率静噪门限，口径为 `10*log10(平均幅度)`，范围 -100..0 dB；
+     * -100 等于不静音。
      */
     val rfSquelchDb: Float = -100f,
-    /** FM IF 噪声抑制（SDR++ 的 IF Noise Reduction，仅 NFM/WFM）；上游默认关。 */
+    /** FM IF 噪声抑制（仅 NFM/WFM），默认关。 */
     val ifNrOn: Boolean = false,
-    /** IF NR 预设：0=NOAA APT(9) / 1=Voice(15) / 2=Narrow Band(31)，上游默认 Voice。 */
+    /** IF NR 预设：0=NOAA APT(9) / 1=Voice(15) / 2=Narrow Band(31)，默认 Voice。 */
     val ifNrPreset: Int = 1,
     /**
-     * 静噪模式，与 SDR++ `SQUELCH_MODE_*` 一致：
+     * 静噪模式：
      * 0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode Only)。
      */
     val squelchMode: Int = 0,
@@ -353,16 +350,16 @@ data class VfoState(
      * 通道落在采样带之外（视图被平移走）——**瞬时状态，不持久化**。
      *
      * 与 [muted] 分开的理由：这是"没数据可解"的客观结果，不是用户意图。
-     * 混进 muted 会重演"开过 ADS-B 之后整排静音"的老问题。
+     * 混进 muted 会被当成用户意图，下次恢复播放时判断错误。
      */
     val outOfBand: Boolean = false,
     /** 去加重档位（[DeempMode.id]）。非 FM 系模式会忽略它。 */
     val deempMode: Int = DeempMode.US50.id,
 
-    // ---- WFM 专属解码选项，对应 SDR++ WFM 菜单里的四个勾选框 ----
+    // ---- WFM 专属解码选项 ----
     /** 立体声解码。关掉＝强制单声道，弱信号时噪声更少。 */
     val stereo: Boolean = true,
-    /** 解调器内部 15 kHz 音频低通（SDR++ 的 "Low Pass"）。 */
+    /** 解调器内部 15 kHz 音频低通。 */
     val lowPass: Boolean = true,
     /** 300 Hz 高通。**默认关**——打开会削掉 200 Hz 以下，人声会更清楚但音乐发薄。 */
     val highPass: Boolean = false,
@@ -371,16 +368,16 @@ data class VfoState(
     /** RDS 解出来的电台名/文本，只读。 */
     val rdsInfo: RdsInfo = RdsInfo(),
 
-    // ---- NFM / AM / SSB / CW 的解调器参数（上游各自菜单里的滑块，droidSDR 原来全部写死）----
-    /** NFM 解调器内部低通（上游 NFM 的 "Low Pass"，默认开）。 */
+    // ---- NFM / AM / SSB / CW 的解调器参数 ----
+    /** NFM 解调器内部低通，默认开。 */
     val nfmLowPass: Boolean = true,
-    /** AGC 攻击时间（毫秒），上游 1–200。仅 [DemodMode.agcEditable] 的模式有意义。 */
+    /** AGC 攻击时间（毫秒），范围 1–200。仅 [DemodMode.agcEditable] 的模式有意义。 */
     val agcAttackMs: Float = 50f,
-    /** AGC 释放时间（毫秒），上游 1–20。 */
+    /** AGC 释放时间（毫秒），范围 1–20。 */
     val agcDecayMs: Float = 5f,
-    /** AM 载波 AGC（上游 "Carrier AGC"）。关 = 音频 AGC。 */
+    /** AM 载波 AGC。关 = 音频 AGC。 */
     val carrierAgc: Boolean = false,
-    /** CW 侧音频率（Hz），上游 250–1250，默认 800。 */
+    /** CW 侧音频率（Hz），范围 250–1250，默认 800。 */
     val cwToneHz: Int = 800,
 
     val levelDb: Float = -140f,
@@ -400,13 +397,12 @@ data class VfoState(
     /**
      * 调谐参考点（界面上的竖线与标签位置）。
      *
-     * **这是用户调谐的那个频率**，对 SSB 来说就是载波/边带边沿，不是通带中心。
-     * SDR++ 的 `WaterfallVFO::lineMin` 也是画在参考边上（REF_LOWER 画左边、
-     * REF_UPPER 画右边），而不是画在通带正中。
+     * **这是用户调谐的那个频率**，对 SSB 来说就是载波/边带边沿，不是通带中心；
+     * 界面上的竖线与标签画在参考边上（REF_LOWER 画左边、REF_UPPER 画右边）。
      */
     val markerHz: Long get() = freqHz
 
-    /** 通带下沿。SSB 的通带整个在参考点一侧，与 SDR++ 的 rectMin 一致。 */
+    /** 通带下沿。SSB 的通带整个在参考点一侧。 */
     val passbandLowHz: Long
         get() = when (mode.ref) {
             VfoRef.CENTER -> freqHz - bandwidthHz / 2
@@ -423,7 +419,7 @@ data class VfoState(
         }
 }
 
-/** VFO 配色。SDR++ 给每个 VFO 分配一个颜色，多通道时靠颜色区分。 */
+/** VFO 配色。多通道时靠颜色区分。 */
 val VFO_COLORS: List<Color> = listOf(
     Color(0xFFFF9E3D),
     Color(0xFF58C8E8),
@@ -474,9 +470,9 @@ data class ChannelRecording(
      */
     val mono: Boolean = false,
     /**
-     * 忽略静音：整块采样全为零时不写入（对应上游 recorder 的 Ignore silence）。
+     * 忽略静音：整块采样全为零时不写入。
      *
-     * 上游阈值是 10e-6（float 满幅），换算到 int16 只可能是"数字静音"——
+     * 阈值 10e-6（float 满幅），换算到 int16 只可能是"数字静音"——
      * 也就是静噪关断、静音、或解调输出全零的那些块。这也是它真正的用途：
      * 守候一个中继台 8 小时，静默时不要写几个 GB 的空白进去。
      */
@@ -536,8 +532,7 @@ data class Bookmark(
     /**
      * 保存时的通道带宽（Hz）。0 = 没记录。
      *
-     * SDR++ 的 frequency_manager 书签也存带宽，应用书签时会连带宽一起设回去
-     * （`RADIO_IFACE_CMD_SET_BANDWIDTH`）——只恢复频率和模式的话，
+     * 应用书签时连带宽一起恢复：只恢复频率和模式的话，
      * 一个 12.5 kHz 的窄带频点用 150 kHz 的 WFM 带宽打开，听到的是一片噪声。
      */
     val bandwidthHz: Int = 0,
@@ -553,19 +548,19 @@ data class BookmarkFolder(
     val name: String
 )
 
-/** 显示参数。对应 SDR++ 的 Display 菜单。 */
+/** 频谱与瀑布的显示参数。 */
 data class DisplayConfig(
     /**
      * FFT 点数。决定缩放上限与横向分辨率。
      *
-     * 默认与 SDR++ Display 菜单一致取 65536；4096 在 2 MS/s 下是 488 Hz/bin，
-     * 窄带载波只有一两个像素宽，看起来会明显比原版“粗”。
+     * 默认 65536；4096 在 2 MS/s 下是 488 Hz/bin，窄带载波只有一两个像素宽，
+     * 看起来会明显更“粗”。
      */
     val fftSize: Int = 65536,
     /** 瀑布刷新率（行/秒）。决定瀑布的时间跨度，不是性能选项。 */
     val fftRateHz: Int = 20,
     /**
-     * FFT 窗（[FftWindow.id]）。默认 Nuttall，与 SDR++ 的 `fftWindow = 2` 一致。
+     * FFT 窗（[FftWindow.id]），默认 Nuttall。
      *
      * 窗决定旁瓣：矩形窗分辨率最高但旁瓣 -13 dB，强台旁边的弱信号会被糊掉；
      * Nuttall 旁瓣 -93 dB，主瓣宽一倍。听不出差别时不用动它。
@@ -574,48 +569,46 @@ data class DisplayConfig(
     /**
      * FFT Hold：每个 bin 记住历史最大值，缓慢回落。
      *
-     * 与"峰保持"不是一回事：droidSDR 画的 peak 线是整条曲线的包络，
-     * 而上游的 Hold 是**逐 bin** 保持，用来观察间歇出现的信号（跳频、雷达、包）。
+     * 与"峰保持"不是一回事：peak 线是整条曲线的包络，
+     * 而 Hold 是**逐 bin** 保持，用来观察间歇出现的信号（跳频、雷达、包）。
      */
     val fftHold: Boolean = false,
-    /** Hold 回落速度（上游 1–1000，默认 60）。每帧衰减 speed/(rate*10) dB。 */
+    /** Hold 回落速度（1–1000，默认 60）。每帧衰减 speed/(rate*10) dB。 */
     val fftHoldSpeed: Int = 60,
-    /** FFT 平滑（一阶 dB 域）。上游默认关；打开后噪声底更实，但弱信号会滞后。 */
+    /** FFT 平滑（一阶 dB 域）。默认关；打开后噪声底更实，但弱信号会滞后。 */
     val fftSmoothing: Boolean = false,
-    /** 平滑速度（上游 1–1000，默认 100）。alpha = min(speed/(rate*10), 1)。 */
+    /** 平滑速度（1–1000，默认 100）。alpha = min(speed/(rate*10), 1)。 */
     val fftSmoothingSpeed: Int = 100,
-    /** 自动量程：按噪声底自适应（SDR++ 没有这个，靠下面的手动 Max/Min）。 */
+    /** 自动量程：按噪声底自适应；关掉时用下面手动设置的 Max/Min。 */
     val autoRange: Boolean = true,
     /**
      * 量程跨度（dB）。60 dB 时 8bit ADC 的噪声抖动会占掉小半个屏幕，
-     * 曲线看着像一片毛刺；80 dB 才是这个动态范围下"一条线"的观感，也与 SDR++ 的默认接近。
+     * 曲线看着像一片毛刺；80 dB 才是这个动态范围下"一条线"的观感。
      */
     val rangeDb: Float = 80f,
     /** 自动量程算出来的噪声底，UI 只读。 */
     val floorDb: Float = -100f,
     val ceilDb: Float = -20f,
-    /** 手动量程上限（dBFS），对应 SDR++ 右侧的 "Max" 滑块（默认 0）。 */
+    /** 手动量程上限（dBFS），默认 0。 */
     val maxDb: Float = 0f,
-    /** 手动量程下限（dBFS），对应 SDR++ 右侧的 "Min" 滑块（默认 -120），须 ≤ max-10。 */
+    /** 手动量程下限（dBFS），默认 -120，须 ≤ max-10。 */
     val minDb: Float = -120f,
     /**
      * 频谱上的书签叠加：0=关 1=顶部 2=底部。
      *
-     * 对应 SDR++ Frequency Manager 的 `bookmarkDisplayMode`（Off/Top/Bottom，默认 Top）。
-     * 点竖线会跳转到该节书签（频率 + 模式 + 带宽一起还原）。
+     * 点竖线会跳转到该书签（频率 + 模式 + 带宽一起还原）。
      */
     val bookmarkMode: Int = 1,
     /**
      * 频率刻度的单位：0=自动 1=Hz 2=kHz 3=MHz。
      *
-     * 自动时按步进选（跨度大就 MHz、小就 kHz），这也是上游的行为；
-     * 强制单位是为了截图对照和"只想看 kHz"的场景。
+     * 自动时按跨度选（跨度大就 MHz、小就 kHz）；
+     * 强制单位用于只看 kHz 的场景。
      */
     val freqUnit: Int = 0,
     /**
      * 瀑布左侧的时间刻度（"多久之前"）。
      *
-     * 上游**没有**这个东西（waterfall 里没有任何时间字段），这是 droidSDR 自己加的：
      * 看间歇信号时，"这条亮线是 5 秒前还是 50 秒前"直接决定要不要继续等。
      */
     val waterfallTimeAxis: Boolean = true
@@ -638,19 +631,18 @@ enum class FftWindow(val id: Int, val label: String) {
 }
 
 /**
- * 扫描器参数。逐项对应 SDR++ 的 `misc_modules/scanner`：
+ * 扫描器参数。
  *
- * | 字段 | 上游 | 说明 |
- * |---|---|---|
- * | `startHz`/`endHz` | Start / Stop | 扫描区间，**必须在可见跨度内**（上游也只在可见带内取 FFT 数据） |
- * | `stepHz` | Interval | 相邻测点的间隔 |
- * | `passbandPercent` | Passband Ratio (%) | 测电平时取多宽：`通道带宽 × 该百分比` |
- * | `tuningMs` | Tuning Time | 改频后等多久再测（等 PLL 稳定、等新数据） |
- * | `lingerMs` | Linger Time | 信号掉到门限以下后还停留多久 |
- * | `levelDb` | Level | **绝对电平**门限（dBFS），不是信噪比——上游就是个 -150..0 的滑杆 |
+ * | 字段 | 说明 |
+ * |---|---|
+ * | `startHz`/`endHz` | 扫描区间，**必须在可见跨度内**（只能用当前 FFT 数据判断电平） |
+ * | `stepHz` | 相邻测点的间隔 |
+ * | `passbandPercent` | 测电平时取多宽：`通道带宽 × 该百分比` |
+ * | `tuningMs` | 改频后等多久再测（等 PLL 稳定、等新数据） |
+ * | `lingerMs` | 信号掉到门限以下后还停留多久 |
+ * | `levelDb` | **绝对电平**门限（dBFS），不是信噪比，范围 -150..0 |
  *
- * 上游那套状态机（Seeking / Receiving / Tuning）照搬：命中后一直停在该频率，
- * 电平跌破门限超过 Linger 才继续扫。
+ * 状态机：命中后一直停在该频率，电平跌破门限超过 Linger 才继续扫。
  */
 data class ScannerConfig(
     /** 0 表示还没设置过，启动时按当前视图左边界初始化。 */
@@ -666,12 +658,12 @@ data class ScannerConfig(
 /** 扫描器运行状态。只读，由控制器每 100 ms 更新一次。 */
 data class ScannerStatus(
     val running: Boolean = false,
-    /** true = 已命中并在停留；false = 仍在扫。对应上游的 Receiving / Seeking。 */
+    /** true = 已命中并在停留；false = 仍在扫。 */
     val receiving: Boolean = false,
     val currentHz: Long = 0L,
     /** 本次扫描累计命中次数，用来判断"到底扫到过东西没有"。 */
     val hits: Int = 0,
-    /** 正在等调谐稳定（对应上游的 Tuning 状态）。 */
+    /** 正在等调谐稳定。 */
     val tuning: Boolean = false
 )
 
@@ -679,7 +671,7 @@ data class ScannerStatus(
  * 调谐偏移的常用档位。
  *
  * 0 = 关闭；±120 MHz 是 SpyVerter 一类 HF 变频器的本振；±9.75 GHz 是 Ku 波段 LNB 的标准本振。
- * 上游让用户自己添加具名项，手机上给这几个固定值更省事，真要自定义再输入。
+ * 给几个固定档更省事，真要自定义再输入。
  */
 val TUNING_OFFSETS: List<Long> = listOf(0L, -120_000_000L, 120_000_000L, -9_750_000_000L, 9_750_000_000L)
 
@@ -693,7 +685,7 @@ val SCAN_STEPS: List<Long> = listOf(5_000L, 6_250L, 12_500L, 25_000L, 50_000L, 1
  * 分成三个 State 会出现"曲线已换、量程还是上一帧"的撕裂。
  * 这也是唯一在 20Hz 更新的状态，界面靠它在**绘制阶段**读取来避免整棵树重组。
  *
- * [hold] 是 FFT Hold 那条独立曲线（SDR++ 也是单独画一条，不是替换主曲线）；
+ * [hold] 是 FFT Hold 那条独立曲线（单独画一条，不替换主曲线）；
  * 关闭 Hold 时为 null。
  */
 class SpectrumFrame(
@@ -725,20 +717,20 @@ data class SavedVfo(
     val delayMs: Int = 0,
     /** 去加重档位；旧快照缺省按 50 µs。 */
     val deempMode: Int = DeempMode.US50.id,
-    /** WFM 立体声；旧快照缺省开（与 SDR++ 默认一致）。 */
+    /** WFM 立体声；旧快照缺省开。 */
     val stereo: Boolean = true,
     /** WFM 内部低通；旧快照缺省开。 */
     val lowPass: Boolean = true,
-    /** 300 Hz 高通；旧快照缺省关（上游默认）。 */
+    /** 300 Hz 高通；旧快照缺省关。 */
     val highPass: Boolean = false,
     /** RDS 解码；旧快照缺省开（老版本没有这个功能，按新默认走）。 */
     val rds: Boolean = true,
-    /** NFM 解调器内部低通；缺省开（上游默认）。 */
+    /** NFM 解调器内部低通；缺省开。 */
     val nfmLowPass: Boolean = true,
-    /** AGC 攻击/释放（毫秒）；缺省按上游 AM/SSB 的 50/5。 */
+    /** AGC 攻击/释放（毫秒）；缺省 50/5。 */
     val agcAttackMs: Float = 50f,
     val agcDecayMs: Float = 5f,
-    /** AM 载波 AGC；缺省关（上游默认音频 AGC）。 */
+    /** AM 载波 AGC；缺省关（使用音频 AGC）。 */
     val carrierAgc: Boolean = false,
     /** CW 侧音；缺省 800 Hz。 */
     val cwToneHz: Int = 800,
@@ -747,7 +739,7 @@ data class SavedVfo(
     val noiseBlankerLevel: Float = 3f,
     /** 通道配色索引；-1 = 跟随槽位。 */
     val colorIndex: Int = -1,
-    /** FM IF 噪声抑制开关（仅 NFM/WFM）；旧快照缺省关（上游默认）。 */
+    /** FM IF 噪声抑制开关（仅 NFM/WFM）；旧快照缺省关。 */
     val ifNrOn: Boolean = false,
     /** IF NR 预设 0/1/2 = NOAA APT / Voice / Narrow Band；旧快照缺省 Voice。 */
     val ifNrPreset: Int = 1,
@@ -929,7 +921,7 @@ data class SdrUiState(
      * 只影响显示，不改任何计算：数据层永远是 ADS-B 原始单位。换算集中在 [Units]。
      */
     val imperialUnits: Boolean = false,
-    /** 调谐模式（SDR++ 顶栏的 Center/Normal）。 */
+    /** 调谐模式：跟随视图移动，或固定居中。 */
     val tuningMode: TuningMode = TuningMode.NORMAL,
     /**
      * 录音保存目录（SAF 树 URI，`content://...`）。null = 存 app 私有目录。
@@ -981,11 +973,10 @@ fun basebandBwLabel(hz: Int): String {
     return s + "M"
 }
 
-/** 抽取档位。与 SDR++ Source→Decimation 的 7 档一致。 */
+/** 抽取档位。 */
 val DECIMATIONS: List<Int> = listOf(1, 2, 4, 8, 16, 32, 64)
 
-/** FFT 点数档位。与 SDR++ 的 `fftSizes` 表一致（1024…524288），
- * droidSDR 的引擎上限到 65536：再往上单帧要 32 万点，手机上 20 fps 撑不住。
+/** FFT 点数档位。引擎上限 65536：再往上单帧要 32 万点，手机上 20 fps 撑不住。
  * 16k/32k/64k 只在需要极限缩放时才用，CPU 与内存代价明显更高。
  */
 val FFT_SIZES: List<Int> = listOf(1024, 2048, 4096, 8192, 16384, 32768, 65536)
@@ -998,7 +989,6 @@ val STEP_STEPS_HZ: List<Long> = listOf(
 /**
  * 频段表 → 默认解调模式。
  *
- * 这是 SDR++ band plan 机制的最小版本（它用 res/bandplans 下的 JSON）。
  * 存在的理由很实际：用 NFM（12.5kHz）去听 200kHz 宽的调频广播，
  * 听到的只会是噪声，用户会误判成"频率对不上"。按频段自动切模式可以把这类误判消掉。
  *
@@ -1046,14 +1036,14 @@ object BandPlan {
 /**
  * CTCSS 音调表。
  *
- * 顺序必须与 native `CtcssSquelch::tones()`（即 SDR++ `ctcss_squelch.h`）逐项一致，
+ * 顺序必须与 native `CtcssSquelch::tones()` 逐项一致，
  * 否则界面上选 88.5 Hz、实际匹配的是别的音调。
  */
 object CtcssTones {
-    /** 任意有效音调都放行（SDR++ `CTCSS_TONE_ANY`）。 */
+    /** 任意有效音调都放行。 */
     const val ANY = -2
 
-    /** 没有检测到音调 / Decode Only（SDR++ `CTCSS_TONE_NONE`）。 */
+    /** 没有检测到音调 / 仅解码模式。 */
     const val NONE = -1
 
     val HZ = floatArrayOf(

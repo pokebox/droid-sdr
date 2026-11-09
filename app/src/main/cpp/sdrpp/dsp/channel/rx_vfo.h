@@ -124,10 +124,9 @@ namespace dsp::channel {
             }
 
             // **先让 FIR 指向新抽头，再释放旧数组**。
-            // 原来的顺序是 free → setTaps，中间留了一个悬垂窗口：RxVFO 线程正在
-            // filter.process() 里逐样本读旧抽头，读到的是堆管理器写入的 free-list
-            // 指针（量级 1e8），输出瞬间变成天文数字 —— 表现就是"改一次带宽，
-            // 静噪电平就往上跳一大截，最后门限完全失效"。
+            // 反过来做会留一个悬垂窗口：RxVFO 线程正在 filter.process() 里逐样本
+            // 读旧抽头，读到的是堆管理器写入的 free-list 指针（量级 1e8），
+            // 输出瞬间变成天文数字。
             filter.setTaps(nt);
             taps::free(ftaps);
             ftaps = nt;

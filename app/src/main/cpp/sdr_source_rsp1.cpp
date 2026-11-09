@@ -75,7 +75,7 @@ public:
                 dev_ = nullptr;
                 return;
             }
-            // 用强制关闭：上游 close 在 async FAILED 时刻意不关句柄，
+            // 用强制关闭：普通 close 在 async FAILED 时刻意不关句柄，
             // 会把设备一直 claim 着；这里必须无条件交还。
             mirisdr_close_forced(dev_);
             dev_ = nullptr;

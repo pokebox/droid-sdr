@@ -1,9 +1,9 @@
 /**
  * SDR 直连宿主（JNI）。
  *
- * 不链接 SDR++ core：那套依赖（fftw/volk/zstd/imgui/GLES）在交叉编译下代价过高。
- * 但**信号处理不自己写**——`sdrpp/dsp` 是 `src/core/src/dsp` 的原样拷贝，
- * 解调器、FIR、多相重采样、AGC、去加重全部走上游实现，只把 VOLK 换成标量桩。
+ * 不链接桌面版 DSP 框架：它依赖 fftw/volk/zstd/imgui/GLES，交叉编译代价过高。
+ * 信号处理不自己写——`sdrpp/dsp` 是同一套 DSP 源码的拷贝，
+ * 解调器、FIR、多相重采样、AGC、去加重都直接复用，只把 VOLK 换成标量桩。
  * 应用层负责：设备参数下发、VFO 管理、音频/录制搬运。
  *
  * 设备侧有三套实现（见 sdr_source.h）：
@@ -56,11 +56,11 @@ namespace {
     std::atomic<bool> g_initialized{false};
 
 /**
- * 调谐偏移（对应上游 `sourceManager.setTuningOffset`）：硬件实际调到的频率 =
+ * 调谐偏移：硬件实际调到的频率 =
  * 界面上显示的频率 + offset。
  *
  * **只在这一层加**：引擎的 `_center` 仍是逻辑频率，所以 FFT 的 bin 映射、
- * VFO 偏移、静噪定位全都不用改——这正是上游的写法（`tune(freq + tuneOffset)` 只传给 tuneHandler）。
+ * VFO 偏移、静噪定位全都不用改。
  * 如果把 offset 混进 `_center`，所有相对频率都会整体偏掉一个 offset。
  */
 static std::atomic<int64_t> g_tuneOffset{0};
@@ -1043,7 +1043,7 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setAmpEnable(JNIEnv*, jobject, jboolean 
 /**
  * 抽取比。`<=1` 表示不抽取。返回实际生效值（只接受 2 的幂）。
  *
- * 与 SDR++ Source→Decimation 同一语义：降的是 IQ 前端之后的处理速率，
+ * 降的是 IQ 前端之后的处理速率，
  * 硬件采样率不变，所以录制文件名里的采样率仍然是硬件那个。
  */
 JNIEXPORT jint JNICALL
@@ -1074,11 +1074,10 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setBiasTee(JNIEnv*, jobject, jboolean on
  * 模拟基带滤波器带宽。
  *
  * `hz <= 0` 表示 Auto：HackRF 交给 libhackrf 按当前采样率算
- * （`hackrf_compute_baseband_filter_bw`），这正是 SDR++ hackrf_source 里
- * `Bandwidth = Auto` 的实现方式，也是它的默认值。
+ * （`hackrf_compute_baseband_filter_bw`），默认就是 Auto。
  * RSP1 走 MSi001 的 8 档带通；RTL-SDR 没有这个旋钮，实现为空操作。
  *
- * 运行中调用是安全的——HackRF 只写 MAX2837 寄存器，不重启数据流（SDR++ 也是热改的）。
+ * 运行中调用是安全的——HackRF 只写 MAX2837 寄存器，不重启数据流。
  */
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setBasebandFilter(JNIEnv*, jobject, jint hz) {

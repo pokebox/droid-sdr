@@ -71,7 +71,7 @@ class Settings(context: Context) {
         get() = sp.getBoolean("biasTee", false)
         set(v) = sp.edit().putBoolean("biasTee", v).apply()
 
-    /** 模拟基带滤波器带宽（Hz），0 = Auto（与 SDR++ 的 Bandwidth=Auto 同义）。 */
+    /** 模拟基带滤波器带宽（Hz），0 = Auto。 */
     var basebandBwHz: Int
         get() = sp.getInt("basebandBw", 0)
         set(v) = sp.edit().putInt("basebandBw", v).apply()
@@ -87,8 +87,8 @@ class Settings(context: Context) {
         set(v) = sp.edit().putBoolean("iqCorrection", v).apply()
 
     var fftSize: Int
-        // SDR++ 的默认档位是 65536；旧版这里默认 4096，是“频谱不够细腻”的
-        // 直接原因之一。已保存过配置的用户保留自己的选择，不会被静默改掉。
+        // 默认 65536：4096 在 2 MS/s 下是 488 Hz/bin，窄带载波只有一两个像素宽。
+        // 已保存过配置的用户保留自己的选择，不会被静默改掉。
         get() = sp.getInt("fftSize", 65536)
         set(v) = sp.edit().putInt("fftSize", v).apply()
 
@@ -117,7 +117,7 @@ class Settings(context: Context) {
         get() = sp.getInt("fftSmoothingSpeed", 100)
         set(v) = sp.edit().putInt("fftSmoothingSpeed", v.coerceIn(1, 1000)).apply()
 
-    /** 手动量程上下限（SDR++ 右侧 Max / Min 滑块）。 */
+    /** 手动量程上下限（dBFS）。 */
     var displayMaxDb: Float
         get() = sp.getFloat("displayMaxDb", 0f)
         set(v) = sp.edit().putFloat("displayMaxDb", v).apply()
@@ -242,7 +242,7 @@ class Settings(context: Context) {
         get() = sp.getBoolean("imperialUnits", false)
         set(v) = sp.edit().putBoolean("imperialUnits", v).apply()
 
-    /** 调谐模式（SDR++ 的 centerTuning）。默认 Normal。 */
+    /** 调谐模式。默认 Normal。 */
     var tuningMode: TuningMode
         get() = if (sp.getString("tuningMode", "normal") == "center") TuningMode.CENTER else TuningMode.NORMAL
         set(v) = sp.edit().putString("tuningMode", if (v == TuningMode.CENTER) "center" else "normal").apply()
@@ -393,8 +393,8 @@ class Settings(context: Context) {
                     bandwidthHz = p[2].toIntOrNull() ?: return@mapNotNull null,
                     volume = p[3].toFloatOrNull() ?: 0.7f,
                     squelchDb = p[4].toFloatOrNull() ?: -120f,
-                    // 旧包门限口径是 dBFS（-120 表示关），新口径是上游的 -100..0；
-                    // 旧值一律夹到 -100，等于"跟着原版默认不静音"。
+                    // 旧包门限口径是 dBFS（-120 表示关），现口径是 -100..0；
+                    // 旧值一律夹到 -100，即"不静音"。
                     rfSquelchDb = (p[5].toFloatOrNull() ?: -100f).coerceIn(-100f, 0f),
                     muted = p[6] == "1",
                     deemp = p[7] == "1",
@@ -409,7 +409,7 @@ class Settings(context: Context) {
                     highPass = p.getOrNull(13)?.let { it == "1" } ?: false,
                     rds = p.getOrNull(14)?.let { it == "1" } ?: true,
                     // 第 16 列起是 NFM/AM/SSB/CW 的解调器参数。旧快照没有这几列，
-                    // 按上游默认值补：低通开、AGC 50/5、载波 AGC 关、CW 800Hz。
+                    // 按默认值补：低通开、AGC 50/5、载波 AGC 关、CW 800Hz。
                     nfmLowPass = p.getOrNull(15)?.let { it == "1" } ?: true,
                     agcAttackMs = p.getOrNull(16)?.toFloatOrNull() ?: 50f,
                     agcDecayMs = p.getOrNull(17)?.toFloatOrNull() ?: 5f,
@@ -422,7 +422,7 @@ class Settings(context: Context) {
                     // 第 24 列起是 FM IF 降噪。旧快照没有这两列：关、预设 Voice。
                     ifNrOn = p.getOrNull(23)?.let { it == "1" } ?: false,
                     ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
-                    // 第 26 列起是静噪模式与 CTCSS 音调。旧快照：Off + 67.0 Hz（上游默认）。
+                    // 第 26 列起是静噪模式与 CTCSS 音调。旧快照：Off + 67.0 Hz。
                     squelchMode = p.getOrNull(25)?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
                     ctcssTone = p.getOrNull(26)?.toIntOrNull() ?: 0
                 )

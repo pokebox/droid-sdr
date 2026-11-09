@@ -5,7 +5,7 @@
 #include <volk/volk.h>
 #include "buffer/buffer.h"
 
-// 上游是 1MSample（complex 双缓冲 16MB/stream）。移动端一条 VFO 链有 5–6 个 stream，
+// 默认 1MSample（complex 双缓冲 16MB/stream）。移动端一条 VFO 链有 5–6 个 stream，
 // 按 1M 分配会吃掉上百 MB，这里降到 32k（complex 双缓冲 512KB/stream）。
 #define STREAM_BUFFER_SIZE 32768
 

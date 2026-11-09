@@ -67,9 +67,9 @@ import kotlin.math.roundToInt
 /**
  * 频谱 + 瀑布。
  *
- * 布局与 SDR++ 一致：顶上是频率刻度，中间 FFT 曲线，下面瀑布，VFO 标记贯穿两者。
+ * 布局：顶上是频率刻度，中间 FFT 曲线，下面瀑布，VFO 标记贯穿两者。
  *
- * 三条硬约束（都是踩坑换来的）：
+ * 三条硬约束：
  *
  * 1. **瀑布 1 行 = 1 个 FFT 帧，滚动 1 像素**。按刷新率整数倍跳行会让时间轴忽快忽慢；
  *    按帧推进才能让"信号持续多久"在图上可读。
@@ -99,11 +99,11 @@ fun SpectrumWaterfall(
     val bandList by rememberUpdatedState(bands)
 
     val rulerH = with(density) { 22.dp.toPx() }
-    // 频段带：刻度条下面那一条"这段是 FM 广播"的色块（与 SDR++ 桌面版的位置一致）
+    // 频段带：刻度条下面那一条"这段是 FM 广播"的色块
     val bandH = with(density) { 15.dp.toPx() }
     val headerH = rulerH + bandH
     val vfoHitPx = with(density) { 22.dp.toPx() }
-    // 通带边缘的热区。上游是 2px（鼠标），触摸至少要 14dp 才按得准；
+    // 通带边缘的热区。鼠标 2px 就够，触摸至少要 14dp 才按得准；
     // 但窄带模式（CW 200Hz）通带本身不到这个宽度，所以下面还会按通带宽度做一次门控。
     val vfoEdgePx = with(density) { 14.dp.toPx() }
     /** 书签竖线的命中半宽。比 VFO 的热区略小，避免抢占"点空白处调谐"。 */
@@ -167,7 +167,7 @@ fun SpectrumWaterfall(
         // 双击判定用：跨手势保持上一次单击时间
         var lastTapAt by remember { mutableLongStateOf(0L) }
 
-        // 手动量程变化时重绘**整幅历史瀑布**（SDR++ 的 Full Waterfall Update）。
+        // 手动量程变化时重绘**整幅历史瀑布**。
         // 只重建可见的 rows 行，不碰环形缓冲里的原始字节；自动量程每 400ms 都可能
         // 微调 floor，不做全量重绘，否则主线程会被 512 次 setPixels 拖出可见卡顿。
         val manualRangeKey = if (st.display.autoRange) null
@@ -313,8 +313,7 @@ fun SpectrumWaterfall(
                         val inHeader = down.position.y < headerH
 
                         // 命中哪个 VFO：判定的是**整个通带**（外加热区），不是中心线。
-                        // SDR++ 也是按 rectMin..rectMax 判定；只认中心线时，
-                        // SSB 这种"线在边沿、通带在另一侧"的模式会经常点不中。
+                        // 只认中心线时，SSB 这种"线在边沿、通带在另一侧"的模式会经常点不中。
                         var grabbed: VfoState? = null
                         var bestDist = Float.MAX_VALUE
                         if (!inHeader) {
@@ -331,10 +330,10 @@ fun SpectrumWaterfall(
                             }
                         }
 
-                        // 带宽拖拽：按住通带边缘就是改带宽（SDR++ 的 lbwSel/rbwSel）。
+                        // 带宽拖拽：按住通带边缘就是改带宽。
                         // 只在通带宽到能分开"边"和"中间"时才启用，否则窄带模式
                         // （CW 200Hz）整条通带都落在热区里，用户就再也拖不动频率了。
-                        // 与上游一致：REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
+                        // REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
                         // 因为参考点（载波）必须钉住不动。
                         var bwGrab: VfoState? = null
                         if (!inHeader && grabbed == null) {
@@ -346,7 +345,7 @@ fun SpectrumWaterfall(
                                 if (hiX - loX < 40.dp.toPx()) continue
                                 val nearLo = abs(down.position.x - loX) <= vfoEdgePx
                                 val nearHi = abs(down.position.x - hiX) <= vfoEdgePx
-                                // 与上游一致：REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
+                                // REF_LOWER（USB）只能拖上沿、REF_UPPER（LSB）只能拖下沿，
                                 // 参考点（载波）必须钉住不动。
                                 if ((nearLo && v.mode.ref != VfoRef.LOWER) ||
                                     (nearHi && v.mode.ref != VfoRef.UPPER)) {
@@ -403,7 +402,7 @@ fun SpectrumWaterfall(
                                 pressed.first().consume()
                             } else if (bwGrab != null) {
                                 // 改带宽：按"指针到参考线的距离"直接定带宽，
-                                // 与 SDR++ 的 `hzDist = dist * (viewBW/dataWidth)` 同一算法
+                                // 像素距离换算成频率：dist × (viewBW / 绘图宽度)
                                 // （中心参考要乘 2，因为一边的位移对应两边各变一半）。
                                 val g = bwGrab
                                 val hzPerPx = st.view.spanHz.toDouble() / width
@@ -479,7 +478,7 @@ fun SpectrumWaterfall(
             val f = controller.frame.value
 
             // dB 纵轴刻度：与曲线用同一对 floor/ceil，否则数字和曲线对不上。
-            // 取值按 25/10/5 的整步进（和 SDR++ 一样是 0 / -25 / -50 这种），
+            // 取值按 25/10/5 的整步进（即 0 / -25 / -50 这种），
             // 不是把量程均分——均分会得到 -1 / -26 / -51 这类怪数字。
             run {
                 val floorDb = f.floorDb
@@ -524,7 +523,7 @@ fun SpectrumWaterfall(
                     drawSpectrumPath(f.peak, f.floorDb, f.ceilDb, binFrom, binTo,
                         chart.peakHold, fftTop, fftH, w, 1f)
                 }
-                // FFT Hold 是独立一条（上游也是叠在主曲线上画），关闭时不画
+                // FFT Hold 是独立一条（叠在主曲线上画），关闭时不画
                 val hold = f.hold
                 if (hold != null && hold.size == f.bins.size) {
                     drawSpectrumPath(hold, f.floorDb, f.ceilDb, binFrom, binTo,
@@ -677,8 +676,7 @@ fun SpectrumWaterfall(
             if (connected && !st.adsbMode) {
                 st.vfos.forEach { v ->
                     // 两条位置分开算：**参考线**在用户调谐的那个频率上（SSB 是载波/边沿），
-                    // **通带矩形**按 reference 展开到一侧。SDR++ 的 lineMin 与 rectMin
-                    // 也是这么分开的；两者合成一个位置会让 SSB 的线画在通带正中。
+                    // **通带矩形**按 reference 展开到一侧。合成一个位置会让 SSB 的线画在通带正中。
                     val x = ((v.markerHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
                     val xLo = ((v.passbandLowHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
                     val xHi = ((v.passbandHighHz - st.view.startHz).toDouble() / st.view.spanHz * w).toFloat()
@@ -720,7 +718,7 @@ fun SpectrumWaterfall(
                     drawText(label, topLeft = Offset(lx, fftTop + 8.dp.toPx()))
                 }
 
-                // 书签叠加：竖线 + 顶部/底部标签（SDR++ 的 Frequency Manager 也是这么画的）。
+                // 书签叠加：竖线 + 顶部/底部标签。
                 // 点标签会跳转，所以只画在 FFT 区里，不压瀑布。
                 if (st.display.bookmarkMode != 0 && st.bookmarks.isNotEmpty()) {
                     val atTop = st.display.bookmarkMode == 1
@@ -778,9 +776,9 @@ private fun DrawScope.drawSpectrumPath(
     val n = data.size
     if (n < 2 || binTo <= binFrom || width < 2f) return
 
-    // 每像素列取**最大值**，与 SDR++ 的 doZoom() 一致。
+    // 每像素列取**最大值**。
     // 平均会把窄带载波摊薄：一个 bin 的 -40 dB 尖峰混进 30 个噪声 bin 后只剩 -55 dB，
-    // 曲线看起来比实际弱、也不如原版锐利。bin 区间用浮点（放大后一列可能不足一个 bin），
+    // 曲线看起来比实际弱、也不够锐利。bin 区间用浮点（放大后一列可能不足一个 bin），
     // 越界部分留空而不是画成横线。
     val cols = width.toInt().coerceIn(2, 2048)
     val per = (binTo - binFrom) / cols

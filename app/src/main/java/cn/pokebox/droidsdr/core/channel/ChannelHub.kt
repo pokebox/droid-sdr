@@ -4,7 +4,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * 数据通道的分层模型（对照 SDR++ 的 VFO → Sink）。
+ * 数据通道的分层模型（VFO → Sink）。
  *
  * 以前"谁能拿数据"是写死的：录音一套 JNI、SSTV 一套 JNI，再加一个消费者就再写一遍。
  * 现在统一成：**一个源 = 一条通道，通道上可以挂任意多个消费者**。

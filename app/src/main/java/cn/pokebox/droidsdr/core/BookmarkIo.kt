@@ -3,21 +3,21 @@ package cn.pokebox.droidsdr.core
 import org.json.JSONObject
 
 /**
- * 书签的 JSON 导入导出，格式与 SDR++ `frequency_manager` 一致：
+ * 书签的 JSON 导入导出，格式：
  *
  * ```json
  * { "bookmarks": { "名称": { "frequency": 100000000.0, "bandwidth": 200000.0, "mode": 1 } } }
  * ```
  *
- * `mode` 是 SDR++ `RADIO_IFACE_MODE_*` 的编号（0=NFM … 7=RAW），与 [DemodMode.nativeId] 相同。
- * 上游导出时也不写别的字段，所以这里不做扩展——互相能读比"信息更全"重要。
+ * `mode` 是模式编号（0=NFM … 7=RAW），与 [DemodMode.nativeId] 相同。
+ * 只写这几个字段，保证与其他 SDR 软件的导出文件互相可读。
  *
  * 解析刻意宽松：缺 bandwidth 按 0（未记录）处理，mode 越界退回 NFM，
- * 单条坏数据只跳过那一条。上游导入是"逐条 try 捕获"的，这里保持同样的容错级别。
+ * 单条坏数据只跳过那一条，不影响其余条目。
  */
 object BookmarkIo {
 
-    /** 导出为上游可读的 JSON。名字重复时补 ` (2)`、` (3)`，否则前一条会被后一条覆盖。 */
+    /** 导出为 JSON。名字重复时补 ` (2)`、` (3)`，否则前一条会被后一条覆盖。 */
     fun export(list: List<Bookmark>): String {
         val root = JSONObject()
         val marks = JSONObject()
@@ -43,9 +43,9 @@ object BookmarkIo {
     data class Parsed(val bookmarks: List<Bookmark>, val skipped: Int)
 
     /**
-     * 解析上游格式。id 由调用方重新分配（[startId] 起），因为 JSON 里本来就没有 id。
+     * 解析 JSON。id 由调用方重新分配（[startId] 起），因为文件里本来就没有 id。
      *
-     * 必须含 `bookmarks` 键——上游也是这么校验的（缺了直接报 "File does not contains any bookmarks"）。
+     * 必须含 `bookmarks` 键，缺了按空文件处理。
      */
     fun parse(text: String, startId: Long = 1L): Parsed {
         val root = runCatching { JSONObject(text) }.getOrNull() ?: return Parsed(emptyList(), 0)

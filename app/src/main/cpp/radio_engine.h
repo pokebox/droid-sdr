@@ -1,26 +1,23 @@
 #pragma once
 /**
- * 接收引擎：把 libhackrf 的 IQ 流分发给「FFT / 每个 VFO 的解调链 / 录制器」。
+ * 接收引擎：把设备的 IQ 流分发给「FFT / 每个 VFO 的解调链 / 录制器」。
  *
- * 结构与 SDR++ 的 signal_path 一致，只是去掉了模块系统：
+ *   callback ──► 队列 ──► 分发线程 ──┬─► FFT 环形缓冲 ──► dB 频谱
+ *                                   ├─► VFO[0] chain ──► 音频环
+ *                                   ├─► VFO[1] chain ──► 音频环
+ *                                   └─► 录制器（IQ WAV, cs16）
  *
- *   hackrf callback ──► 队列 ──► 分发线程 ──┬─► FFT 环形缓冲 ──► dB 频谱
- *                                          ├─► VFO[0] chain ──► 音频环
- *                                          ├─► VFO[1] chain ──► 音频环
- *                                          └─► 录制器（IQ WAV, cs16）
- *
- * 单条 VFO 链（与 radio 模块一致，DSP 全部来自 src/core/src/dsp）：
+ * 单条 VFO 链：
  *
  *   RxVFO(xlator → rational resampler → lowpass)
  *     → demod (FM / BroadcastFM / AM / SSB / CW / RAW)
  *     → RationalResampler(IF → 48k) → [highpass 300Hz] → deemphasis
  *     → Handler sink（电平表 / 静噪 / 音量 / 混音）
  *
- * BroadcastFM 额外有一条 57 kHz 的 RDS 支路：demod.rdsOut → RDSDemod → rds::Decoder。
- * 高通只在 WFM 之外打开才合适（上游默认关），因为它会削掉 200 Hz 以下，声音会变薄。
+ * BroadcastFM 另有一条 57 kHz 的 RDS 支路：demod.rdsOut → RDSDemod → rds::Decoder。
+ * 300 Hz 高通会削掉低频，非 WFM 场景按需开启，声音会变薄。
  *
- * 所有 offset 都以「绝对频率」对外，内部再算 `freq - center`，
- * 这样改中心频率时 VFO 不会跟着漂。
+ * offset 一律以绝对频率对外，内部再算 `freq - center`，改中心频率时 VFO 不跟着漂。
  */
 #include <atomic>
 #include <cstdint>
@@ -31,7 +28,7 @@
 
 namespace sdr {
 
-// 与 SDR++ radio 模块的 DemodID 顺序一致，JNI 侧按 int 传，不要重排。
+/** 解调模式。JNI 侧按 int 传，顺序不能改。 */
 enum DemodId {
     DEMOD_NFM = 0,
     DEMOD_WFM = 1,
@@ -44,7 +41,7 @@ enum DemodId {
     DEMOD_COUNT = 8
 };
 
-/** 去加重档位，与 SDR++ radio 模块的 DeemphasisMode 一一对应。 */
+/** 去加重档位。 */
 enum DeempModeId {
     DEEMP_NONE = 0,
     DEEMP_22US = 1,
@@ -54,10 +51,10 @@ enum DeempModeId {
 };
 
 /**
- * IQ 通道的消费者（对照 SDR++ 的 Sink）。
+ * IQ 通道的消费者。
  *
- * 设备线程每收一块原始 IQ 就按槽位分发给所有消费者：IQ 录制、ADS-B、
- * 以后要再加（比如 raw dump、其他解码器）只需占一个槽位，不用改设备线程。
+ * 设备线程每收一块原始 IQ 就按槽位分发给所有消费者：IQ 录制、ADS-B，
+ * 以后新增（raw dump、其他解码器）只需占一个槽位，不用改设备线程。
  *
  * 回调跑在**设备线程**上，实现里不能阻塞。
  */
@@ -83,17 +80,14 @@ struct VfoParams {
     /** 音频静噪门限（dBFS，解调后 RMS）。<= -120 表示关闭。 */
     float squelchDb = -120.0f;
     /**
-     * 功率静噪门限。口径与上游 `PowerSquelch` 一致：`10*log10(平均幅度)`，
+     * 功率静噪门限。口径为 `10*log10(平均幅度)`，
      * 范围 -100..0 dB，默认 -100（等于不静音）。
      */
     float rfSquelchDb = -100.0f;
     /** FM IF 噪声抑制开关与预设（0=NOAA APT 9 / 1=Voice 15 / 2=Narrow Band 31）。 */
     bool ifNrOn = false;
     int ifNrPreset = 1;
-    /**
-     * 静噪模式，与上游 `SQUELCH_MODE_*` 一致：
-     * 0=Off、1=Power、2=CTCSS (Mute)、3=CTCSS (Decode Only)。
-     */
+    /** 静噪模式：0=Off、1=Power、2=CTCSS (Mute)、3=CTCSS (Decode Only)。 */
     int squelchMode = 0;
     /** CTCSS 音调：-2=Any、-1=None、0..50 为 51 个标准音调的索引（默认 0 = 67.0 Hz）。 */
     int ctcssTone = 0;
@@ -104,20 +98,19 @@ struct VfoParams {
     /**
      * 噪声抑制（Noise Blanker）开关与强度。
      *
-     * 上游 `dsp/noise_reduction/noise_blanker.h` 在这个版本里**没有任何解调器引用**（死代码），
-     * droidSDR 把它接在静噪之后、解调之前。强度是"允许的瞬时/平均幅度比"，
+     * 接在静噪之后、解调之前，把脉冲尖峰削掉。强度是允许的瞬时/平均幅度比，
      * 越小压得越狠（1.5–8，默认 3）。
      */
     bool noiseBlanker = false;
     float noiseBlankerLevel = 3.0f;
 
-    // ---- 以下四项对应 SDR++ WFM 解调器菜单里的勾选框（默认值与上游一致）----
+    // ---- WFM 解调选项 ----
     /** 立体声解码（关掉＝强制单声道，弱信号时更干净）。 */
     bool stereo = true;
-    /** 解调器内部 15 kHz 音频低通（上游 WFM/NFM 的 "Low Pass" 勾选框）。 */
+    /** 解调器内部 15 kHz 音频低通。 */
     bool lowPass = true;
     /**
-     * NFM 解调器内部低通（上游 NFM 的 "Low Pass"，默认开）。
+     * NFM 解调器内部低通，默认开。
      *
      * 与 [lowPass] 分开是因为两者默认值不同、语义也不同：WFM 的 15 kHz 低通是立体声
      * 解码之后的音频低通；NFM 的这个是 FM 解调器输出端的低通，关掉会把 3 kHz 以上的
@@ -125,18 +118,18 @@ struct VfoParams {
      */
     bool nfmLowPass = true;
 
-    // ---- AM / SSB / CW 的 AGC（上游每种解调器各有独立滑块，droidSDR 原来全部写死）----
-    /** AGC 攻击时间（毫秒），上游 1–200，AM/USB/LSB/DSB 默认 50，CW 默认 100。 */
+    // ---- AM / SSB / CW 的 AGC ----
+    /** AGC 攻击时间（毫秒），1–200，AM/USB/LSB/DSB 默认 50，CW 默认 100。 */
     float agcAttackMs = 50.0f;
-    /** AGC 释放时间（毫秒），上游 1–20，默认 5。 */
+    /** AGC 释放时间（毫秒），1–20，默认 5。 */
     float agcDecayMs = 5.0f;
-    /** AM 载波 AGC（上游 "Carrier AGC"，默认关＝音频 AGC）。 */
+    /** AM 载波 AGC，默认关（＝使用音频 AGC）。 */
     bool carrierAgc = false;
-    /** CW 侧音频率（Hz），上游 250–1250，默认 800。 */
+    /** CW 侧音频率（Hz），250–1250，默认 800。 */
     float cwToneHz = 800.0f;
-    /** AF 链 300 Hz 高通。上游默认**关闭**，打开会削掉 200 Hz 以下，声音会明显变薄。 */
+    /** AF 链 300 Hz 高通。默认关闭，打开会削掉 200 Hz 以下，声音明显变薄。 */
     bool highPass = false;
-    /** RDS 解码（解调出 57 kHz 副载波上的差分数据）。WFM 默认开，节目名一出来就有内容。 */
+    /** RDS 解码（57 kHz 副载波上的差分数据）。WFM 默认开。 */
     bool rds = true;
 };
 
@@ -159,23 +152,23 @@ public:
     /**
      * 抽取比（1/2/4/8/16/32/64）。
      *
-     * 与 SDR++ 的 Source→Decimation 同义：在 IQ 前端把采样率降下来，
-     * FFT 与所有 VFO 都改跑在 `sr / ratio` 上，CPU 与每 bin 的动态范围都跟着变。
-     * 影响面比看上去大——频谱跨度、VFO 偏移、静噪归一化全都要按新的有效采样率算。
+     * 在 IQ 前端降低采样率，FFT 与所有 VFO 都改跑在 `sr / ratio` 上，
+     * CPU 与每 bin 的动态范围随之变化。频谱跨度、VFO 偏移、静噪门限
+     * 都按新的有效采样率重算。
      */
     void setDecimation(int ratio);
     int decimation() const { return _decimRatio.load(); }
     /**
-     * IQ 校正（直流抑制）。对应上游 `iqCorrection` 勾选框 → `DCBlocker`。
+     * IQ 校正（直流抑制）。
      *
-     * HackRF 的 LO 泄漏在 0 Hz 是一根尖峰；打开后它会从频谱和音频里一起消失。
+     * 设备的 LO 泄漏在 0 Hz 是一根尖峰；打开后它从频谱和音频里一起消失。
      * 代价是 0 Hz 附近的真实信号也会被削掉（一阶高通，拐点约 50 Hz）。
      */
     void setIqCorrection(bool on);
     bool iqCorrection() const { return _iqCorrection.load(); }
     /** 抽取后的有效采样率。界面上的跨度/缩放/频点映射都要按它算。 */
     double effectiveSampleRate() const { return _effSr.load(); }
-    /** hackrf 回调线程调用，只做转换入队，不做重活。 */
+    /** 设备回调线程调用，只做转换入队，不做重活。 */
     void onIq(const int8_t* buf, int pairs);
 
     void start();
@@ -189,10 +182,10 @@ public:
     void setFftRate(int hz);
     int fftRate() const { return _fftRate.load(); }
     /**
-     * FFT 窗：0=Rectangular 1=Blackman 2=Nuttall（默认 2，与 SDR++ 的 `fftWindow` 一致）。
+     * FFT 窗：0=Rectangular 1=Blackman 2=Nuttall（默认 2）。
      *
      * 窗决定旁瓣高度：矩形窗频率分辨率最高但旁瓣只 -13 dB，强台旁边的弱信号会被盖住；
-     * Nuttall 旁瓣 -93 dB，代价是主瓣宽一倍。上游把这三种摆出来让用户按场景选。
+     * Nuttall 旁瓣 -93 dB，代价是主瓣宽一倍。
      */
     void setFftWindow(int w);
     /** 有新帧返回 bin 数，否则 0（UI 据此判断"这一帧是新的"）。 */
@@ -208,7 +201,7 @@ public:
     void setVfoSquelch(int id, float db);
     /** 射频静噪：解调前按通道功率门限切断信号（对讲机的静噪行为）。 */
     void setVfoRfSquelch(int id, float db);
-    /** FM IF 噪声抑制（上游 fm_if.h）：只对 NFM/WFM 生效，改完会重建该通道 IF 段。 */
+    /** FM IF 噪声抑制：只对 NFM/WFM 生效，改完会重建该通道 IF 段。 */
     void setVfoIfNr(int id, bool on, int preset);
     /** 静噪模式与 CTCSS 音调（0=Off / 1=Power / 2=CTCSS Mute / 3=CTCSS Decode）。 */
     void setVfoSquelchMode(int id, int mode, int tone);
@@ -239,8 +232,7 @@ public:
      *
      * 与录制抽头分开是因为两者语义不同：录制是"存下来"，SSTV 是"当场解"，
      * 用户很可能一边听着一边录着，共用一个环就会互相偷样本。
-     * 抽头位置同样在静噪之后、音量与静音之前——静音只是为了自己不听，
-     * 解码不该跟着停。
+     * 抽头位置在静噪之后、音量与静音之前——静音只是自己不听，解码不该跟着停。
      */
     void setVfoSstvTap(int id, bool on);
     int sstvPull(int id, int16_t* out, int maxFrames);
@@ -249,28 +241,23 @@ public:
     /** 通道电平：解调之后的音频电平（音量之前），静音时仍有值。 */
     float vfoRawLevel(int id);
     void setVfoDeemp(int id, bool on);
-    /** 去加重档位：0=None 1=22µs 2=50µs 3=75µs（与 SDR++ 的 DeemphasisMode 对齐）。 */
+    /** 去加重档位：0=None 1=22µs 2=50µs 3=75µs。 */
     void setVfoDeempMode(int id, int mode);
     /** WFM：立体声解码开关（重建该通道链）。 */
     void setVfoStereo(int id, bool on);
-    /** WFM：解调器内部 15 kHz 音频低通（上游 "Low Pass"）。 */
+    /** WFM：解调器内部 15 kHz 音频低通。 */
     void setVfoLowPass(int id, bool on);
     /**
-     * NFM：解调器内部低通（上游 NFM 菜单的 "Low Pass"）。
+     * NFM：解调器内部低通。
      *
-     * 不重建链：`dsp::demod::FM::setLowPass()` 上游就是热改的，重建反而会有断音。
+     * 不重建链：解调器本身就支持热改低通开关，重建反而会断音。
      */
     void setVfoNfmLowPass(int id, bool on);
-    /**
-     * AM/SSB/CW：AGC 时间常数与 AM 载波 AGC。
-     *
-     * 上游按"毫秒输入、内部换算成 attack/ifRate"的方式提供给解调器，
-     * 这里保持同一换算，避免两条路径的时间常数口径分叉。
-     */
+    /** AM/SSB/CW：AGC 时间常数与 AM 载波 AGC（毫秒输入，内部按 IF 采样率换算）。 */
     void setVfoAgc(int id, float attackMs, float decayMs, bool carrierAgc);
     /** CW：侧音频率（Hz）。 */
     void setVfoCwTone(int id, float hz);
-    /** 300 Hz 高通开关（上游默认关；打开会削低音）。 */
+    /** 300 Hz 高通开关（默认关；打开会削低音）。 */
     void setVfoHighPass(int id, bool on);
     /** WFM：RDS 解码开关（重建该通道链，会建立 57 kHz 副载波支路）。 */
     void setVfoRds(int id, bool on);
@@ -290,7 +277,7 @@ public:
     int readAudio(int16_t* out, int maxFrames);
     void flushAudio();
 
-    // ---- 录制（IQ，cs16 WAV，与 SDR++ Recorder 同格式）----
+    // ---- 录制（IQ，cs16 WAV）----
     bool startRecord(const std::string& path);
     void stopRecord();
     bool recording() const { return _recActive.load(); }
@@ -303,9 +290,9 @@ public:
      *
      * 支路吃的是**未抽取的原始 IQ**：ADS-B 是 1 Mbit/s 的 PPM，抽取到 1 MSPS 以下
      * 每比特不足一个样本，怎么插值都解不出来。所以它和 Decimation 设置无关
-     * （用户开了抽取也不影响解码，只是白耗一点 CPU）。
+     * （开了抽取也不影响解码，只是白耗一点 CPU）。
      *
-     * 采样率建议 2 MSPS（HackRF 档位里有），此时每比特正好 2 个样本。
+     * 采样率建议 2 MSPS，此时每比特正好 2 个样本。
      */
     void setAdsbEnabled(bool on);
     bool adsbEnabled() const { return _adsbOn.load(); }
@@ -322,9 +309,8 @@ public:
     /**
      * 当前显示窗口（只做记录，**不参与音频门控**）。
      *
-     * 早期曾用它把“移出屏幕”的通道静音，但显示窗口只是裁剪范围，
-     * 通道仍可能有完整解调数据；这样做会造成移回时混音时间轴跳变。
-     * 真正没数据的情况由 Kotlin 侧按硬件带宽设置 `outOfBand`。
+     * 显示窗口只是裁剪范围，通道仍可能有完整解调数据；按它静音会造成
+     * 移回时混音时间轴跳变。真正没数据的情况由 Kotlin 侧按硬件带宽设置 `outOfBand`。
      */
     void setViewWindow(int64_t startHz, int64_t endHz) {
         _viewStart.store(startHz);
@@ -352,9 +338,9 @@ private:
     /**
      * FFT 线程。
      *
-     * 65536 点一帧要十几毫秒。以前它在 workerLoop 里同步算，这十几毫秒里没人抽 IQ 队列，
-     * 16 MS/s 下队列（0.125 s）很快溢出——实测 65536 点时每秒丢 1.8 MS/s 的样本，
-     * 音频跟着断续。上游也是把 FFT 放在单独的 fftSink 线程里跑，这里照同样的分工。
+     * 65536 点一帧要十几毫秒。放在 workerLoop 里同步算，这段时间没人抽 IQ 队列，
+     * 16 MS/s 下队列（0.125 s）很快溢出——实测每秒丢 1.8 MS/s 的样本，音频断续。
+     * 独立线程后 FFT 计算与取数不再互相阻塞。
      */
     void fftLoop();
     void feedVfos(const float (*iq)[2], int count);
@@ -386,8 +372,8 @@ private:
     std::mutex _vfoMtx;
     /**
      * 保护"抽取 + 直流抑制"这一级：worker 线程在里面跑 process()，
-     * UI 线程改抽取比/开关时拿同一把锁。两个块都是我们自己驱动（没 start 线程），
-     * 所以配置变更只要不同时跑 process 就安全。
+     * UI 线程改抽取比/开关时拿同一把锁。两个块都由我们自己驱动（没有独立线程），
+     * 只要配置变更与 process 不并发就安全。
      */
     std::mutex _preMtx;
     std::vector<std::unique_ptr<Vfo>> _vfos;

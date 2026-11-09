@@ -134,7 +134,7 @@ public:
 
     void setBasebandBw(int) override {
         // RTL2832U 没有可编程模拟滤波器：中频带宽由 tuner 与采样率共同决定，
-        // 上游也没有这个旋钮。保持空实现，界面上不显示这一项。
+        // 芯片本身没有这个旋钮。保持空实现，界面上不显示这一项。
     }
 
     int setRtlTunerGain(int tenthDb) override {

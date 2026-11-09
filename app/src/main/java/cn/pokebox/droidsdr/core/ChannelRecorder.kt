@@ -25,7 +25,7 @@ import java.util.Locale
  * 所以：静音只让扬声器闭嘴，录下来的内容不变；静噪是解调级决定，录下来也是静音。
  *
  * 格式：
- *  - WAV：直接写 PCM16，采样率可选（native 侧用上游多相重采样器转换）。
+ *  - WAV：直接写 PCM16，采样率可选（native 侧用多相重采样器转换）。
  *  - OGG：系统 `MediaCodec` 的 Opus 编码器 + `MediaMuxer(MUXER_OUTPUT_OGG)`。
  *    Opus 编码器固定 48k，所以 OGG 只提供 48k。
  *
@@ -110,7 +110,7 @@ class ChannelRecorder(private val ctx: Context) {
         treeUri: Uri? = null,
         /** 单声道（只写左声道）。OGG 走 Opus 立体声，忽略此项。 */
         mono: Boolean = false,
-        /** 整块全零时不写入（对应上游忽略静音）。 */
+        /** 整块全零时不写入。 */
         skipSilence: Boolean = false
     ): Boolean {
         if (running) return false
@@ -165,8 +165,8 @@ class ChannelRecorder(private val ctx: Context) {
                 if (!running) return
                 if (skipSilenceRef) {
                     if (ChannelAudio.isDigitalSilence(pcm, frames)) {
-                        // 整块数字静音：不写。时间轴会因此"压缩"（上游同样行为），
-                        // 这是这个功能的定义，不是 bug——界面要说明。
+                        // 整块数字静音：不写。时间轴会因此"压缩"，
+                        // 这是该功能的定义，不是 bug——界面要说明。
                         paused = true
                         skippedFrames += frames
                         return

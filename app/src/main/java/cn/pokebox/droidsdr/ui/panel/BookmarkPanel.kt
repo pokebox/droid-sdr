@@ -258,7 +258,7 @@ fun BookmarkPanel(
             BookmarkIoBar(
                 onExport = { exportLauncher.launch("bookmarks.json") },
                 onImport = {
-                    // 上游导出的是 *.json，但有人会改名成 .txt；两个都放开
+                    // 导出的扩展名是 *.json，但有人会改名成 .txt；两个都放开
                     importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 }
             )

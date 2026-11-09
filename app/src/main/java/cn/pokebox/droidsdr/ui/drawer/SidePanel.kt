@@ -85,7 +85,7 @@ data class UiPrefs(
 /**
  * 侧栏/抽屉：连接、信号源参数、显示参数、关于。
  *
- * 分区顺序照 SDR++ 的菜单：Source（设备参数）→ Display（频谱外观）→ About。
+ * 分区顺序：Source（设备参数）→ Display（频谱外观）→ About。
  * 参数严格来自设备/内核真实具备的能力，不合成、不伪造。
  */
 @Composable
@@ -140,7 +140,7 @@ fun ControlSidePanel(
             )
 
             Spacer(Modifier.height(12.dp))
-            // 抽取：与 SDR++ Source→Decimation 同义。放着不动时是 1（不抽）。
+            // 抽取：在 IQ 前端降低采样率。放着不动时是 1（不抽）。
             Text("抽取", style = t.controlLabel, color = c.textPrimary)
             ChipScrollRow(
                 options = DECIMATIONS,
@@ -168,7 +168,7 @@ fun ControlSidePanel(
 
             Spacer(Modifier.height(12.dp))
             // 调谐偏移：变频器 / LNB 用户把中频换算成"真实频率"用。
-            // 上游是 None/Manual + 自定义具名项；这里给常用值做成 chip，够用且不用键盘输入。
+            // 常用值做成 chip，不用键盘输入。
             Text("调谐偏移", style = t.controlLabel, color = c.textPrimary)
             ChipScrollRow(
                 options = TUNING_OFFSETS,
@@ -208,7 +208,7 @@ fun ControlSidePanel(
                 ) { controller.setBasebandBw(it) }
                 Text(
                     if (state.source.kind == SourceKind.HACKRF) {
-                        "自动：按采样率确定（同 SDR++ 默认）；收窄抑制邻道。"
+                        "自动：按采样率确定；收窄抑制邻道。"
                     } else {
                         "MSi001 八档带通；收窄抑制邻道强信号。"
                     },
@@ -345,7 +345,7 @@ fun ControlSidePanel(
         }
 
         PanelSection("调谐") {
-            // SDR++ 顶栏那个 Center/Normal 按钮。放侧栏而不是频率头：
+            // 调谐模式（Center/Normal）。放侧栏而不是频率头：
             // 头部已经有步进、±、输入三组控件，再塞一个分段控件会挤到读不清频率。
             ChipRow(
                 options = TuningMode.entries.toList(),

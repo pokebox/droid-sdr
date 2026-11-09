@@ -98,8 +98,8 @@ namespace dsp::multirate {
 
         void reconfigure() {
             // 先按新比值把各级 FIR 建好，再整体换掉，最后释放旧的。
-            // 原来是 freeFirs() → 重建，中间若 process() 正在遍历 decimFirs
-            // 就会踩到已 delete 的对象（本块由上层线程直接驱动，tempStop 无效）。
+            // 反过来做会留一个空窗：process() 正在遍历 decimFirs 时就会踩到
+            // 已 delete 的对象（本块由上层线程直接驱动，tempStop 无效）。
             std::vector<filter::DecimatingFIR<T, float>*> newFirs;
             std::vector<tap<float>> newTaps;
             int newStages = 0;
