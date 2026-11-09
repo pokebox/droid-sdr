@@ -579,11 +579,16 @@ data class DisplayConfig(
     val fftSmoothing: Boolean = false,
     /** 平滑速度（1–1000，默认 100）。alpha = min(speed/(rate*10), 1)。 */
     val fftSmoothingSpeed: Int = 100,
-    /** 自动量程：按噪声底自适应；关掉时用下面手动设置的 Max/Min。 */
+    /**
+     * 自动量程：按整个采样带宽取，底边贴最弱信号、顶边取最强信号 +10 dB。
+     * 视图缩放/平移不改变它；关掉时用下面手动设置的 Max/Min。
+     */
     val autoRange: Boolean = true,
     /**
-     * 量程跨度（dB）。60 dB 时 8bit ADC 的噪声抖动会占掉小半个屏幕，
-     * 曲线看着像一片毛刺；80 dB 才是这个动态范围下"一条线"的观感。
+     * 量程跨度的默认值（dB）。
+     *
+     * 自动量程现在按内容取跨度（底边贴最弱信号、顶边取最强信号 +10 dB），
+     * 这个值只在打开自动量程的瞬间当初始跨度用；手动量程用下面的 Max/Min。
      */
     val rangeDb: Float = 80f,
     /** 自动量程算出来的噪声底，UI 只读。 */

@@ -209,30 +209,80 @@ fun linearToDb(v: Float): Float = if (v <= 0f) -140f else (20.0 * ln(v.toDouble(
 fun normalizeDb(db: Float, floorDb: Float, ceilingDb: Float): Float =
     ((db - floorDb) / (ceilingDb - floorDb)).coerceIn(0f, 1f)
 
+/** 自动量程的安全边界。 */
+private const val AUTO_FLOOR_MIN = -170f
+private const val AUTO_FLOOR_MAX = -15f
+private const val AUTO_CEIL_MAX = 15f
+private const val AUTO_MIN_SPAN_DB = 30f
+private const val AUTO_MAX_SPAN_DB = 90f
+
 /**
- * 估计噪声底：取 15% 分位。
+ * 自动量程的结果。
  *
- * 用分位数而不是最小值：最小值会被单点毛刺拉低，均值又被强信号抬高。
- * 15% 分位在"有若干窄带信号 + 大部分是噪声"的典型场景下稳定。
- *
- * **按步长抽样**再排序：65536 点时原来要 copyOf 一份 256 KB 再整体排序，
- * 每秒两次的 256 KB 分配足够把 GC 叫起来，而 GC 停顿会让 IQ 队列溢出
- * （16 MS/s 下队列只有 0.125 s）。抽到 ~4096 个点，分位数估计几乎没有变化。
+ * 除了边界还带出曲线的最高/最低点：调用方要靠 [peakDb] 判断信号是否已经
+ * 顶出上边界（这时要立刻扩量程），靠 [lowDb] 判断是否掉出下边界。
  */
-fun estimateFloor(frame: FloatArray): Float {
-    if (frame.isEmpty()) return -110f
-    val stride = (frame.size / 4096).coerceAtLeast(1)
-    val n = (frame.size + stride - 1) / stride
-    val samples = FloatArray(n)
-    var k = 0
-    var i = 0
-    while (i < frame.size) {
-        samples[k++] = frame[i]
-        i += stride
+data class AutoRange(
+    val floorDb: Float,
+    val ceilDb: Float,
+    val peakDb: Float,
+    val lowDb: Float
+)
+
+/**
+ * 自动量程：底边贴着曲线上最低处，顶边取最高峰之上 [headroomDb]。
+ *
+ * 固定上下限（比如 0…−80）时噪声只占中间窄窄一条，上下各空一大截，
+ * 弱信号在瀑布上就分不出来。这里让量程跟着内容走。
+ *
+ * **统计范围是整个采样带宽，不是可见视图**：缩放只是为了放大看细节，
+ * 量程若跟着视图变，一放大画面就整体变亮、缩回去又变暗，
+ * 等于把"放大"偷偷变成了"改对比度"。
+ *
+ * **必须按"每列最大值"来算**，不能用原始 bin 的分位数：曲线是逐列取 max 后的折线，
+ * 一个屏幕列通常压着几十个 bin，列最大值比 bin 中位数高出十几 dB。
+ * 拿 bin 分位数定底边，曲线就会被压到屏幕下方三分之一处甚至贴底。
+ */
+fun autoRangeDb(
+    frame: FloatArray,
+    columns: Int = 2048,
+    headroomDb: Float = 10f,
+    floorMarginDb: Float = 1.5f,
+    minSpanDb: Float = AUTO_MIN_SPAN_DB,
+    maxSpanDb: Float = AUTO_MAX_SPAN_DB
+): AutoRange {
+    val n = frame.size
+    if (n < 2) return AutoRange(-100f, -20f, -100f, -100f)
+    val width = n
+    val cols = columns.coerceIn(2, width)
+
+    // 按绘制时的同一规则压列：每列取 bin 最大值
+    val colMax = FloatArray(cols)
+    for (j in 0 until cols) {
+        val a = (j.toLong() * width / cols).toInt()
+        val b = ((j + 1).toLong() * width / cols).toInt()
+            .coerceAtLeast(a + 1).coerceAtMost(n)
+        var m = -Float.MAX_VALUE
+        for (i in a until b) if (frame[i] > m) m = frame[i]
+        colMax[j] = m
     }
-    samples.sort()
-    val idx = (samples.size * 0.15f).toInt().coerceIn(0, samples.size - 1)
-    return samples[idx]
+    colMax.sort()
+
+    val lo = colMax[(cols * 0.01f).toInt().coerceIn(0, cols - 1)]
+    val hi = colMax[cols - 1]
+
+    var floor = (lo - floorMarginDb).coerceIn(AUTO_FLOOR_MIN, AUTO_FLOOR_MAX)
+    var ceil = hi + headroomDb
+
+    // 跨度先按内容定，再夹到安全区间：优先抬顶边（底边要贴着最低信号）
+    if (ceil - floor < minSpanDb) ceil = floor + minSpanDb
+    if (ceil - floor > maxSpanDb) floor = ceil - maxSpanDb
+
+    ceil = ceil.coerceAtMost(AUTO_CEIL_MAX)
+    floor = floor.coerceAtLeast(AUTO_FLOOR_MIN)
+    // 夹取之后可能又不够宽，用底边兜一次
+    if (ceil - floor < minSpanDb) floor = ceil - minSpanDb
+    return AutoRange(floor, ceil, hi, lo)
 }
 
 fun stepLabel(hz: Long): String = when {

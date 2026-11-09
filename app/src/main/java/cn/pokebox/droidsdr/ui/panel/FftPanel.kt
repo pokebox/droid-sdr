@@ -157,7 +157,7 @@ fun FftPanel(
             Spacer(Modifier.height(8.dp))
             ToggleLine(
                 title = "自动量程",
-                subtitle = "按噪声底自适应；增益变化后瀑布仍保持可见",
+                subtitle = "按整个采样带宽取；底边贴最弱信号、顶边取最强信号 +10 dB，缩放不改变量程",
                 checked = state.display.autoRange
             ) { controller.setAutoRange(it) }
 

@@ -169,16 +169,19 @@ fun SpectrumWaterfall(
         // 双击判定用：跨手势保持上一次单击时间
         var lastTapAt by remember { mutableLongStateOf(0L) }
 
-        // 手动量程变化时重绘**整幅历史瀑布**。
-        // 只重建可见的 rows 行，不碰环形缓冲里的原始字节；自动量程每 400ms 都可能
-        // 微调 floor，不做全量重绘，否则主线程会被 512 次 setPixels 拖出可见卡顿。
-        val manualRangeKey = if (st.display.autoRange) null
-        else st.display.minDb to st.display.maxDb
+        // 量程一变就重绘**整幅历史瀑布**。
+        //
+        // 旧行保存的是写入时的 floor/ceil，新行按当前量程画；只更新新行的话，
+        // 画面中间会出现一条亮暗分界，用户看不出这是"量程变了"还是"信号变了"。
+        // 手动拖 Max/Min 和自动量程走同一条路径，所以两者都是整幅一起亮暗。
+        // 每次重绘只处理可见的 rows 行、每行 bmpW 列（≤2048），代价可以接受，
+        // 而且自动量程已经按"一屏最多调一次"节流。
+        val rangeKey = st.display.effFloorDb to st.display.effCeilDb
         // **key 必须带上 waterfall 实例本身**：换 FFT 点数时控制器会新建一个
         // WaterfallBuffer，而降采样后列数固定是 2048（4096/16384/65536 点都一样），
         // bmpW、binCount、rows 全都没变，只靠这些 key 不会重启绘制循环。
         // 结果是循环还在轮询旧缓冲（totalPushed 早已不动），画面就冻在切换前那一屏。
-        LaunchedEffect(waterfall, waterfallBmp, rows, lut, manualRangeKey) {
+        LaunchedEffect(waterfall, waterfallBmp, rows, lut, rangeKey) {
             val n = waterfall.rowCount()
             if (n <= 0) return@LaunchedEffect
             val head = headState[0]
@@ -787,11 +790,11 @@ private fun DrawScope.drawSpectrumPath(
     // 平均会把窄带载波摊薄：一个 bin 的 -40 dB 尖峰混进 30 个噪声 bin 后只剩 -55 dB，
     // 曲线看起来比实际弱、也不够锐利。bin 区间用浮点（放大后一列可能不足一个 bin），
     // 越界部分留空而不是画成横线。
-    val cols = width.toInt().coerceIn(2, 1536)
+    // 一列一像素：曲线横向分辨率就等于视图宽度，不做额外降采样。
+    // （x 必须按 width/cols 换算，直接用列号就只能画到 cols 像素，
+    // 宽屏右侧会留白、与瀑布错位。）
+    val cols = width.toInt().coerceIn(2, 4096)
     val per = (binTo - binFrom) / cols
-    // 列数有 2048 上限：竖屏 1440px 时 step=1 刚好一列一像素，
-    // 但横屏 3168px 会被压到 2048 列 —— x 必须按 width/cols 换算，
-    // 直接用列号就只能画到 2048px，右侧留白（频谱不铺满、和瀑布错位）
     val step = width / cols
     // 折线按小段拆分绘制，每段最多 SEG_PER_PATH 个线段。
     //

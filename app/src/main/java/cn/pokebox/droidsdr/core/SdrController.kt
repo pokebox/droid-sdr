@@ -285,6 +285,27 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var renderJob: Job? = null
     private var levelJob: Job? = null
 
+    // ---- 自动量程的节流状态 ----
+    //
+    // 量程每变一次，整幅历史瀑布都要按新量程重画（否则新旧行亮度不一致，
+    // 画面中间会出现一条横线）。所以只在三种情况下改：
+    //   1. 可见频率范围变了（平移/缩放）——立刻重算；
+    //   2. 信号顶出上边界或掉出下边界——立刻扩/收；
+    //   3. 否则等"上一次那屏"完全滚出瀑布（推满缓冲行数）再按当前内容重算。
+    /** 上次改量程时的瀑布推送行号。 */
+    private var autoRangePushedAt = -1L
+    /** 上次改量程时的硬件中心与采样率，用来判断"是不是换了频段"。 */
+    private var autoRangeBandCenter = Long.MIN_VALUE
+    private var autoRangeBandRate = -1
+    /**
+     * 这个时刻之前不重算量程。
+     *
+     * 改增益/采样率后，新数据要经过采集队列才轮到 FFT，实测峰值会连着跳两次
+     * （8→40 dB 时 400 ms 内涨了 24 dB），每次都触发"信号顶出上边界"，
+     * 量程就会连跳两下。等链路稳定再算，只跳一次。
+     */
+    private var autoRangeHoldUntil = 0L
+
     /**
      * 通道电平（vfoId → dBFS），**独立于 uiState**。
      *
@@ -380,6 +401,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         // 必须已经匹配，否则会按旧长度写进新缓冲。
                         lineBuffer = ByteArray(wfBins)
                         _waterfall.value = WaterfallBuffer(wfBins, 512)
+                        // 缓冲是新的，推送行号从头开始：节流状态必须一起清掉，
+                        // 否则"距上次改量程多少行"会算成负数，量程再也不更新
+                        autoRangePushedAt = -1L
+                        autoRangeBandCenter = Long.MIN_VALUE
+                        autoRangeBandRate = -1
                         smoothBuf = FloatArray(0); smoothSeeded = false
                         holdBuf = FloatArray(0); holdSeeded = false
                         _frame.value = SpectrumFrame(specA, peakA, -110f, -50f)
@@ -429,18 +455,51 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         )
                         lastSeqSeen = n
 
-                        // 自动量程：跟随噪声底，避免换增益后瀑布整片一个颜色
-                        if (disp.autoRange && t0 - lastRange > 400) {
+                        // 自动量程：底边贴屏幕上那条曲线的最低处、顶边取最高峰之上 10 dB，
+                        // 空出来的高度全给信号，弱信号在瀑布上才分得出来。
+                        // 改得很少：见 autoRangePushedAt 处的几条规则。
+                        //
+                        // **量程始终按整个采样带宽算，不跟着视图缩放/平移变**：
+                        // 缩放是为了把局部放大看细节，如果量程也跟着局部走，
+                        // 一放大画面就整体变亮、缩回去又变暗，等于把"放大"变成了"改对比度"。
+                        if (disp.autoRange && t0 - lastRange > 400 && t0 >= autoRangeHoldUntil) {
                             lastRange = t0
-                            val floor = estimateFloor(target)
-                            val newFloor = (floor - 6f).coerceIn(-160f, -20f)
-                            val newCeil = newFloor + disp.rangeDb
-                            if (abs(newFloor - disp.floorDb) > 0.9f) {
-                                _uiState.value = _uiState.value.copy(
-                                    display = _uiState.value.display.copy(
-                                        floorDb = newFloor, ceilDb = newCeil
+                            val st0 = _uiState.value
+                            val want = autoRangeDb(target)
+                            if (want.ceilDb > -110f) {
+                                val cur = _uiState.value.display
+                                val pushed = waterfall.totalPushed
+                                // 换了频段或采样率才是"内容变了"；视图缩放/平移不算
+                                val bandChanged = st0.hwCenterHz != autoRangeBandCenter ||
+                                    st0.effectiveSampleRateHz != autoRangeBandRate
+                                // 曲线顶出上边界（信号变强）或明显掉出下边界
+                                val overTop = want.peakDb > cur.ceilDb
+                                val underFloor = want.lowDb < cur.floorDb - 6f
+                                // 一屏只调一次：等上次那屏（含定标用的那个峰）
+                                // 完全滚出缓冲再按当前内容重算
+                                val screenCleared =
+                                    pushed - autoRangePushedAt >= waterfall.maxRows
+                                // 死区必须明显大于"量程估计自身的起伏"：实测平板稳态下
+                                // floor/ceil 的逐次估计有 ±1.7 dB（峰峰 3.5 dB）的抖动，
+                                // 死区取小了就会每屏跳一下——频谱一会儿亮一会儿暗。
+                                // 取 5 dB：宁可让画面偏暗/偏挤一点，也不让量程自己动。
+                                val sameRange = abs(want.floorDb - cur.floorDb) < 5f &&
+                                    abs(want.ceilDb - cur.ceilDb) < 5f
+                                if (bandChanged || overTop || underFloor ||
+                                    (screenCleared && !sameRange)
+                                ) {
+                                    _uiState.value = _uiState.value.copy(
+                                        display = _uiState.value.display.copy(
+                                            floorDb = want.floorDb, ceilDb = want.ceilDb
+                                        )
                                     )
-                                )
+                                    autoRangePushedAt = pushed
+                                    autoRangeBandCenter = st0.hwCenterHz
+                                    autoRangeBandRate = st0.effectiveSampleRateHz
+                                } else if (screenCleared) {
+                                    // 这一屏检查过了、差别不值得动，等下一屏再检查
+                                    autoRangePushedAt = pushed
+                                }
                             }
                         }
 
@@ -2462,6 +2521,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             view = ViewState(hwCenterFallback(st), span)
         )
         persist()
+        holdAutoRange()
         if (!SdrNative.available) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
@@ -2486,6 +2546,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val v = (db / 8 * 8).coerceIn(0, 40)
         _uiState.value = st.copy(source = st.source.copy(lnaGainDb = v))
         persist()
+        holdAutoRange()
         if (SdrNative.available) SdrNative.setLnaGain(v)
     }
 
@@ -2496,6 +2557,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val v = (db / 2 * 2).coerceIn(0, 62)
         _uiState.value = st.copy(source = st.source.copy(vgaGainDb = v))
         persist()
+        holdAutoRange()
         if (SdrNative.available) SdrNative.setVgaGain(v)
     }
 
@@ -2505,6 +2567,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (st.source.kind != SourceKind.HACKRF) return
         _uiState.value = st.copy(source = st.source.copy(ampEnabled = on))
         persist()
+        holdAutoRange()
         if (SdrNative.available) SdrNative.setAmpEnable(on)
     }
 
@@ -2760,12 +2823,25 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * 增益/采样率改动后先屏蔽自动量程 800 ms。
+     *
+     * 新设置要经过采集队列才进到 FFT，这期间峰值会分几次跳到最终值；
+     * 每跳一次都算一遍量程，画面就会连着跳好几下。
+     */
+    private fun holdAutoRange() {
+        autoRangeHoldUntil = System.currentTimeMillis() + 800
+    }
+
     fun setAutoRange(on: Boolean) {
         val st = _uiState.value
         // 从自动切到手动时，把手动量程初始化成"当前看到的这一屏"，
         // 否则会用一个几小时前的默认值，画面会突然跳一下。
         val min = if (!on) st.display.floorDb else st.display.minDb
         val max = if (!on) st.display.ceilDb else st.display.maxDb
+        // 重新打开自动时立刻按当前内容重算，不用等"一屏"走完
+        autoRangeBandCenter = Long.MIN_VALUE
+        autoRangeBandRate = -1
         _uiState.value = st.copy(
             display = st.display.copy(
                 autoRange = on,
