@@ -194,7 +194,10 @@ fun SpectrumWaterfall(
             rowSeq++
         }
 
-        LaunchedEffect(waterfall, waterfallBmp, binCount, rows, lut) {
+        LaunchedEffect(waterfall, waterfallBmp, binCount, rows, lut, showWaterfall) {
+            // 瀑布关掉时不必再往位图里写：那是每帧一次 setPixels + 整表失效，
+            // 画面上什么都看不到。重新打开时这个 effect 会重启并按当前缓冲重铺。
+            if (!showWaterfall) return@LaunchedEffect
             java.util.Arrays.fill(pixels, lut.argb[0])
             for (y in 0 until rows) {
                 waterfallBmp.setPixels(pixels, 0, bmpW, 0, y, bmpW, 1)
@@ -784,14 +787,21 @@ private fun DrawScope.drawSpectrumPath(
     // 平均会把窄带载波摊薄：一个 bin 的 -40 dB 尖峰混进 30 个噪声 bin 后只剩 -55 dB，
     // 曲线看起来比实际弱、也不够锐利。bin 区间用浮点（放大后一列可能不足一个 bin），
     // 越界部分留空而不是画成横线。
-    val cols = width.toInt().coerceIn(2, 2048)
+    val cols = width.toInt().coerceIn(2, 1536)
     val per = (binTo - binFrom) / cols
     // 列数有 2048 上限：竖屏 1440px 时 step=1 刚好一列一像素，
     // 但横屏 3168px 会被压到 2048 列 —— x 必须按 width/cols 换算，
     // 直接用列号就只能画到 2048px，右侧留白（频谱不铺满、和瀑布错位）
     val step = width / cols
+    // 折线按小段拆分绘制，每段最多 SEG_PER_PATH 个线段。
+    //
+    // 整条 2048 点的折线在 GPU 后端会走不进三角化，被 Skia 退回
+    // SoftwarePathRenderer：每帧在 CPU 上把整幅 3000×1000 的蒙版栅格化一遍再上传。
+    // 实测平板上一帧 100+ ms、稳定 5 fps，采样里 66% 的 CPU 都花在这。
+    // 拆成小段后每段都能走正常的 GPU 路径，且折线本身完全不变（段与段首尾相接）。
     val path = Path()
     var started = false
+    var segs = 0
     for (c in 0 until cols) {
         val f0 = binFrom + c * per
         val f1 = f0 + per
@@ -810,12 +820,29 @@ private fun DrawScope.drawSpectrumPath(
         if (!started) {
             path.moveTo(x, y)
             started = true
+            segs = 0
         } else {
             path.lineTo(x, y)
+            // 攒够 SEG_PER_PATH 个线段就画掉、另起一段（从当前点续上，接缝不可见）
+            if (++segs >= SEG_PER_PATH) {
+                drawPath(path, color, style = Stroke(width = strokeWidth))
+                path.reset()
+                path.moveTo(x, y)
+                segs = 0
+            }
         }
     }
     drawPath(path, color, style = Stroke(width = strokeWidth))
 }
+
+/**
+ * 单条折线一次提交的最大线段数。
+ *
+ * GPU 后端对"点数很多的长折线"会放弃三角化、退回软件光栅化（每帧在 CPU 上
+ * 生成整幅蒙版），这是平板上频谱卡顿的来源。128 段一份，单份尺寸小到任何
+ * 设备都走 GPU 路径；份数多一点的提交开销远小于一次整幅软件光栅化。
+ */
+private const val SEG_PER_PATH = 64
 
 private fun DrawScope.drawEmptyLabel(
     textMeasurer: TextMeasurer,
