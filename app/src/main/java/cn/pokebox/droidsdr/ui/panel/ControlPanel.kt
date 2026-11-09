@@ -108,6 +108,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -782,7 +784,8 @@ fun VfoPanel(
                         value = vfo.rfSquelchDb,
                         range = -60f..0f,
                         label = FreqFormat.db(vfo.rfSquelchDb),
-                        step = 0.5f,
+                        step = 0.1f,
+                        marker = vfo.rfLevelDb,
                         onChange = { controller.setVfoRfSquelch(vfo.id, it) }
                     )
                 }
@@ -3070,6 +3073,13 @@ fun ValueSlider(
     step: Float = 0f,
     enabled: Boolean = true,
     disabledHint: String? = null,
+    /**
+     * 在轨道上标出参考位置的一小段竖线（如静噪的当前电平）。
+     *
+     * 只画在未填充的灰轨上：落在蓝轨或滑块底下时不画，视觉上就是被它们压住。
+     * 超出 [range] 时不画——那说明这个读数与滑杆不是同一量纲。
+     */
+    marker: Float? = null,
     onChange: (Float) -> Unit
 ) {
     val c = SdrTheme.colors
@@ -3142,6 +3152,13 @@ fun ValueSlider(
                     inactiveTrackColor = c.borderDefault
                 )
             )
+            if (marker != null && on) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .drawBehind { drawMarker(marker, local, range, c.danger) }
+                )
+            }
         }
         // 不要因为"锁定"替换提示文案：字符串长短变了会改行数、连带改变整块高度，
         // 用户看到的就是"解锁一下，下面控件全跳位置"。锁定只体现在置灰与通道条图标上。
@@ -3159,9 +3176,41 @@ fun ValueSlider(
     }
 }
 
+/**
+ * 把参考位置画成轨道上的一小段竖线。
+ *
+ * 坐标系就是滑杆的整个命中区：Material3 的轨道与游标都按"比例 × 宽度"铺满整宽
+ * （实测游标中心与 `比例 × 宽度` 的误差在 1 px 以内），所以直接用比例换横坐标。
+ * 轨道在命中区里垂直居中。
+ *
+ * 落在蓝轨区间（比例小于游标）或贴着游标时不画：这两处本来就该被上层压住，
+ * 硬画会盖在滑块上。
+ */
+private fun DrawScope.drawMarker(
+    marker: Float,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    color: Color
+) {
+    val span = range.endInclusive - range.start
+    if (span <= 0f) return
+    if (marker < range.start || marker > range.endInclusive) return
+    fun xOf(v: Float) = ((v - range.start) / span).coerceIn(0f, 1f) * size.width
+    val markX = xOf(marker)
+    if (markX < xOf(value) + 4.dp.toPx()) return
+    val half = 5.dp.toPx()
+    val cy = size.height / 2f
+    drawLine(
+        color = color,
+        start = Offset(markX, cy - half),
+        end = Offset(markX, cy + half),
+        strokeWidth = 2.dp.toPx(),
+        cap = StrokeCap.Round
+    )
+}
+
 @Composable
-fun EmptyHint(text: String) {
-    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+fun EmptyHint(text: String) {    Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
         // 这条文案是**引导正文**（"未连接设备。展开右上角菜单 → 连接 HackRF。"），
         // 告诉用户下一步怎么做，属于说明而不是状态词 —— 所以用 hint + textHint。
         // 原来的 textTertiary 在 bgSurfaceRaised 上只有 4.24:1，读不清；空面板上
