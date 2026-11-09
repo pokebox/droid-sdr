@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -678,11 +679,23 @@ internal fun <T> ChipScrollRow(
     enabled: Boolean = true,
     onSelect: (T) -> Unit
 ) {
+    val scroll = rememberScrollState()
+    val density = LocalDensity.current
+    // 选中项可能在屏幕外（FFT 的 65536 就是最后一个）。以前只在状态里选中，
+    // 滚动位置仍停在最左边，右边缘只露出一个 "6" —— 看起来像标签被截断。
+    // 每次选中变化按等宽档位粗略估算位置并滚过去；超出范围由 ScrollState 自己夹紧。
+    LaunchedEffect(current, options.size) {
+        val index = options.indexOf(current)
+        if (index >= 0) {
+            val stepPx = with(density) { 82.dp.toPx() }
+            scroll.animateScrollTo((index * stepPx - stepPx).toInt().coerceAtLeast(0))
+        }
+    }
     Row(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scroll)
     ) {
         options.forEach { o ->
             Chip(label = labelOf(o), active = o == current, enabled = enabled) { onSelect(o) }

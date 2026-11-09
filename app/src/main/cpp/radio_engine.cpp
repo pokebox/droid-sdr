@@ -387,13 +387,26 @@ public:
      * 每帧 FFT 下发一次（默认 20 Hz），静噪响应延迟约 50 ms，听感无差别。
      */
     void setExternalLevel(float db) {
-        _extDb.store(db);
-        _hasExt.store(true);
+        if (!std::isfinite(db)) { return; }
+        // 静噪只看慢包络：FFT 每帧的单个 bin 会随噪声抖动几 dB，直接拿瞬时值
+        // 和门限比较，在临界点就会一帧开、一帧关（听感是持续“噗噗”断续）。
+        // 20 fps 下 0.10 的系数约 500 ms 时间常数，比语音音节慢、比慢衰落快。
+        const float clamped = std::max(-140.0f, std::min(10.0f, db));
+        if (!_hasExt.load()) {
+            _extDb.store(clamped);
+            _hasExt.store(true);
+        } else {
+            const float prev = _extDb.load();
+            _extDb.store(prev + (clamped - prev) * 0.10f);
+        }
     }
 
     float level() const {
         return _hasExt.load() ? _extDb.load() : _levelDb.load();
     }
+
+    /** 开关状态变化次数，只用于诊断“临界点是否在抖”。 */
+    uint32_t transitions() const { return _transitions.load(std::memory_order_relaxed); }
 
     int run() override {
         int count = base_type::_in->read();
@@ -442,8 +455,22 @@ public:
         // 绝不能拿当帧瞬时值判：单帧尖峰会顶开一帧（听感"咔哒"漏音），
         // 更糟的是界面写着 -46 却按 +342 在判，门限怎么调都无效。
         const float level = _hasExt.load() ? _extDb.load() : _levelDb.load();
-        const bool open = (thr <= -119.0f) || (level > thr);
+        const bool wasOpenState = _open.load();
+        // 开/关使用不同门限（6 dB 回差），而不是同一个阈值反复穿越：
+        // 已开时跌到 thr-6 才关，已关时升到 thr+6 才开。真机在临界点实测：
+        // 3 dB 回差下 20 秒仍会有 4~5 次状态翻转（噪声 + 慢衰落），听感是断续；
+        // 6 dB 留出完整语音动态余量，代价只是弱信号要多 3 dB 才重新打开。
+        bool open;
+        if (thr <= -119.0f) {
+            open = true;
+        } else {
+            const bool wasOpen = _open.load();
+            open = wasOpen ? (level > thr - 6.0f) : (level > thr + 6.0f);
+        }
         _open.store(open);
+        if (open != wasOpenState) {
+            _transitions.fetch_add(1, std::memory_order_relaxed);
+        }
 
         float g = _gate.load();
         g += ((open ? 1.0f : 0.0f) - g) * (open ? 0.5f : 0.08f);
@@ -476,6 +503,7 @@ private:
     std::atomic<bool> _hasExt{false};
     std::atomic<float> _gate{1.0f};
     std::atomic<bool> _open{true};
+    std::atomic<uint32_t> _transitions{0};
 };
 
 /**
@@ -640,8 +668,10 @@ struct Engine::Vfo {
     std::atomic<float> levelDb{-140.0f};      // 输出电平（音量之后）
     std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
     std::atomic<bool> sawAudio{false};
-    std::atomic<bool> outOfView{false};
     std::atomic<bool> muteSeen{false};
+    /** 音频静噪的开关状态；配合 2 dB 回差，避免阈值附近逐块通断。 */
+    bool audioSqOpen = true;
+    std::atomic<uint32_t> audioSqTransitions{0};
     float gate = 1.0f;
 
     void destroy() {
@@ -1155,6 +1185,8 @@ void Engine::fftLoop() {
             }
         }
         uint64_t aproduced = 0;
+        uint32_t sqCount = 0;
+        uint32_t asqCount = 0;
         int afill = 0;
         int afillSpread = 0;
         {
@@ -1163,6 +1195,8 @@ void Engine::fftLoop() {
                 std::lock_guard<std::mutex> al(_vfos[0]->audio.mtx);
                 aproduced = _vfos[0]->audio.pushed;
                 afill = _vfos[0]->audio.fill;
+                sqCount = _vfos[0]->squelch ? _vfos[0]->squelch->transitions() : 0;
+                asqCount = _vfos[0]->audioSqTransitions.load();
                 // 各链积压差：混音按帧序号对齐后它不影响相位，但能看出哪条链跟不上
                 int fmin = INT_MAX;
                 int fmax = 0;
@@ -1171,10 +1205,10 @@ void Engine::fftLoop() {
             }
         }
         LOGI("status: center=%.0f sr=%.0f fft=%d vfos=%d vfo0=%.0f(off %.0f) q=%d drop=%llu "
-             "idle=%d afill=%d spread=%d aframes=%llu",
+             "idle=%d afill=%d spread=%d aframes=%llu sq=%u asq=%u",
              _center.load(), _effSr.load(), fftSize, _liveVfos.load(), v0freq, v0off, used,
              (unsigned long long)dropped, _audioUnderruns.load(), afill, afillSpread,
-             (unsigned long long)aproduced);
+             (unsigned long long)aproduced, sqCount, asqCount);
         // 每条通道的 (模式, 带宽) 一起打出来：出"两种声音叠在一起"这类问题时，
         // 先看这里是一条通道还是两条，以及带宽是不是顶到了会旁路滤波器的值。
         {
@@ -1197,13 +1231,17 @@ void Engine::applyFftSquelchLevels() {
     struct Target {
         PowerSquelch* sq;
         double hz;
+        double bw;
+        int mode;
     };
     std::vector<Target> targets;
     {
         std::lock_guard<std::mutex> lk(_vfoMtx);
         targets.reserve(_vfos.size());
         for (auto& v : _vfos) {
-            if (v->squelch) { targets.push_back({v->squelch, v->p.freqHz}); }
+            if (v->squelch) {
+                targets.push_back({v->squelch, v->p.freqHz, v->p.bandwidthHz, v->p.mode});
+            }
         }
     }
     if (targets.empty()) { return; }
@@ -1221,17 +1259,37 @@ void Engine::applyFftSquelchLevels() {
     const double center = _center.load();
 
     for (auto& t : targets) {
+        // VFO 的 hz 是“调谐参考点”：SSB 在边沿，而通道功率中心要往里偏半个带宽。
+        // 用参考点当中心会把一半功率算到另一侧，USB/LSB 的静噪门限尤其不准。
+        double channelCenter = t.hz;
+        if (t.mode == DEMOD_USB) { channelCenter += t.bw / 2.0; }
+        else if (t.mode == DEMOD_LSB) { channelCenter -= t.bw / 2.0; }
         // fftshift 之后索引 n/2 对应 0 Hz（硬件中心频率）
-        const double rel = (t.hz - center) / sr;
-        const int bin = (int)std::llround(rel * (double)n) + n / 2;
-        // 取 ±1 个 bin 的最大值：信号不一定正落在 bin 中心，
-        // 只取单 bin 会在边界上读到 -30 dB 的谷
-        float best = -140.0f;
-        for (int d = -1; d <= 1; d++) {
-            const int b = bin + d;
-            if (b >= 0 && b < n) { best = std::max(best, spec[b]); }
+        const double rel = (channelCenter - center) / sr;
+        const int centerBin = (int)std::llround(rel * (double)n) + n / 2;
+        if (centerBin < 0 || centerBin >= n) {
+            t.sq->setExternalLevel(-140.0f);
+            continue;
         }
-        t.sq->setExternalLevel(best);
+        // 按**通道带宽内的平均功率**判决，而不是只看中心一个 bin：
+        // 1) 这才是“功率静噪”的物理口径；
+        // 2) 信号偏离 bin 中心或窄带信号在 bin 间移动时，单 bin 读数会忽高忽低；
+        // 3) 平均后随机噪声的帧间方差也小得多，临界点不会频繁通断。
+        // dB 先还原成功率再平均，避免把几个深衰落 bin 的 dB 直接平均后偏高。
+        const int halfBins = std::max(1, (int)std::llround(
+                (t.bw / std::max(1.0, sr / (double)n)) / 2.0));
+        const int lo = std::max(0, centerBin - halfBins);
+        const int hi = std::min(n - 1, centerBin + halfBins);
+        double power = 0.0;
+        int used = 0;
+        for (int b = lo; b <= hi; b++) {
+            power += std::pow(10.0, (double)spec[b] / 10.0);
+            used++;
+        }
+        const float level = used > 0
+                ? (float)(10.0 * std::log10(power / used + 1e-14))
+                : -140.0f;
+        t.sq->setExternalLevel(level);
     }
 }
 
@@ -1962,8 +2020,21 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         LOGI("vfo %d: 首次解调出音频 (%.1f dBFS)", v->id, db);
     }
 
-    // 静噪：门限以下把音频压掉，用增益渐变代替硬切（硬切会有"啪"声）
-    bool open = v->p.squelchDb <= -119.0f || db > v->p.squelchDb;
+    // 音频静噪：门限以下把音频压掉，用增益渐变代替硬切（硬切会有"啪"声）。
+    // 判决用已经平滑过的 rawLevelDb，并加 2 dB 回差 —— 拿当前块的瞬时 RMS
+    // 直接比门限时，语音尾音/噪声会在临界点每几十毫秒开关一次，听感就是断续。
+    const float sqThr = v->p.squelchDb;
+    bool open;
+    if (sqThr <= -119.0f) {
+        open = true;
+    } else {
+        const float gateLevel = v->rawLevelDb.load();
+        open = v->audioSqOpen ? (gateLevel > sqThr - 2.0f) : (gateLevel > sqThr + 2.0f);
+    }
+    if (open != v->audioSqOpen) {
+        v->audioSqTransitions.fetch_add(1, std::memory_order_relaxed);
+    }
+    v->audioSqOpen = open;
     float target = open ? 1.0f : 0.0f;
     float gate = v->gate + (target - v->gate) * 0.15f;
     if (gate < 0.0005f) { gate = 0.0f; }
@@ -1999,22 +2070,17 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     }
 
     // ---- 播放 ----
-    // 通道落在当前显示窗口之外就只推静音：用户把频谱拖走了，看不见的通道不该出声。
-    // 仍然按原速率推进时间轴，拖回来时能立刻接上，不会有延迟或跳变。
-    const int64_t vs = Engine::get().viewStart();
-    const int64_t ve = Engine::get().viewEnd();
-    const bool outOfView = ve > vs && (v->p.freqHz < (double)vs || v->p.freqHz > (double)ve);
-    if (outOfView != v->outOfView.load()) {
-        v->outOfView.store(outOfView);
-        LOGI("vfo %d %s显示窗口 (%.3f MHz, 窗口 %.3f–%.3f MHz)", v->id,
-             outOfView ? "移出" : "回到", v->p.freqHz / 1e6, vs / 1e6, ve / 1e6);
-    }
+    // 只有用户显式静音才停扬声器。**不能按“是否在可见窗口内”静音**：
+    // 显示窗口只是屏幕上的裁剪范围，通道仍在硬件采样带内、仍有完整解调数据；
+    // 把视图移开就切断声音既不符合 SDR++ 的行为，也会在移回时因播放环时间轴
+    // 与混音对齐发生跳变，表现为音量变小或短暂无声。通道真的落到硬件带宽之外时，
+    // Java 侧的 refreshBandGate() 会按 outOfBand 显式静音，那条路径才是“没有数据”。
     const bool isMuted = v->muted.load(std::memory_order_relaxed);
     if (isMuted != v->muteSeen.load()) {
         v->muteSeen.store(isMuted);
         LOGI("vfo %d %s", v->id, isMuted ? "静音：播放环写 0" : "解除静音");
     }
-    if (isMuted || outOfView) {
+    if (isMuted) {
         // 静音：照样推进播放环，只是全是 0，避免时间轴错位
         v->audio.pushSilence(count);
         // 电平条跟着归零：它显示的是"实际听到多响"，静音了就该是 0

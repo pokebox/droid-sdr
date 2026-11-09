@@ -28,10 +28,15 @@ class AudioPlayer {
     @Volatile
     private var running = false
 
-    val isRunning: Boolean get() = running
+    /** 只有“标志位为真且线程真的还活着”才算在跑。 */
+    val isRunning: Boolean get() = running && thread?.isAlive == true
 
     fun start(): Boolean {
-        if (running) { return true }
+        if (isRunning) { return true }
+        // 线程可能因 AudioTrack.write 返回错误或路由重建而退出，但 running 仍停在 true。
+        // 先把残留的 track/thread 收干净，再重建；否则 start() 会误判“已经在跑”，
+        // 表现就是设备仍在接收、界面电平也在动，却永久没有声音。
+        if (running || track != null || thread != null) { stop() }
         if (!SdrNative.available) { return false }
 
         val sr = SdrNative.audioSampleRate()
@@ -128,9 +133,17 @@ class AudioPlayer {
                     acc += n
                     copied += n
                     if (acc == CHUNK_FRAMES) {
-                        val written = track?.write(chunk, 0, chunk.size) ?: -1
+                        val written = try {
+                            track?.write(chunk, 0, chunk.size) ?: -1
+                        } catch (e: Throwable) {
+                            Log.w(TAG, "write threw: ${e.message}")
+                            -1
+                        }
                         if (written < 0) {
                             Log.w(TAG, "write failed: $written")
+                            // 让 isRunning 立刻变假，控制器下一拍会重建 AudioTrack；
+                            // 只退出线程而不清标志，会得到“永远没声但看起来一切正常”。
+                            running = false
                             return@Thread
                         }
                         acc = 0

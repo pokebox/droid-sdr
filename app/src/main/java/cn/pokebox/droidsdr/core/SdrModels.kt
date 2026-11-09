@@ -537,8 +537,13 @@ data class BookmarkFolder(
 
 /** 显示参数。对应 SDR++ 的 Display 菜单。 */
 data class DisplayConfig(
-    /** FFT 点数。决定缩放上限与横向分辨率。 */
-    val fftSize: Int = 4096,
+    /**
+     * FFT 点数。决定缩放上限与横向分辨率。
+     *
+     * 默认与 SDR++ Display 菜单一致取 65536；4096 在 2 MS/s 下是 488 Hz/bin，
+     * 窄带载波只有一两个像素宽，看起来会明显比原版“粗”。
+     */
+    val fftSize: Int = 65536,
     /** 瀑布刷新率（行/秒）。决定瀑布的时间跨度，不是性能选项。 */
     val fftRateHz: Int = 20,
     /**

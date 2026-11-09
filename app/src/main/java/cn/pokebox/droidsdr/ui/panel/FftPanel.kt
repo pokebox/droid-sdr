@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import cn.pokebox.droidsdr.core.FFT_SIZES
+import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.FftWindow
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
@@ -134,6 +135,24 @@ fun FftPanel(
                     onChange = { controller.setFftSmoothingSpeed(it.toInt()) }
                 )
             }
+
+            Spacer(Modifier.height(8.dp))
+            // SDR++ 右侧那根 Zoom 竖滑块的等价物。手势缩放仍然保留，
+            // 但滑块能给“精确回到某个跨度”和单手操作，不必双指。
+            val sr = state.effectiveSampleRateHz.toDouble()
+            val zoom = if (sr <= 1_000.0) 1f else
+                kotlin.math.sqrt(
+                    ((state.view.spanHz - 1_000.0) / (sr - 1_000.0)).coerceIn(0.0, 1.0)
+                ).toFloat()
+            ValueSlider(
+                title = "缩放 Zoom",
+                value = zoom,
+                range = 0f..1f,
+                label = FreqFormat.bandwidth(state.view.spanHz.toInt()),
+                step = 0.001f,
+                hint = "0 = 最窄（1 kHz），1 = 整个硬件带宽；以选中通道为中心",
+                onChange = { controller.setZoomLevel(it) }
+            )
 
             Spacer(Modifier.height(8.dp))
             ToggleLine(

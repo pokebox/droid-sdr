@@ -87,7 +87,9 @@ class Settings(context: Context) {
         set(v) = sp.edit().putBoolean("iqCorrection", v).apply()
 
     var fftSize: Int
-        get() = sp.getInt("fftSize", 4096)
+        // SDR++ 的默认档位是 65536；旧版这里默认 4096，是“频谱不够细腻”的
+        // 直接原因之一。已保存过配置的用户保留自己的选择，不会被静默改掉。
+        get() = sp.getInt("fftSize", 65536)
         set(v) = sp.edit().putInt("fftSize", v).apply()
 
     var fftRate: Int

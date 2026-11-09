@@ -56,7 +56,6 @@ import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.VfoRef
 import cn.pokebox.droidsdr.core.VfoState
 import cn.pokebox.droidsdr.core.WaterfallBuffer
-import cn.pokebox.droidsdr.core.WaterfallScale
 import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.theme.ChartColors
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -168,12 +167,53 @@ fun SpectrumWaterfall(
         // 双击判定用：跨手势保持上一次单击时间
         var lastTapAt by remember { mutableLongStateOf(0L) }
 
-        LaunchedEffect(waterfallBmp, binCount, rows, lut) {
+        // 手动量程变化时重绘**整幅历史瀑布**（SDR++ 的 Full Waterfall Update）。
+        // 只重建可见的 rows 行，不碰环形缓冲里的原始字节；自动量程每 400ms 都可能
+        // 微调 floor，不做全量重绘，否则主线程会被 512 次 setPixels 拖出可见卡顿。
+        val manualRangeKey = if (st.display.autoRange) null
+        else st.display.minDb to st.display.maxDb
+        // **key 必须带上 waterfall 实例本身**：换 FFT 点数时控制器会新建一个
+        // WaterfallBuffer，而降采样后列数固定是 2048（4096/16384/65536 点都一样），
+        // bmpW、binCount、rows 全都没变，只靠这些 key 不会重启绘制循环。
+        // 结果是循环还在轮询旧缓冲（totalPushed 早已不动），画面就冻在切换前那一屏。
+        LaunchedEffect(waterfall, waterfallBmp, rows, lut, manualRangeKey) {
+            val n = waterfall.rowCount()
+            if (n <= 0) return@LaunchedEffect
+            val head = headState[0]
+            val disp = st.display
+            val count = minOf(n, rows)
+            for (age in 0 until count) {
+                val idx = n - 1 - age
+                waterfall.renderLine(idx, group, disp.effFloorDb, disp.effCeilDb, lineBytes)
+                mapLineToArgb(lineBytes, lut, pixels)
+                val y = (head + age) % rows
+                waterfallBmp.setPixels(pixels, 0, bmpW, 0, y, bmpW, 1)
+            }
+            rowSeq++
+        }
+
+        LaunchedEffect(waterfall, waterfallBmp, binCount, rows, lut) {
             java.util.Arrays.fill(pixels, lut.argb[0])
             for (y in 0 until rows) {
                 waterfallBmp.setPixels(pixels, 0, bmpW, 0, y, bmpW, 1)
             }
             headState[0] = 0
+            // 缓冲刚被换掉时可能已经攒了几行，先补画出来。只靠下面的增量循环，
+            // 要等下一帧推进才看得见，切换瞬间会留一屏纯底色。
+            run {
+                val n0 = waterfall.rowCount()
+                val count0 = minOf(n0, rows)
+                if (count0 > 0) {
+                    val disp0 = st.display
+                    for (age in 0 until count0) {
+                        val idx = n0 - 1 - age
+                        waterfall.renderLine(idx, group, disp0.effFloorDb, disp0.effCeilDb, lineBytes)
+                        mapLineToArgb(lineBytes, lut, pixels)
+                        waterfallBmp.setPixels(pixels, 0, bmpW, 0, age, bmpW, 1)
+                    }
+                    rowSeq++
+                }
+            }
             var lastPushed = waterfall.totalPushed
             while (true) {
                 withFrameNanos {
@@ -194,8 +234,12 @@ fun SpectrumWaterfall(
                         for (i in k - 1 downTo 0) {
                             val idx = n - 1 - i
                             if (idx < 0) continue
-                            val line = waterfall.row(idx)
-                            downsampleToBytes(line, group, bmpW, disp.effFloorDb, disp.effCeilDb, lineBytes)
+                            // 历史行保留了自己的写入量程；这里统一重映射到当前量程。
+                            // 正常实时滚动时两者相同，只是一次拷贝；拖动 Min/Max 时旧行
+                            // 也会跟着改变亮度，而不是“只有新行变、上面一截不动”。
+                            waterfall.renderLine(
+                                idx, group, disp.effFloorDb, disp.effCeilDb, lineBytes
+                            )
                             mapLineToArgb(lineBytes, lut, pixels)
 
                             var head = headState[0] - 1
@@ -713,31 +757,6 @@ fun SpectrumWaterfall(
 
 // ---------------------------------------------------------------- 绘制辅助
 
-/** 把 FFT 行按组取最大值压到 cols 个灰度字节。取最大值才能保住窄带尖峰。 */
-private fun downsampleToBytes(
-    line: ByteArray,
-    group: Int,
-    cols: Int,
-    floorDb: Float,
-    ceilDb: Float,
-    out: ByteArray
-) {
-    if (group <= 1 && line.size >= cols) {
-        System.arraycopy(line, 0, out, 0, cols)
-        return
-    }
-    for (c in 0 until cols) {
-        var best = 0
-        val from = c * group
-        val to = minOf(from + group, line.size)
-        for (i in from until to) {
-            val v = line[i].toInt() and 0xFF
-            if (v > best) best = v
-        }
-        out[c] = best.toByte()
-    }
-}
-
 private fun dbToY(db: Float, floorDb: Float, ceilDb: Float, top: Float, height: Float): Float {
     val span = (ceilDb - floorDb).coerceAtLeast(1f)
     val v = ((db - floorDb) / span).coerceIn(0f, 1f)
@@ -759,8 +778,10 @@ private fun DrawScope.drawSpectrumPath(
     val n = data.size
     if (n < 2 || binTo <= binFrom || width < 2f) return
 
-    // 每像素列取平均：4096 点逐点连线会把噪声画成一片毛刺。
-    // bin 区间用浮点（缩放后一列可能不足一个 bin），越界部分留空而不是画成横线。
+    // 每像素列取**最大值**，与 SDR++ 的 doZoom() 一致。
+    // 平均会把窄带载波摊薄：一个 bin 的 -40 dB 尖峰混进 30 个噪声 bin 后只剩 -55 dB，
+    // 曲线看起来比实际弱、也不如原版锐利。bin 区间用浮点（放大后一列可能不足一个 bin），
+    // 越界部分留空而不是画成横线。
     val cols = width.toInt().coerceIn(2, 2048)
     val per = (binTo - binFrom) / cols
     // 列数有 2048 上限：竖屏 1440px 时 step=1 刚好一列一像素，
@@ -780,10 +801,10 @@ private fun DrawScope.drawSpectrumPath(
             started = false
             continue
         }
-        var sum = 0f
-        for (i in a until b) { sum += data[i] }
+        var peak = -Float.MAX_VALUE
+        for (i in a until b) { if (data[i] > peak) peak = data[i] }
         val x = c * step
-        val y = dbToY(sum / (b - a), floorDb, ceilDb, top, height)
+        val y = dbToY(peak, floorDb, ceilDb, top, height)
         if (!started) {
             path.moveTo(x, y)
             started = true

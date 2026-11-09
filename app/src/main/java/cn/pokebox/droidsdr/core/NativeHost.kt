@@ -139,7 +139,7 @@ object SdrNative {
     /** FFT 窗：0=矩形 1=Blackman 2=Nuttall。返回实际生效值。 */
     external fun setFftWindow(w: Int): Int
 
-    /** 当前显示窗口：通道落在这之外时只出静音，用户看不见的通道不该还在响。 */
+    /** 当前显示窗口（仅记录；音频门控不按它判断，见 native `setViewWindow` 注释）。 */
     external fun setViewWindow(startHz: Long, endHz: Long)
 
     /**

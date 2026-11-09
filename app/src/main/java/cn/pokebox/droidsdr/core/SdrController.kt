@@ -268,9 +268,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private val _frame = mutableStateOf(SpectrumFrame(specA, peakA, -110f, -50f))
     val frame: State<SpectrumFrame> = _frame
 
-    @Volatile
-    var waterfall = WaterfallBuffer(4096, 512)
-        private set
+    /**
+     * 瀑布环形缓冲。**换 FFT 点数时必须整体换新缓冲**，因为它按列宽分配。
+     *
+     * 这里用 State 而不是普通 `@Volatile var`：`setFftSize()` 会先更新 uiState，
+     * 而缓冲要到渲染循环下一轮才重建；如果 UI 只在 uiState 变化时重组，拿到的
+     * 还是旧缓冲，之后缓冲被换掉却没有任何东西通知 UI 重组 —— 绘制循环会一直
+     * 轮询旧对象（totalPushed 不再增长），表现就是"切了 FFT 点数瀑布就不动了"。
+     * 改成 State 后，替换缓冲本身就是一次可观察变更，Compose 会重新取到新实例。
+     */
+    private val _waterfall = mutableStateOf(WaterfallBuffer(4096, 512))
+    val waterfall: WaterfallBuffer get() = _waterfall.value
 
     /** 瀑布行缓冲。**必须随 fftSize 一起重建**，否则按新点数写入会越界崩。 */
     private var lineBuffer = ByteArray(4096)
@@ -317,7 +325,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         refreshTxFiles()
         startStreaming()
         startLevelPolling()
-        // 把显示窗口同步给引擎：落在窗口外的通道只出静音。
+        // 把显示窗口同步给引擎（仅用于诊断/后续显示相关功能）。
+        // **不再用它门控音频**：视图只是裁剪范围，移出屏幕不等于通道没有数据。
         // distinctUntilChanged 保证拖动时也只有窗口真的变了才过 JNI。
         viewModelScope.launch(Dispatchers.Default) {
             _uiState
@@ -358,8 +367,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         // 瀑布缓冲按列宽存，不按 bin 数：65536 bin × 512 行 = 33 MB，
                         // 而屏幕最多两千列。降采样在入行时按组取最大值，窄带信号不会被摊薄。
                         val wfBins = minOf(fftSize, 2048)
+                        // 先换行缓冲再换瀑布缓冲：UI 拿到新缓冲时，push 用的行长度
+                        // 必须已经匹配，否则会按旧长度写进新缓冲。
                         lineBuffer = ByteArray(wfBins)
-                        waterfall = WaterfallBuffer(wfBins, 512)
+                        _waterfall.value = WaterfallBuffer(wfBins, 512)
                         smoothBuf = FloatArray(0); smoothSeeded = false
                         holdBuf = FloatArray(0); holdSeeded = false
                         _frame.value = SpectrumFrame(specA, peakA, -110f, -50f)
@@ -444,7 +455,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         // 瀑布只在有新帧时进一行——这是时间轴均匀的前提
                         val scale = _uiState.value.display
                         WaterfallScale.lineDown(target, scale.effFloorDb, scale.effCeilDb, lineBuffer)
-                        waterfall.push(lineBuffer)
+                        // 连同这一段量程一起存：之后拖动 Min/Max 才能重映射历史行
+                        waterfall.push(lineBuffer, scale.effFloorDb, scale.effCeilDb)
                     }
                 }
                 val period = 1000L / 30L
@@ -503,6 +515,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 }
                 val st = _uiState.value
                 if (st.connection != ConnectionState.Connected || !SdrNative.available) continue
+
+                // AudioTrack 的写线程可能因一次 write 失败/路由重建而退出。旧实现里
+                // running 仍为 true，start() 会直接返回，于是“设备还在收、却永远没声”。
+                // 这里每秒探一次：线程真的没了就重建，不需要用户重连设备。
+                if (!audio.isRunning) {
+                    Log.w("SdrController", "audio thread stopped unexpectedly, restarting")
+                    audio.start()
+                }
 
                 val vfos = st.vfos.map { v ->
                     val lvl = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
@@ -878,6 +898,33 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val room = half - newSpan / 2
         center = clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room)
 
+        _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = newSpan))
+    }
+
+    /**
+     * Zoom 滑块（0..1）。映射与 SDR++ 右侧的 Zoom 竖滑块一致：
+     * `span = minSpan + t² × (硬件带宽 - minSpan)`，低端变化慢、高端变化快，
+     * 这样在窄带附近能细调，而拉到顶刚好回到全带宽。
+     *
+     * 缩放中心取当前选中 VFO；没有通道时保持视图中心不动。
+     */
+    fun setZoomLevel(level: Float) {
+        if (_uiState.value.adsbMode) return
+        val st = _uiState.value
+        val sr = st.effectiveSampleRateHz.toDouble()
+        val minSpan = 1_000.0
+        val t = level.coerceIn(0f, 1f).toDouble()
+        val newSpan = (minSpan + t * t * (sr - minSpan)).toLong()
+            .coerceIn(minSpan.toLong(), sr.toLong())
+        if (newSpan == st.view.spanHz) return
+
+        val anchor = st.selectedVfo?.freqHz ?: st.view.centerHz
+        val half = st.effectiveSampleRateHz / 2L
+        val offset = anchor - st.view.centerHz
+        val ratio = newSpan.toDouble() / st.view.spanHz
+        var center = anchor - (offset * ratio).toLong()
+        val room = half - newSpan / 2
+        center = clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room)
         _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = newSpan))
     }
 

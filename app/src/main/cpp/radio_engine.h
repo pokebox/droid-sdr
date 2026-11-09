@@ -301,8 +301,11 @@ public:
     std::string adsbStatsJson();
 
     /**
-     * 当前显示窗口。通道落在这之外时不动声音——用户把频谱拖走了，
-     * 看不见的通道不该还在响。
+     * 当前显示窗口（只做记录，**不参与音频门控**）。
+     *
+     * 早期曾用它把“移出屏幕”的通道静音，但显示窗口只是裁剪范围，
+     * 通道仍可能有完整解调数据；这样做会造成移回时混音时间轴跳变。
+     * 真正没数据的情况由 Kotlin 侧按硬件带宽设置 `outOfBand`。
      */
     void setViewWindow(int64_t startHz, int64_t endHz) {
         _viewStart.store(startHz);
