@@ -772,7 +772,7 @@ fun VfoPanel(
                 active = sqMode != 0,
                 defaultExpanded = false
             ) {
-                ChipRow(
+                ChipScrollRow(
                     options = listOf(0, 1, 2, 3),
                     current = sqMode,
                     labelOf = { SQ_MODE_LABELS[it] },
@@ -834,7 +834,7 @@ fun VfoPanel(
                     vfo.ifNrOn
                 ) { controller.setVfoIfNr(vfo.id, it, vfo.ifNrPreset) }
                 if (vfo.mode == DemodMode.NFM) {
-                    ChipRow(
+                    ChipScrollRow(
                         options = IFNR_PRESETS.indices.toList(),
                         current = vfo.ifNrPreset,
                         labelOf = { IFNR_PRESETS[it] },

@@ -667,9 +667,9 @@ private fun RateChooser(rates: List<Int>, current: Int, enabled: Boolean, onSele
 /**
  * 选项较多、标签又不宜压缩时用的横向滚动 chip 行。
  *
- * 与 [ChipRow] 的分工：ChipRow 是"一条刻度尺"（等宽、不滚动），适合 4–6 档；
- * 这里用于 17 档这类放不下的情况——等宽会把 `1.75M` 压成 `1.7…`，
- * 换行则会把 Auto 和 28M 读成两组。滚动保持单一序列，也不丢字。
+ * 与 [ChipRow] 的分工：ChipRow 是"一条刻度尺"（等宽、不滚动），适合 4–6 档且标签很短；
+ * 这里用于放不下的情况——等宽会把 `1.75M` 压成 `1.7…`，不滚动则整块被面板边缘裁掉。
+ * 滚动保持单一序列，也不丢字。
  */
 @Composable
 internal fun <T> ChipScrollRow(
@@ -677,12 +677,13 @@ internal fun <T> ChipScrollRow(
     current: T,
     labelOf: (T) -> String,
     enabled: Boolean = true,
+    hint: String? = null,
     onSelect: (T) -> Unit
 ) {
     val scroll = rememberScrollState()
     val density = LocalDensity.current
-    // 选中项可能在屏幕外（FFT 的 65536 就是最后一个）。以前只在状态里选中，
-    // 滚动位置仍停在最左边，右边缘只露出一个 "6" —— 看起来像标签被截断。
+    // 选中项可能在屏幕外（FFT 的 65536 就是最后一个）。只在状态里选中而滚动位置不动时，
+    // 右边缘只露出一个 "6"，看起来像标签被截断。
     // 每次选中变化按等宽档位粗略估算位置并滚过去；超出范围由 ScrollState 自己夹紧。
     LaunchedEffect(current, options.size) {
         val index = options.indexOf(current)
@@ -691,14 +692,24 @@ internal fun <T> ChipScrollRow(
             scroll.animateScrollTo((index * stepPx - stepPx).toInt().coerceAtLeast(0))
         }
     }
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scroll)
-    ) {
-        options.forEach { o ->
-            Chip(label = labelOf(o), active = o == current, enabled = enabled) { onSelect(o) }
+    Column {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scroll)
+        ) {
+            options.forEach { o ->
+                Chip(label = labelOf(o), active = o == current, enabled = enabled) { onSelect(o) }
+            }
+        }
+        if (hint != null) {
+            Text(
+                hint,
+                style = SdrTheme.type.hint,
+                color = SdrTheme.colors.textHint,
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp)
+            )
         }
     }
 }

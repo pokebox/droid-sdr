@@ -84,7 +84,7 @@ fun FftPanel(
             // 标题与说明拆开：原来写成"FFT 刷新率（决定瀑布时间跨度）"，
             // 说明被塞进标题的括号里，又变回"标题和说明长在一起"。
             Text("FFT 刷新率", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
+            ChipScrollRow(
                 options = listOf(10, 20, 30, 60),
                 current = state.display.fftRateHz,
                 labelOf = { "$it fps" },
@@ -93,7 +93,7 @@ fun FftPanel(
 
             Spacer(Modifier.height(8.dp))
             Text("FFT 窗", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
+            ChipScrollRow(
                 options = FftWindow.entries.toList(),
                 current = FftWindow.fromId(state.display.fftWindow),
                 labelOf = { it.label },
@@ -187,7 +187,7 @@ fun FftPanel(
 
             Spacer(Modifier.height(8.dp))
             Text("瀑布色图", style = t.controlLabel, color = c.textPrimary)
-            ChipRow(
+            ChipScrollRow(
                 options = ColormapStyle.entries.toList(),
                 current = prefs.colormap,
                 labelOf = { it.label }
