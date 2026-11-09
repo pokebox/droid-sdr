@@ -120,6 +120,14 @@ private:
     void emit(const uint8_t* msg, int bytes, int level, bool corrected);
 
     // ---- 状态 ----
+    /**
+     * 保护下面这些处理状态，与 process() 互斥。
+     *
+     * 采样率变化时 configure() 会 reset() 清空 _mag，而 process() 正在另一条线程
+     * （IQ 分发线程）里 append。原来是裸并发：清空与 push_back 撞在一起会破坏
+     * vector 内部指针（崩溃或读越界）。用 recursive 是因为 configure() 内部会调 reset()。
+     */
+    mutable std::recursive_mutex _dataMtx;
     bool _rateOk = true;
     double _inRate = 2.0e6;
     std::atomic<bool> _fixErrors{true};

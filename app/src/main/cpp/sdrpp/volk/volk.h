@@ -111,22 +111,36 @@ static inline void volk_32fc_32f_multiply_32fc(lv_32fc_t* c, const lv_32fc_t* a,
 /**
  * 相位累加旋转器。两个名字在源码里都出现（rotator 传值、rotator2 传地址），
  * 语义相同：逐样本乘上当前相位，然后相位按增量推进。
+ *
+ * **必须周期性归一化相位模长**：每次复数乘都有 float 舍入误差，|phase| 会缓慢
+ * 偏离 1，而且误差是**乘性累积**的。实测 8 MS/s 下相位模长每 12 秒涨约 3 dB：
+ * 静噪电平从 114 dB 一路涨到 156 dB（远超门限上限 0 dB，于是"拉满也无法静噪"）。
+ * 每 1024 个样本归一化一次，8 MS/s 也只有 ~8k 次 sqrt/秒，代价可忽略。
  */
 static inline void volk_32fc_s32fc_x2_rotator2_32fc(lv_32fc_t* out, const lv_32fc_t* in,
                                                     const lv_32fc_t* phaseInc, lv_32fc_t* phase,
                                                     unsigned int n) {
     float pr = phase->re, pi = phase->im;
     const float dr = phaseInc->re, di = phaseInc->im;
+
+    // 进块先拉回单位圆：上一块留下的漂移在这里被清掉
+    {
+        const float m = sqrtf(pr * pr + pi * pi);
+        if (m > 1e-6f) { pr /= m; pi /= m; }
+    }
+
     for (unsigned int i = 0; i < n; i++) {
         float re = in[i].re * pr - in[i].im * pi;
         float im = in[i].re * pi + in[i].im * pr;
         out[i].re = re;
         out[i].im = im;
-        // 相位增量通常已归一化，这里不再做取模，长时间运行会累积误差，
-        // 因此调用方（frequency_xlator）每次 setOffset 都会重置相位。
         float nr = pr * dr - pi * di;
         pi = pr * di + pi * dr;
         pr = nr;
+        if ((i & 1023) == 1023) {
+            const float m = sqrtf(pr * pr + pi * pi);
+            if (m > 1e-6f) { pr /= m; pi /= m; }
+        }
     }
     phase->re = pr;
     phase->im = pi;

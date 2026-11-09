@@ -144,6 +144,7 @@ const std::vector<ErrEntry>& errorTable() {
 // ---------------------------------------------------------------- 配置
 
 void AdsbDemod::configure(double sampleRateHz) {
+    std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
     _inRate = sampleRateHz > 1e5 ? sampleRateHz : 2.0e6;
     // 只认 2 MSPS。换成别的采样率时仍照常跑，但结果按 rateOk=false 标记为不可信。
     _rateOk = std::fabs(_inRate - 2.0e6) < 1.0e3;
@@ -156,6 +157,7 @@ void AdsbDemod::setErrorCorrection(bool on, bool aggressive) {
 }
 
 void AdsbDemod::reset() {
+    std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
     std::lock_guard<std::mutex> lk(_outMtx);
     _mag.clear();
     _scan = 0;
@@ -377,6 +379,8 @@ void AdsbDemod::emit(const uint8_t* msg, int bytes, int level, bool corrected) {
 
 void AdsbDemod::process(const float* iqInterleaved, int count) {
     if (iqInterleaved == nullptr || count <= 0) { return; }
+    // 与 configure()/reset() 互斥：换采样率会清空 _mag，而这里正在往里追加
+    std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
     appendMagnitude(iqInterleaved, count);
 
     const int need = kPreambleSamples + kLongBits * 2;   // 240 个样本 = 120 µs

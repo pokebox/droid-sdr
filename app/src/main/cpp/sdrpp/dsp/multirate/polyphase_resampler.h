@@ -1,4 +1,5 @@
 #pragma once
+#include <mutex>
 #include "../processor.h"
 #include "../taps/tap.h"
 #include "polyphase_bank.h"
@@ -40,14 +41,17 @@ namespace dsp::multirate {
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             base_type::tempStop();
 
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             // Update settings
             _interp = interp;
             _decim = decim;
             _taps = taps;
 
-            // Re-generate polyphase bank
+            // 先建新的分支组，再释放旧的：本块由上层线程直接 process 驱动，
+            // tempStop 停不住那条线程，中途留空窗会让 process 读到已释放的分支。
+            PolyphaseBank<float> nb = buildPolyphaseBank(_interp, _taps);
             freePolyphaseBank(phases);
-            phases = buildPolyphaseBank(_interp, _taps);
+            phases = nb;
 
             // Reset buffer
             bufStart = &buffer[phases.tapsPerPhase - 1];
@@ -60,6 +64,7 @@ namespace dsp::multirate {
             assert(base_type::_block_init);
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             base_type::tempStop();
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             buffer::clear<T>(buffer, phases.tapsPerPhase - 1);
             phase = 0;
             offset = 0;
@@ -67,6 +72,8 @@ namespace dsp::multirate {
         }
 
         inline int process(int count, const T* in, T* out) {
+            // 与 setRatio/reset 互斥，见 setRatio 里的说明
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             int outCount = 0;
 
             // Copy input to buffer
@@ -121,6 +128,9 @@ namespace dsp::multirate {
         int offset = 0;
         T* buffer;
         T* bufStart;
+
+        /** 保护 phases/相位数/延迟线，与 process() 互斥（本块常被上层线程直接驱动）。 */
+        std::recursive_mutex _dataMtx;
 
     };
 }

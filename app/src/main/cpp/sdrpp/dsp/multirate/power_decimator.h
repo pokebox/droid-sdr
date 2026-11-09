@@ -1,4 +1,6 @@
 #pragma once
+#include <mutex>
+#include <vector>
 #include "../filter/decimating_fir.h"
 #include "../taps/from_array.h"
 #include "decim/plans.h"
@@ -33,6 +35,7 @@ namespace dsp::multirate {
             assert(base_type::_block_init);
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             base_type::tempStop();
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             _ratio = ratio;
             reconfigure();
             base_type::tempStart();
@@ -42,6 +45,7 @@ namespace dsp::multirate {
             assert(base_type::_block_init);
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             base_type::tempStop();
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             for (auto& fir : decimFirs) {
                 fir->reset();
             }
@@ -49,6 +53,10 @@ namespace dsp::multirate {
         }
 
         inline int process(int count, const T* in, T* out) {
+            // 与 setRatio 互斥：本块由上层线程直接 process 驱动，不是自己的 run() 线程，
+            // tempStop 停不住它；重建抽取级时若并发执行，会读到已 delete 的 FIR。
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
+
             // If the ratio is 1, no need to decimate
             if (_ratio == 1) {
                 memcpy(out, in, count * sizeof(T));
@@ -89,22 +97,37 @@ namespace dsp::multirate {
         }
 
         void reconfigure() {
-            // Delete DDC FIRs and taps
-            freeFirs();
+            // 先按新比值把各级 FIR 建好，再整体换掉，最后释放旧的。
+            // 原来是 freeFirs() → 重建，中间若 process() 正在遍历 decimFirs
+            // 就会踩到已 delete 的对象（本块由上层线程直接驱动，tempStop 无效）。
+            std::vector<filter::DecimatingFIR<T, float>*> newFirs;
+            std::vector<tap<float>> newTaps;
+            int newStages = 0;
 
             // Generate filters based on DDC plan
             if (_ratio > 1) {
                 int planId = log2(_ratio) - 1;
                 decim::plan plan = decim::plans[planId];
-                stageCount = plan.stageCount;
-                for (int i = 0; i < stageCount; i++) {
+                newStages = plan.stageCount;
+                for (int i = 0; i < newStages; i++) {
                     tap<float> taps = taps::fromArray<float>(plan.stages[i].tapcount, plan.stages[i].taps);
                     auto fir = new filter::DecimatingFIR<T, float>(NULL, taps, plan.stages[i].decimation);
                     fir->out.free();
-                    decimTaps.push_back(taps);
-                    decimFirs.push_back(fir);
+                    newTaps.push_back(taps);
+                    newFirs.push_back(fir);
                 }
             }
+
+            std::vector<filter::DecimatingFIR<T, float>*> oldFirs;
+            std::vector<tap<float>> oldTaps;
+            oldFirs.swap(decimFirs);
+            oldTaps.swap(decimTaps);
+            decimFirs.swap(newFirs);
+            decimTaps.swap(newTaps);
+            stageCount = newStages;
+
+            for (auto& fir : oldFirs) { delete fir; }
+            for (auto& t : oldTaps) { taps::free(t); }
         }
 
         bool checkRatio(unsigned int ratio) {
@@ -116,5 +139,8 @@ namespace dsp::multirate {
         std::vector<tap<float>> decimTaps;
         unsigned int _ratio;
         int stageCount;
+
+        /** 保护 decimFirs/stageCount，与 process() 互斥（见 process 注释）。 */
+        std::recursive_mutex _dataMtx;
     };
 }

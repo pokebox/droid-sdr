@@ -1,5 +1,6 @@
 #pragma once
 #include <stdio.h>   // 上游靠外部传入，单独编译时必须显式包含
+#include <mutex>
 #include <vector>
 #include <numeric>
 #include "../processor.h"
@@ -47,6 +48,7 @@ namespace dsp::multirate {
             assert(base_type::_block_init);
             std::lock_guard<std::recursive_mutex> lck(base_type::ctrlMtx);
             base_type::tempStop();
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             decim.reset();
             resamp.reset();
             base_type::tempStart();
@@ -81,6 +83,9 @@ namespace dsp::multirate {
         }
 
         inline int process(int count, const T* in, T* out) {
+            // 与 reconfigure 互斥：本块通常由上层线程直接 process 驱动（不是自己的 run()），
+            // 换采样率时若并发执行，会读到已释放的抽取级与多相分支。
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             switch(mode) {
                 case Mode::BOTH:
                     count = decim.process(count, in, out);
@@ -119,6 +124,7 @@ namespace dsp::multirate {
         };
 
         void reconfigure() {
+            std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
             // Calculate highest power-of-two decimation for the power decimator 
             int predecPower = std::min<int>(floor(log2(_inSamplerate / _outSamplerate)), PowerDecimator<T>::getMaxRatio());
             int predecRatio = std::min<int>(1 << predecPower, PowerDecimator<T>::getMaxRatio());
@@ -155,10 +161,13 @@ namespace dsp::multirate {
             double tapSamplerate = intSamplerate * (double)interp;
             double tapBandwidth = std::min<double>(_inSamplerate, _outSamplerate) / 2.0;
             double tapTransWidth = tapBandwidth * 0.1;
+            // 先建新抽头、喂给多相重采样器（它会把抽头复制进分支组），再释放旧的。
+            // 原来的 free → 赋值顺序留了一个悬垂窗口。
+            tap<float> nt = taps::lowPass(tapBandwidth, tapTransWidth, tapSamplerate);
+            for (int i = 0; i < nt.size; i++) { nt.taps[i] *= (float)interp; }
+            resamp.setRatio(interp, decim, nt);
             taps::free(rtaps);
-            rtaps = taps::lowPass(tapBandwidth, tapTransWidth, tapSamplerate);
-            for (int i = 0; i < rtaps.size; i++) { rtaps.taps[i] *= (float)interp; }
-            resamp.setRatio(interp, decim, rtaps);
+            rtaps = nt;
 
             printf("[Resamp] predec: %d, interp: %d, decim: %d, inacc: %lf%%, taps: %d\n", predecRatio, interp, decim, error, rtaps.size);
 
@@ -171,5 +180,8 @@ namespace dsp::multirate {
         double _inSamplerate;
         double _outSamplerate;
         Mode mode;
+
+        /** 保护 mode/rtaps，与 process() 互斥（见 process 注释）。 */
+        std::recursive_mutex _dataMtx;
     };
 }
