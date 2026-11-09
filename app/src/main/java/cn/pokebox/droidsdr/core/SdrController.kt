@@ -1192,16 +1192,30 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 静噪模式：0=Off / 1=Power / 2=CTCSS (Mute) / 3=CTCSS (Decode)。
      *
      * 切到 CTCSS 会改动 AF 链拓扑（插入/移除检测块），由 native 侧重建该通道。
+     *
+     * 从别的模式切到功率静噪时，门限自动落在当前电平之上 3 dB：刚好盖住底噪，
+     * 噪声起伏顶不开，而真实信号通常高 10 dB 以上，能照常放行；想放宽再往下拖。
+     * 电平还没读到时不动门限，避免把门限锁到最紧。
      */
     fun setVfoSquelchMode(id: Int, mode: Int) {
         if (!canEdit(id)) return
         val m = mode.coerceIn(0, 3)
         val st = _uiState.value
         val cur = st.vfos.firstOrNull { it.id == id } ?: return
+        val levelValid = cur.rfLevelDb > NO_LEVEL_DB
+        val thr = if (m == 1 && cur.squelchMode != 1 && levelValid) {
+            (cur.rfLevelDb + SQUELCH_ON_MARGIN_DB).coerceIn(SQUELCH_SLIDER_MIN_DB, 0f)
+        } else {
+            cur.rfSquelchDb
+        }
         _uiState.value = st.copy(vfos = st.vfos.map {
-            if (it.id == id) it.copy(squelchMode = m) else it
+            if (it.id == id) it.copy(squelchMode = m, rfSquelchDb = thr) else it
         })
-        if (SdrNative.available) SdrNative.vfoSetSquelchMode(id, m, cur.ctcssTone)
+        if (SdrNative.available) {
+            if (thr != cur.rfSquelchDb) SdrNative.vfoSetRfSquelch(id, thr)
+            SdrNative.vfoSetSquelchMode(id, m, cur.ctcssTone)
+        }
+        if (thr != cur.rfSquelchDb) settings.lastRfSquelchDb = thr
         persist()
     }
 
@@ -3738,6 +3752,20 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         /** ADS-B 载波频率（1090 MHz，全球统一）。 */
         const val ADSB_FREQ_HZ = 1_090_000_000L
+
+        /** 电平读不到时的哨兵值（低于任何真实读数即视为无效）。 */
+        private const val NO_LEVEL_DB = -119f
+
+        /**
+         * 打开功率静噪时，门限自动取当前电平之上这么多 dB。
+         *
+         * 底噪的块间起伏在 1–2 dB 量级，3 dB 能压住；真实信号通常比底噪高 10 dB 以上，
+         * 不会被误挡。取更大值会让弱信号也打不开。
+         */
+        private const val SQUELCH_ON_MARGIN_DB = 3f
+
+        /** 门限滑杆的下限，自动定门限时也夹到这里，保证读数与滑块位置一致。 */
+        private const val SQUELCH_SLIDER_MIN_DB = -60f
 
         /**
          * ADS-B 解码用的采样率。

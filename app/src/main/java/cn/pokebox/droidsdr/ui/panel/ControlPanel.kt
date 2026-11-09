@@ -755,23 +755,11 @@ fun VfoPanel(
             }
         }
         // 静噪：关 / 功率 / CTCSS 静音 / CTCSS 解码。
+        // 控件常显、不折叠：调台时这一组几乎每次都要碰。
         val sqMode = vfo.squelchMode
         val sqAllowed = vfo.mode != DemodMode.CW && vfo.mode != DemodMode.RAW
-        val squelchSummary = when {
-            !sqAllowed -> "该模式不支持"
-            sqMode == 1 -> "功率 ${FreqFormat.db(vfo.rfSquelchDb)}"
-            sqMode == 2 -> "CTCSS ${CtcssTones.label(vfo.ctcssTone)}"
-            sqMode == 3 -> "CTCSS 解码 · ${CtcssTones.label(vfo.ctcssDetected)}"
-            else -> "关"
-        }
         if (sqAllowed) {
-            CollapsibleSection(
-                title = "静噪",
-                summary = squelchSummary,
-                alert = false,
-                active = sqMode != 0,
-                defaultExpanded = false
-            ) {
+            PanelSection("静噪") {
                 ChipScrollRow(
                     options = listOf(0, 1, 2, 3),
                     current = sqMode,
@@ -795,7 +783,6 @@ fun VfoPanel(
                         range = -60f..0f,
                         label = FreqFormat.db(vfo.rfSquelchDb),
                         step = 0.5f,
-                        hint = "口径为 10*log10(平均幅度)，低于门限整块静音。",
                         onChange = { controller.setVfoRfSquelch(vfo.id, it) }
                     )
                 }
