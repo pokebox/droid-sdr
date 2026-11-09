@@ -107,6 +107,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -143,12 +144,14 @@ import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.drawer.ChipRow
 import cn.pokebox.droidsdr.ui.drawer.ChipScrollRow
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
+import cn.pokebox.droidsdr.ui.theme.SdrColors
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.ln
+import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.roundToInt
 
@@ -678,11 +681,12 @@ fun VfoPanel(
                 step = 0.01f,
                 onChange = { controller.setVfoVolume(vfo.id, it) }
             )
-            // 两条电平：通道电平看"解调出多强"（静音时也在动），输出电平看"实际多响"
+            // 两条电平：通道电平看"解调出多强"（静音时也在动），输出电平看"实际多响"。
+            // 两条都走快档（25fps），并排放着才不会一条在动、一条像卡住。
             Spacer(Modifier.height(8.dp))
-            LevelBar(label = "通道电平", db = vfo.rawLevelDb, muted = false)
+            LiveLevelBar("通道电平", controller.rawLevels, vfo.id, vfo.rawLevelDb, muted = false)
             Spacer(Modifier.height(6.dp))
-            LiveLevelBar(label = "输出电平", controller = controller, vfo = vfo, muted = vfo.muted)
+            LiveLevelBar("输出电平", controller.levels, vfo.id, vfo.levelDb, muted = vfo.muted)
             // 静音 ≠ 静噪：静音只关扬声器，解调与录制照常，所以能"静音 + 后台录音"
             // 整行可点：开关本体在手机上太小，手指容易点到旁边的文字上
             Row(
@@ -1078,23 +1082,62 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
  *
  * 关键是**让 flow 的 collect 发生在这一层**：放到 VfoPanel 里就会每次电平变化
  * 把整个面板（几十个滑块、模式表、开关）重组一遍，20fps 下是纯浪费。
+ *
+ * @param levels 该条电平的数据源（输出电平或通道电平）
+ * @param fallbackDb 流里还没有这条通道时的备用值（取 uiState 里的同名读数）
  */
 @Composable
 private fun LiveLevelBar(
     label: String,
-    controller: SdrController,
-    vfo: VfoState,
+    levels: StateFlow<Map<Int, Float>>,
+    vfoId: Int,
+    fallbackDb: Float,
     muted: Boolean
 ) {
-    val levels by controller.levels.collectAsState()
-    LevelBar(label = label, db = levels[vfo.id] ?: vfo.levelDb, muted = muted)
+    val values by levels.collectAsState()
+    LevelBar(label = label, db = values[vfoId] ?: fallbackDb, muted = muted)
+}
+
+/** 电平条的显示下限：低于它就没有可听的信号，读数按 −∞ 显示。 */
+private const val METER_FLOOR_DB = -60f
+
+/** 电平条的显示上限：0 dBFS 即满刻度。 */
+private const val METER_CEIL_DB = 0f
+
+/** 分段配色：-18 dB 以下绿、-18..-6 黄、-6 以上红。 */
+private const val METER_YELLOW_DB = -18f
+private const val METER_RED_DB = -6f
+
+/**
+ * 按电平把条形分成三段着色，与录音软件的电平表一致。
+ *
+ * 用"当前电平截断"的三个矩形，而不是给整条轨道上渐变：渐变在高电平时会
+ * 让人以为中间那截黄色也算"过载"，而分段能一眼看出峰值落在哪一档。
+ */
+private fun DrawScope.drawMeterFill(fill: Float, c: SdrColors) {
+    if (fill <= 0f) return
+    val w = size.width
+    val h = size.height
+    val warnAt = w * normalizeDb(METER_YELLOW_DB, METER_FLOOR_DB, METER_CEIL_DB)
+    val hotAt = w * normalizeDb(METER_RED_DB, METER_FLOOR_DB, METER_CEIL_DB)
+    val end = w * fill
+    val greenEnd = min(end, warnAt)
+    if (greenEnd > 0f) drawRect(c.success, size = Size(greenEnd, h))
+    if (end > warnAt) {
+        drawRect(c.warning, topLeft = Offset(warnAt, 0f), size = Size(min(end, hotAt) - warnAt, h))
+    }
+    if (end > hotAt) {
+        drawRect(c.danger, topLeft = Offset(hotAt, 0f), size = Size(end - hotAt, h))
+    }
 }
 
 @Composable
 private fun LevelBar(label: String, db: Float, muted: Boolean) {
     val c = SdrTheme.colors
-    // 量程 -80..-6：音量调小后电平会低到 -75 左右，用 -70 起跳就看不到了
-    val v = if (muted) 0f else normalizeDb(db, -80f, -6f)
+    // 量程 -60..0 dBFS：与调音台/录音软件的电平表一致，0 是满刻度、-60 是"听不见"。
+    // 用更宽的量程（-80 起）时，条形走到一半才 -40 dB，声音早就很小了，
+    // 视觉上"还有一半"和耳朵里的"几乎没声"对不上。
+    val v = if (muted) 0f else normalizeDb(db, METER_FLOOR_DB, METER_CEIL_DB)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
             label,
@@ -1110,18 +1153,13 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
             modifier = Modifier
                 .weight(1f)
                 .height(6.dp)
-                .background(c.bgSunken, RoundedCornerShape(3.dp))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(v)
-                    .height(6.dp)
-                    .background(if (v > 0.9f) c.danger else c.success, RoundedCornerShape(3.dp))
-            )
-        }
+                .clip(RoundedCornerShape(3.dp))
+                .background(c.bgSunken)
+                .drawBehind { drawMeterFill(v, c) }
+        )
         Spacer(Modifier.width(8.dp))
         Text(
-            if (muted) "静音" else FreqFormat.db(db),
+            if (muted) "静音" else meterText(db),
             // 数值是这行的重点：11sp 等宽保持（62dp 列只装得下 11sp 的 59.4dp），
             // 亮度用满 primary 把它和左侧标签分开。
             style = SdrTheme.type.caption,
@@ -1130,6 +1168,15 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
         )
     }
 }
+
+/**
+ * 电平读数。
+ *
+ * 低于显示下限就是"没有可听的信号"，写成 -∞：那种时候具体是 -62 还是 -180 dB
+ * 对判断毫无帮助，反而让人以为"还有 120 dB 余量"。
+ */
+private fun meterText(db: Float): String =
+    if (db <= METER_FLOOR_DB) "-∞ dB" else FreqFormat.db(db)
 
 
 /** 10ms → 20s 的对数映射，滑条 0..1。 */

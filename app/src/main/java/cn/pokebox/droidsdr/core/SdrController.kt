@@ -294,6 +294,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     private val _levels = MutableStateFlow<Map<Int, Float>>(emptyMap())
     val levels: StateFlow<Map<Int, Float>> = _levels.asStateFlow()
+
+    /**
+     * 通道电平（vfoId → dBFS，解调之后、音量之前）。与 [levels] 同频更新。
+     *
+     * 两条电平必须同一个刷新率：一个 25fps、一个 6fps 并排放着，
+     * 看上去就是"一条在动、一条卡住"。
+     */
+    private val _rawLevels = MutableStateFlow<Map<Int, Float>>(emptyMap())
+    val rawLevels: StateFlow<Map<Int, Float>> = _rawLevels.asStateFlow()
     private var saveJob: Job? = null
 
     /**
@@ -1077,13 +1086,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.connection != ConnectionState.Connected || !SdrNative.available || st.vfos.isEmpty()) {
             if (_levels.value.isNotEmpty()) _levels.value = emptyMap()
+            if (_rawLevels.value.isNotEmpty()) _rawLevels.value = emptyMap()
             return
         }
         val m = HashMap<Int, Float>(st.vfos.size * 2)
+        val raw = HashMap<Int, Float>(st.vfos.size * 2)
         for (v in st.vfos) {
             m[v.id] = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
+            raw[v.id] = runCatching { SdrNative.vfoRawLevel(v.id) }.getOrDefault(-140f)
         }
         _levels.value = m
+        _rawLevels.value = raw
     }
 
     /** 轻提示。锁定态下被拦住的操作用它告诉用户为什么没反应。 */
