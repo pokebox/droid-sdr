@@ -26,6 +26,8 @@
 #include <string>
 #include <vector>
 
+namespace dsp { struct complex_t; }
+
 namespace sdr {
 
 /** 解调模式。JNI 侧按 int 传，顺序不能改。 */
@@ -343,7 +345,7 @@ private:
      * 独立线程后 FFT 计算与取数不再互相阻塞。
      */
     void fftLoop();
-    void feedVfos(const float (*iq)[2], int count);
+    void feedVfos(const dsp::complex_t* iq, int count);
     void writeRecord(const float (*iq)[2], int count);
     void publishFft(const float* iqInterleaved, int available);
 

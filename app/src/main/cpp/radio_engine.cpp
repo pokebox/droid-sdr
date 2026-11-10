@@ -44,7 +44,7 @@ constexpr int MAX_FFT_SIZE = 65536;
 // 不用 M_PI：MinGW 下要 _USE_MATH_DEFINES 才有，Android 有，统一自带一个更省事
 constexpr double PI_D = 3.14159265358979323846;
 constexpr int IQ_QUEUE_SAMPLES = 1 << 21;   // 2M 采样 ≈ 1 秒 @2MS/s
-constexpr int FEED_BLOCK = 4096;            // 单次送入 VFO 链的样本上限（< stream 缓冲）
+constexpr int FEED_BLOCK = 32768;           // 单次送入 VFO 链的样本上限（< stream 缓冲）
 constexpr int AUDIO_RING_FRAMES = 96000;    // 2 秒 @48k
 
 /**
@@ -866,6 +866,102 @@ struct Engine::Vfo {
 
     dsp::stream<dsp::complex_t> in;
 
+    /**
+     * 通道输入投递队列。
+     *
+     * 采集线程只把样本 memcpy 进来就返回，不等这条链消化完。若在采集线程里直接
+     * swap，多个通道会串行争用同一个线程：每喂一块都要等该通道整条链跑完，
+     * 通道一多就必然出现队列长期满、整个带宽丢样本。
+     *
+     * 槽位满时丢最老的一块：链跟不上时宁可缺一小段，也不让采集线程停下来。
+     */
+    struct Feed {
+        /**
+         * 槽位数决定能吸收多少调度抖动，也决定投递延迟上限。
+         * 4 块 × 32768 样本在 16 MS/s 下约 8 ms，够覆盖常规调度延迟。
+         */
+        static constexpr int SLOTS = 4;
+        dsp::stream<dsp::complex_t>* in = nullptr;
+        std::vector<dsp::complex_t> buf;   // SLOTS * FEED_BLOCK
+        int sizes[SLOTS] = {0};
+        int head = 0;
+        int tail = 0;
+        int count = 0;
+        std::mutex mtx;
+        std::condition_variable cv;
+        bool quit = false;
+        std::thread thread;
+        std::atomic<uint64_t> overrun{0};
+
+        void start(dsp::stream<dsp::complex_t>* s) {
+            if (thread.joinable()) { return; }
+            in = s;
+            if (buf.empty()) {
+                buf.assign((size_t)SLOTS * FEED_BLOCK, dsp::complex_t{0.0f, 0.0f});
+            }
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                quit = false;
+                head = tail = count = 0;
+            }
+            thread = std::thread([this] { run(); });
+        }
+
+        /** 停线程。swap 可能正阻塞在等下游，靠 stopWriter 让它返回。 */
+        void stop() {
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                quit = true;
+            }
+            cv.notify_all();
+            if (in) { in->stopWriter(); }
+            if (thread.joinable()) { thread.join(); }
+            if (in) { in->clearWriteStop(); }
+        }
+
+        /** 采集线程调用；n 必须 ≤ FEED_BLOCK。 */
+        void push(const dsp::complex_t* src, int n) {
+            if (n <= 0) { return; }
+            {
+                std::lock_guard<std::mutex> lk(mtx);
+                if (count == SLOTS) {
+                    tail = (tail + 1) % SLOTS;
+                    count--;
+                    overrun.fetch_add(1, std::memory_order_relaxed);
+                }
+                memcpy(&buf[(size_t)head * FEED_BLOCK], src, sizeof(dsp::complex_t) * (size_t)n);
+                sizes[head] = n;
+                head = (head + 1) % SLOTS;
+                count++;
+            }
+            cv.notify_one();
+        }
+
+    private:
+        void run() {
+            while (true) {
+                int n = 0;
+                {
+                    std::unique_lock<std::mutex> lk(mtx);
+                    cv.wait(lk, [this] { return count > 0 || quit; });
+                    if (count == 0) {
+                        if (quit) { return; }
+                        continue;
+                    }
+                    n = sizes[tail];
+                    // 先拷进链的写缓冲再归还槽位：swap 阻塞期间采集线程还能继续写
+                    memcpy(in->writeBuf, &buf[(size_t)tail * FEED_BLOCK],
+                           sizeof(dsp::complex_t) * (size_t)n);
+                    tail = (tail + 1) % SLOTS;
+                    count--;
+                }
+                if (!in->swap(n)) { return; }
+            }
+        }
+    };
+
+    Feed feed;
+
     dsp::channel::RxVFO* rx = nullptr;
     PowerSquelch* squelch = nullptr;
     /** FM IF 降噪（仅 NFM/WFM 且开启时存在），接在静噪之后、解调之前。 */
@@ -953,6 +1049,9 @@ struct Engine::Vfo {
         if (fmnr) { fmnr->stop(); delete fmnr; fmnr = nullptr; }
         if (squelch) { squelch->stop(); delete squelch; squelch = nullptr; }
         if (blanker) { blanker->stop(); delete blanker; blanker = nullptr; }
+        // 投递线程要最先停：它阻塞在 in.swap 上，得靠 stopWriter 唤醒，
+        // 而 rx 一停就没人再 flush 这块，永远等不到返回。
+        feed.stop();
         if (rx) { rx->stop(); delete rx; rx = nullptr; }
         dsp::taps::free(hpfTaps);
     }
@@ -1248,11 +1347,12 @@ void Engine::workerLoop() {
             n = std::min(FEED_BLOCK, ringUsed(q.qHead, q.qTail));
             if (q.quit && n <= 0) { break; }
             if (n <= 0) { continue; }
-            for (int i = 0; i < n; i++) {
-                int idx = q.qTail + i;
-                if (idx >= IQ_QUEUE_SAMPLES) { idx -= IQ_QUEUE_SAMPLES; }
-                block[2 * i] = q.queue[2 * idx];
-                block[2 * i + 1] = q.queue[2 * idx + 1];
+            // 环形缓冲跨尾时分两段拷贝；逐样本搬在 16 MS/s 下就是 3200 万次/秒的纯开销
+            const int first = std::min(n, IQ_QUEUE_SAMPLES - q.qTail);
+            memcpy(&block[0], &q.queue[2 * (size_t)q.qTail], sizeof(float) * 2 * (size_t)first);
+            if (n > first) {
+                memcpy(&block[2 * (size_t)first], &q.queue[0],
+                       sizeof(float) * 2 * (size_t)(n - first));
             }
             q.qTail = (q.qTail + n) % IQ_QUEUE_SAMPLES;
         }
@@ -1284,21 +1384,22 @@ void Engine::workerLoop() {
                 dn = q.dcBlock.process(dn, q.preBuf.data(), q.preBuf.data());
             }
         }
-        const float(*iq)[2] = reinterpret_cast<const float(*)[2]>(q.preBuf.data());
-        feedVfos(iq, dn);
+        feedVfos(q.preBuf.data(), dn);
         // 只把这一帧的样本摆好并唤醒 FFT 线程；计算不在本线程做
         publishFft(reinterpret_cast<const float*>(q.preBuf.data()), dn);
     }
 }
 
-void Engine::feedVfos(const float (*iq)[2], int count) {
+void Engine::feedVfos(const dsp::complex_t* iq, int count) {
     // 诊断：VFO 之前的平均幅度，用来和静噪电平比较，判断链路有没有额外增益。
     // 每块都算的话是 2M 次 sqrt/秒（实测量级 ~5% 单核），只为看一眼日志不值当，
     // 这里每 128 块（约 250 ms）算一次。
     static std::atomic<uint32_t> preTick{0};
     if (count > 0 && (preTick.fetch_add(1, std::memory_order_relaxed) & 127) == 0) {
         float sum = 0.0f;
-        for (int i = 0; i < count; i++) { sum += sqrtf(iq[i][0] * iq[i][0] + iq[i][1] * iq[i][1]); }
+        for (int i = 0; i < count; i++) {
+            sum += sqrtf(iq[i].re * iq[i].re + iq[i].im * iq[i].im);
+        }
         gPreIqLevelDb.store(10.0f * log10f(sum / (float)count + 1e-12f));
     }
     // _feedMtx 保证遍历期间没有 VFO 被删除或重建；结构快照用 _vfoMtx
@@ -1309,17 +1410,13 @@ void Engine::feedVfos(const float (*iq)[2], int count) {
         list.reserve(_vfos.size());
         for (auto& v : _vfos) { list.push_back(v.get()); }
     }
+    // 只投递不等待：每个通道有自己的投递线程，互相不再串行
     for (auto* v : list) {
         if (!v->sink || !v->rx) { continue; }
         int done = 0;
         while (done < count) {
             int n = std::min(FEED_BLOCK, count - done);
-            auto* dst = reinterpret_cast<dsp::complex_t*>(v->in.writeBuf);
-            for (int i = 0; i < n; i++) {
-                dst[i].re = iq[done + i][0];
-                dst[i].im = iq[done + i][1];
-            }
-            if (!v->in.swap(n)) { break; }
+            v->feed.push(iq + done, n);
             done += n;
         }
     }
@@ -1472,13 +1569,14 @@ void Engine::fftLoop() {
         {
             std::lock_guard<std::mutex> vl(_vfoMtx);
             for (auto& v : _vfos) {
-                LOGI("  vfo %d: mode=%d bw=%.0f(实际%.0f) freq=%.0f st=%d lp=%d hp=%d rds=%d sym=%u blk=%u",
+                LOGI("  vfo %d: mode=%d bw=%.0f(实际%.0f) freq=%.0f st=%d lp=%d hp=%d rds=%d sym=%u blk=%u feed=%llu",
                      v->id, v->p.mode, v->p.bandwidthHz,
                      channelBandwidth(v->p.bandwidthHz, ifRateForMode(v->p.mode)), v->p.freqHz,
                      v->p.stereo ? 1 : 0, v->p.lowPass ? 1 : 0, v->p.highPass ? 1 : 0,
                      v->p.rds ? 1 : 0,
                      v->rdsSymbols.load(std::memory_order_relaxed),
-                     v->rdsBlocks.load(std::memory_order_relaxed));
+                     v->rdsBlocks.load(std::memory_order_relaxed),
+                     (unsigned long long)v->feed.overrun.load(std::memory_order_relaxed));
             }
         }
     }
@@ -1707,6 +1805,9 @@ void Engine::rebuildVfo(Vfo* v) {
     // 否则切完模式还能听到上一段（最多 0.5 s），像是两条链在同时出声。
     v->audio.flushRing(_audioClock);
     v->delay.flush();
+
+    // 链全部启动后再开投递线程：它往 in 里写，需要下游已经有人读
+    v->feed.start(&v->in);
 }
 
 void Engine::setVfoFreq(int id, double hz) {
