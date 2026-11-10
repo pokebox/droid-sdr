@@ -350,6 +350,8 @@ private:
     void publishFft(const float* iqInterleaved, int available);
 
     void rebuildVfo(Vfo* v);
+    /** 重算通道是否落在采样带宽内（改中心频率/采样率/带宽后都要刷）。 */
+    void updateBandState(Vfo* v);
 
     std::atomic<bool> _inited{false};
     std::atomic<bool> _running{false};

@@ -1000,6 +1000,8 @@ struct Engine::Vfo {
     int nextTapId = 1;
 
     std::atomic<bool> muted{false};
+    /** 通道中心落在采样带宽之外：混出来的只有带外噪声/混叠，不该出声。 */
+    std::atomic<bool> outOfBand{false};
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};      // 输出电平（音量之后）
     std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
@@ -1182,6 +1184,7 @@ void Engine::setSampleRate(double sr) {
         const double bw = (v->p.mode == DEMOD_RAW)
                 ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
         v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
+        updateBandState(v.get());
     }
     // 去直流的拐点也跟着采样率走（50 / sr）
     {
@@ -1232,6 +1235,18 @@ void Engine::setIqCorrection(bool on) {
     LOGI("iq correction %s", on ? "on" : "off");
 }
 
+void Engine::updateBandState(Vfo* v) {
+    if (!v) { return; }
+    const double ifRate = ifRateForMode(v->p.mode);
+    const double bw = (v->p.mode == DEMOD_RAW)
+            ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
+    const double half = _effSr.load() / 2.0;
+    const double off = std::fabs(v->p.freqHz - _center.load());
+    // 整个通道落在采样带宽之外：混频之后只剩带外噪声和混叠，不该出声。
+    // 只判断到通道边缘，跨在边界上的通道仍然放行（还有一部分在带内）。
+    v->outOfBand.store(off - bw / 2.0 >= half, std::memory_order_relaxed);
+}
+
 void Engine::setCenter(double hz) {
     _center.store(hz);
     std::lock_guard<std::mutex> lk(_vfoMtx);
@@ -1241,6 +1256,7 @@ void Engine::setCenter(double hz) {
         const double bw = (v->p.mode == DEMOD_RAW)
                 ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
         v->rx->setOffset(vfoCenterOffset(v->p, bw, hz));
+        updateBandState(v.get());
     }
 }
 
@@ -1808,6 +1824,7 @@ void Engine::rebuildVfo(Vfo* v) {
 
     // 链全部启动后再开投递线程：它往 in 里写，需要下游已经有人读
     v->feed.start(&v->in);
+    updateBandState(v);
 }
 
 void Engine::setVfoFreq(int id, double hz) {
@@ -1820,6 +1837,7 @@ void Engine::setVfoFreq(int id, double hz) {
             const double bw = (v->p.mode == DEMOD_RAW)
                     ? ifRate : channelBandwidth(v->p.bandwidthHz, ifRate);
             v->rx->setOffset(vfoCenterOffset(v->p, bw, _center.load()));
+            updateBandState(v.get());
         }
         return;
     }
@@ -1862,6 +1880,7 @@ void Engine::setVfoBandwidth(int id, double hz) {
             case DEMOD_DSB: if (auto* d = dynamic_cast<dsp::demod::SSB<dsp::stereo_t>*>(v->demod)) { d->setBandwidth(bw); } break;
             default: break;
         }
+        updateBandState(v.get());
         return;
     }
 }
@@ -2387,6 +2406,11 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     static thread_local std::vector<dsp::stereo_t> norm;
     norm.resize((size_t)count);
     memcpy(norm.data(), data, sizeof(dsp::stereo_t) * (size_t)count);
+    // 通道整体在采样带宽之外：喂给混音的是带外噪声，直接按静音进环，
+    // 时间轴照常推进，其它通道不受影响。
+    if (v->outOfBand.load(std::memory_order_relaxed)) {
+        memset(norm.data(), 0, sizeof(dsp::stereo_t) * (size_t)count);
+    }
 
     // ---- 录制抽头 ----
     // 位置固定在静噪之后、音量与静音之前：静音只影响扬声器，抽头照常取数；
@@ -2469,14 +2493,41 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
     // 每个 VFO 是一条独立线程流水线（rx→demod→resamp→sink），产出节奏本来就不同，
     // fill 天然不等；若各自从"最旧帧"开始读，同频的两条通道就会在时间上错开，
     // 混起来是一层回声/梳状音。
+
+    // 先把积压钳到上限，再判空。环写满之后 push 会持续覆盖最老帧、fill 停在
+    // 上限不再增长，而 pushed 还在涨——两者的差就不再是真实可读量，后面的
+    // 对齐会算到环外去。放在判空前面，返回 0 的路径也能把积压收住。
+    for (auto& v : _vfos) {
+        if (v->audio.fill > AUDIO_SAMPLE_RATE / 2) {
+            v->audio.fill = AUDIO_SAMPLE_RATE / 2;
+        }
+    }
+
     int64_t oldest = 0;      // 活跃链都还留着的起点
     int64_t newest = INT64_MAX;  // 活跃链都已产出的终点
     int active = 0;
-    // 落后超过 1s 的链视为停滞（重建中/出错），不参与对齐，否则它会把所有通道一起拖哑
-    const int64_t lagLimit = AUDIO_SAMPLE_RATE;
+    // 掉队判定拿"和最快链的差距"做基准，不能拿 _audioClock：时钟一旦停住，
+    // 用时钟判定就再也满足不了条件，落后的链会永久把所有人卡哑。
+    int64_t maxPushed = 0;
+    for (auto& v : _vfos) {
+        maxPushed = std::max(maxPushed, (int64_t)v->audio.pushed);
+    }
+    const int64_t lagLimit = AUDIO_SAMPLE_RATE / 2;
+
+    // 掉队超过 0.5 s 的链把时间轴拉齐到最快链，丢掉它的积压。
+    // 只排除不拉齐会让它永久掉队：它和别人的产出速度一样，差距不会自己缩小，
+    // 结果就是界面有电平、却始终没有声音（切换采样率后必现）。
+    if (maxPushed > 0) {
+        for (auto& v : _vfos) {
+            if (maxPushed - (int64_t)v->audio.pushed > lagLimit) {
+                v->audio.pushed = (uint64_t)maxPushed;
+                v->audio.fill = 0;
+            }
+        }
+    }
     for (auto& v : _vfos) {
         const int64_t p = (int64_t)v->audio.pushed;
-        if (p + lagLimit < (int64_t)_audioClock) { continue; }
+        if (maxPushed - p > lagLimit) { continue; }
         const int64_t o = p - v->audio.fill;
         if (o > oldest) { oldest = o; }
         if (p < newest) { newest = p; }
@@ -2491,6 +2542,11 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
     int64_t startP = (int64_t)_audioClock;
     if (startP < oldest) { startP = oldest; }
     if (newest - startP <= 0) {
+        // 时钟被推到了所有链的产出之外（改采样率/重建链之后会这样）：
+        // 拉回最新数据处，否则它永远追不上，界面有电平却没有声音。
+        if (newest > 0 && _audioClock > (uint64_t)newest) {
+            _audioClock = (uint64_t)newest;
+        }
         _audioUnderruns.fetch_add(1);
         return 0;
     }
@@ -2535,13 +2591,6 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
     for (auto& v : _vfos) { v->audio.fill -= avail; }
     _audioClock += (uint64_t)avail;
 
-    // 积压超过 0.5s 说明生产快于消费（重采样不可能完全精确），丢掉最旧的，
-    // 否则延迟会一直涨，最后变成"按一下过两秒才听到"。
-    for (auto& v : _vfos) {
-        if (v->audio.fill > AUDIO_SAMPLE_RATE / 2) {
-            v->audio.fill = AUDIO_SAMPLE_RATE / 2;
-        }
-    }
     return avail;
 }
 
