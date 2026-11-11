@@ -186,7 +186,7 @@ private fun MixerStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
             VolumeFader(
@@ -194,30 +194,54 @@ private fun MixerStrip(
                 muted = vfo.muted,
                 onChange = { controller.setVfoVolume(vfo.id, it, force = true) },
                 modifier = Modifier
-                    .weight(1f)
+                    .width(34.dp)
                     .fillMaxHeight()
             )
+            Spacer(Modifier.width(12.dp))
             VerticalMeter(
                 db = channelDb,
                 muted = vfo.muted,
                 modifier = Modifier
-                    .width(12.dp)
+                    .width(20.dp)
                     .fillMaxHeight()
             )
+            Spacer(Modifier.width(6.dp))
             VerticalMeter(
                 db = outputDb,
                 muted = vfo.muted,
                 modifier = Modifier
-                    .width(12.dp)
+                    .width(20.dp)
                     .fillMaxHeight()
             )
         }
 
         Spacer(Modifier.height(6.dp))
-        Row(modifier = Modifier.fillMaxWidth()) {
-            Text("CH", style = t.caption, color = c.textHint)
-            Spacer(Modifier.weight(1f))
-            Text("OUT", style = t.caption, color = c.textHint)
+        // 标签与上面两条电平表对齐：先让开推子占的宽度（34 + 12），
+        // 再按电平条的列宽（20 + 6 + 20）排，两边结构必须一致，否则标签会歪。
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Spacer(Modifier.width(46.dp))
+            Text(
+                "CH",
+                style = t.caption,
+                color = c.textHint,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(20.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "OUT",
+                style = t.caption,
+                color = c.textHint,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(20.dp)
+            )
         }
 
         Spacer(Modifier.height(4.dp))
@@ -284,8 +308,8 @@ private fun VolumeFader(
         Canvas(Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            // 轨道只占中间一半宽度，两侧留给推子帽
-            val trackW = w * 0.42f
+            // 轨道收窄到中间一小段：太宽的话和旁边的电平表分不清谁是谁
+            val trackW = w * 0.3f
             val tx = (w - trackW) / 2f
             val radius = CornerRadius(trackW / 2f, trackW / 2f)
             drawRoundRect(
@@ -304,7 +328,8 @@ private fun VolumeFader(
                     cornerRadius = radius
                 )
             }
-            val capH = 12f
+            // 推子帽横跨整个控件宽度，才能一眼看出这是一根推子而不是一条电平
+            val capH = 16f
             val capY = (h - fillH - capH / 2f).coerceIn(0f, h - capH)
             drawRoundRect(
                 color = c.textPrimary,
