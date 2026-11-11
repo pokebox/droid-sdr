@@ -60,21 +60,58 @@ import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.VfoState
-import cn.pokebox.droidsdr.core.normalizeDb
+import cn.pokebox.droidsdr.core.vfoColorOf
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.delay
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
 
-/** 电平表量程与分段，与通道面板那条横向电平条保持一致。 */
-private const val MIXER_FLOOR_DB = -60f
-private const val MIXER_CEIL_DB = 0f
+/** 电平表的分段门限，与通道面板那条横向电平条保持一致。 */
 private const val MIXER_YELLOW_DB = -18f
 private const val MIXER_RED_DB = -6f
 
-/** 刻度尺上的标注位置（dB）。太密会糊成一片，只挑这几个。 */
-private val SCALE_TICKS = floatArrayOf(0f, -6f, -12f, -24f, -36f, -48f, -60f)
+/**
+ * 刻度上的标注点：0 在顶、−∞ 在底，各点**等距**排布，读法与调音台推子一致。
+ *
+ * 最后一点用 -80 dB 代替 −∞ 参与插值，落到它以下直接静音——推子拉到底
+ * 必须真的不出声，不能留着 -60 dB 那种能听见的残余。
+ */
+private const val FADER_SILENCE_DB = -80f
+private val FADER_MARKS_DB = floatArrayOf(0f, -5f, -10f, -20f, -40f, FADER_SILENCE_DB)
+private val FADER_MARK_LABELS = arrayOf("0", "-5", "-10", "-20", "-40", "-∞")
+
+/** 行程比例（0=底、1=顶）→ dB。相邻刻线之间线性插值。 */
+private fun posToDb(pos: Float): Float {
+    val p = pos.coerceIn(0f, 1f)
+    val n = FADER_MARKS_DB.size - 1
+    val seg = (1f - p) * n
+    val i = seg.toInt().coerceIn(0, n - 1)
+    val t = seg - i
+    return FADER_MARKS_DB[i] + (FADER_MARKS_DB[i + 1] - FADER_MARKS_DB[i]) * t
+}
+
+/** dB → 行程比例（0=底、1=顶），[posToDb] 的逆运算。 */
+private fun dbToPos(db: Float): Float {
+    val n = FADER_MARKS_DB.size - 1
+    var i = 0
+    while (i < n - 1 && db < FADER_MARKS_DB[i + 1]) { i++ }
+    val top = FADER_MARKS_DB[i]
+    val bottom = FADER_MARKS_DB[i + 1]
+    val t = ((db - top) / (bottom - top)).coerceIn(0f, 1f)
+    return (1f - (i + t) / n).coerceIn(0f, 1f)
+}
+
+/** 行程比例 → 线性增益。底部一小段是死区，用来做 −∞ 的机械限位。 */
+private fun posToVolume(pos: Float): Float {
+    val db = posToDb(pos)
+    if (db <= FADER_SILENCE_DB + 5f) { return 0f }
+    return 10f.pow(db / 20f)
+}
+
+/** 线性增益 → 行程比例。0 直接落到最底。 */
+private fun volumeToPos(volume: Float): Float =
+    if (volume <= 0f) 0f else dbToPos(20f * log10(volume))
 
 /**
  * 调音台。
@@ -189,18 +226,28 @@ private fun MixerStrip(
     val t = SdrTheme.type
     // 被独奏挤掉的通道整列压暗，一眼能看出谁不在输出
     val dimmed = soloActive && !solo
+    // 通道自己的颜色：和频谱上的 VFO 标记同色，通道多了靠颜色区分
+    val accent = vfoColorOf(vfo.slot, vfo.colorIndex)
 
     Column(
         modifier = Modifier
             .width(124.dp)
             .fillMaxHeight()
             .background(c.bgSurface, RoundedCornerShape(12.dp))
-            .border(1.dp, c.borderSubtle, RoundedCornerShape(12.dp))
+            .border(
+                1.dp,
+                accent.copy(alpha = if (dimmed) 0.22f else 0.65f),
+                RoundedCornerShape(12.dp)
+            )
             .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${vfo.slot + 1}", style = t.sectionHeader, color = c.accentPrimary)
+            Text(
+                "${vfo.slot + 1}",
+                style = t.sectionHeader,
+                color = if (dimmed) accent.copy(alpha = 0.4f) else accent
+            )
             Spacer(Modifier.width(4.dp))
             Text(vfo.mode.label, style = t.caption, color = c.textSecondary)
         }
@@ -360,8 +407,8 @@ private fun formatElapsed(ms: Long): String {
 /**
  * 竖直 dB 刻度尺。
  *
- * 与右侧电平表共用同一条 −60…0 dB 轴，所以电平柱顶到哪条刻线就是多少 dB；
- * 推子的增益读数单独标在通道条上方，两者一起看就知道"推子推到哪、输出还有多少余量"。
+ * 刻线按调音台的推子刻度等距排布（0 / -5 / -10 / -20 / -40 / -∞），
+ * 推子和右侧电平表都用这一套坐标，所以帽子和电平柱顶到哪条线就是多少 dB。
  */
 @Composable
 private fun DbScale(modifier: Modifier) {
@@ -371,21 +418,20 @@ private fun DbScale(modifier: Modifier) {
         val h = size.height
         val tickLen = w * 0.34f
         val labelSize = 9.sp.toPx()
-        SCALE_TICKS.forEach { db ->
-            val frac = normalizeDb(db, MIXER_FLOOR_DB, MIXER_CEIL_DB)
-            val y = h * (1f - frac)
-            // 主刻线：整刻（0/-6/-12）画长一点，其余短刻
-            val long = db >= -12f
+        FADER_MARKS_DB.forEachIndexed { index, _ ->
+            // 0 dB 在顶、−∞ 在底：比例从顶往底递增
+            val y = h * index.toFloat() / (FADER_MARKS_DB.size - 1)
+            // 主刻线：带整数的几条画粗一点，-∞ 也画粗，方便对位
+            val long = index <= 1 || index == FADER_MARKS_DB.lastIndex
             drawLine(
                 color = if (long) c.borderStrong else c.borderSubtle,
                 start = Offset(0f, y),
                 end = Offset(if (long) w * 0.55f else tickLen, y),
                 strokeWidth = if (long) 1.2f else 0.8f
             )
-            val label = if (db >= 0f) "0" else db.toInt().toString()
             drawContext.canvas.nativeCanvas.drawText(
-                label,
-                w * 0.62f,
+                FADER_MARK_LABELS[index],
+                w * 0.6f,
                 y + labelSize * 0.36f,
                 android.graphics.Paint().apply {
                     color = c.textHint.toArgb()
@@ -400,8 +446,8 @@ private fun DbScale(modifier: Modifier) {
 /**
  * 竖向音量推子。
  *
- * 行程按 dB 均分（−60…0），与右侧刻度尺共用同一条轴：推子帽停在哪条刻线，
- * 增益就是那个 dB 值。若按线性音量摆放，帽子和刻度会对不上，刻度就白画了。
+ * 行程按调音台刻度等距排布（0 / -5 / -10 / -20 / -40 / -∞），与右侧刻度尺
+ * 共用同一条轴：推子帽停在哪条刻线，增益就是那个 dB 值。
  *
  * 不使用 Slider 旋转摆放：旋转后控件的布局尺寸与实际绘制区域不一致，
  * 手指位置和滑块会差出一截。这里直接用 Canvas 画，手势按容器高度换算。
@@ -417,22 +463,13 @@ private fun VolumeFader(
     Box(
         modifier = modifier
             .pointerInput(Unit) {
-                // 位置（0=底部）→ 增益 dB → 线性音量
-                val volOf = { pos: Float ->
-                    val db = MIXER_FLOOR_DB + pos.coerceIn(0f, 1f) * (MIXER_CEIL_DB - MIXER_FLOOR_DB)
-                    10f.pow(db / 20f)
-                }
                 detectVerticalDragGestures { change, _ ->
-                    onChange(volOf(1f - change.position.y / size.height))
+                    onChange(posToVolume(1f - change.position.y / size.height))
                 }
             }
             .pointerInput(Unit) {
-                val volOf = { pos: Float ->
-                    val db = MIXER_FLOOR_DB + pos.coerceIn(0f, 1f) * (MIXER_CEIL_DB - MIXER_FLOOR_DB)
-                    10f.pow(db / 20f)
-                }
                 detectTapGestures { pos ->
-                    onChange(volOf(1f - pos.y / size.height))
+                    onChange(posToVolume(1f - pos.y / size.height))
                 }
             }
     ) {
@@ -449,10 +486,7 @@ private fun VolumeFader(
                 size = Size(trackW, h),
                 cornerRadius = radius
             )
-            // 音量 → dB → 行程位置，和刻度尺同一套换算
-            val v = value.coerceIn(0.001f, 1f)
-            val db = 20f * log10(v)
-            val pos = ((db - MIXER_FLOOR_DB) / (MIXER_CEIL_DB - MIXER_FLOOR_DB)).coerceIn(0f, 1f)
+            val pos = volumeToPos(value)
             val fillH = h * pos
             if (fillH > 0f) {
                 drawRoundRect(
@@ -476,7 +510,7 @@ private fun VolumeFader(
 }
 
 /**
- * 竖向电平表：从底往上填充，-60 为底、0 为顶。
+ * 竖向电平表：从底往上填充，与刻度和推子共用同一套坐标。
  *
  * 分段配色与横向电平条一致（下段绿、中段黄、上段红）。
  * 静音时整条不填充，因为送出去的就是静音。
@@ -495,12 +529,12 @@ private fun VerticalMeter(
         drawRoundRect(color = c.bgSunken, cornerRadius = radius)
         if (muted) { return@Canvas }
 
-        val frac = normalizeDb(db, MIXER_FLOOR_DB, MIXER_CEIL_DB)
+        val frac = dbToPos(db)
         if (frac <= 0f) { return@Canvas }
 
         val top = h * (1f - frac)
-        val yellowTop = h * (1f - normalizeDb(MIXER_YELLOW_DB, MIXER_FLOOR_DB, MIXER_CEIL_DB))
-        val redTop = h * (1f - normalizeDb(MIXER_RED_DB, MIXER_FLOOR_DB, MIXER_CEIL_DB))
+        val yellowTop = h * (1f - dbToPos(MIXER_YELLOW_DB))
+        val redTop = h * (1f - dbToPos(MIXER_RED_DB))
 
         // 绿色：从底部到 -18 dB
         val greenTop = max(top, yellowTop)
