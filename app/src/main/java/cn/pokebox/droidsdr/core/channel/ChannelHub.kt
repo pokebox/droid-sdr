@@ -24,6 +24,13 @@ sealed interface ChannelSource {
     /** 电台通道（对应 native 里的 VFO）。 */
     data class Vfo(val id: Int) : ChannelSource
 
+    /**
+     * 混音总线：所有通道推完之后的最终输出（等于送去扬声器的那一路）。
+     *
+     * 独立于任何单个 VFO，所以通道增删不影响它；内录就挂在这条通道上。
+     */
+    data object Mix : ChannelSource
+
     /** 设备麦克风，作为独立通道。 */
     data object Mic : ChannelSource
 }

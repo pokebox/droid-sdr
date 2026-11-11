@@ -174,6 +174,21 @@ struct AudioRing {
         std::fill(buf.begin(), buf.end(), (int16_t)0);
     }
 
+    /** 直接推已量化的 int16 帧（混音总线抽头用，省一次浮点转换）。 */
+    void pushI16(const int16_t* in, int frames) {
+        if (frames <= 0) { return; }
+        if (frames > AUDIO_RING_FRAMES) { frames = AUDIO_RING_FRAMES; }
+        pushed += (uint64_t)frames;
+        std::lock_guard<std::mutex> lk(mtx);
+        for (int i = 0; i < frames; i++) {
+            int idx = (head + i) % AUDIO_RING_FRAMES;
+            buf[2 * idx] = in[2 * i];
+            buf[2 * idx + 1] = in[2 * i + 1];
+        }
+        head = (head + frames) % AUDIO_RING_FRAMES;
+        fill = std::min(AUDIO_RING_FRAMES, fill + frames);
+    }
+
     /**
      * 清空并重新对齐时间轴。
      *
@@ -1107,6 +1122,13 @@ struct Engine::Impl {
     FILE* rec = nullptr;
     uint64_t recBytes = 0;
     std::string recPath;
+
+    /**
+     * 混音总线抽头：内录用。位置在 readAudio 把各通道相加之后，
+     * 所以它拿到的是调音台推出来的最终混音（不含手机音量）。
+     */
+    AudioRing mixTap;
+    std::atomic<bool> mixTapOn{false};
 
     Impl() {
         fftRing.assign((size_t)MAX_FFT_SIZE * 2, 0.0f);
@@ -2599,6 +2621,8 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
     }
 
     // 混音：同一时间轴上把所有 VFO 相加后软限幅
+    double accL = 0.0;
+    double accR = 0.0;
     for (int i = 0; i < avail; i++) {
         int l = 0;
         int r = 0;
@@ -2616,6 +2640,21 @@ int Engine::readAudio(int16_t* out, int maxFrames) {
         r = r > 32767 ? 32767 : (r < -32768 ? -32768 : r);
         out[2 * i] = (int16_t)l;
         out[2 * i + 1] = (int16_t)r;
+        accL += (double)l * l;
+        accR += (double)r * r;
+    }
+
+    // 总输出电平：调音台最右那一列用它显示"实际送出去多响"。
+    // 统计在这里做，是因为这一块就是最终混音，不需要再遍历一次。
+    {
+        const float rmsL = (float)sqrt(accL / (double)avail) / 32768.0f;
+        const float rmsR = (float)sqrt(accR / (double)avail) / 32768.0f;
+        _mixLevelL.store(smoothLevelDb(_mixLevelL.load(), 20.0f * log10f(rmsL + 1e-9f)));
+        _mixLevelR.store(smoothLevelDb(_mixLevelR.load(), 20.0f * log10f(rmsR + 1e-9f)));
+    }
+    // 内录抽头：关着的时候只有一次原子读，不产生拷贝
+    if (_impl->mixTapOn.load(std::memory_order_relaxed)) {
+        _impl->mixTap.pushI16(out, avail);
     }
 
     for (auto& v : _vfos) { v->audio.fill -= avail; }
@@ -2763,6 +2802,27 @@ void Engine::writeRecord(const float (*iq)[2], int count) {
 std::string Engine::recordPath() {
     std::lock_guard<std::mutex> lk(_recMtx);
     return _impl ? _impl->recPath : std::string();
+}
+
+void Engine::setMixRecord(bool on) {
+    if (!_impl) { return; }
+    if (on) {
+        // 起始点从"下一个混音块"算起：不清的话会把关闭期间残留的旧数据当开头
+        _impl->mixTap.flush();
+        _impl->mixTapOn.store(true, std::memory_order_release);
+    } else {
+        _impl->mixTapOn.store(false, std::memory_order_release);
+        _impl->mixTap.flush();
+    }
+}
+
+int Engine::mixRecordPull(int16_t* out, int maxFrames) {
+    if (!_impl || maxFrames <= 0) { return 0; }
+    return _impl->mixTap.read(out, maxFrames);
+}
+
+float Engine::mixLevel(int ch) {
+    return ch == 0 ? _mixLevelL.load() : _mixLevelR.load();
 }
 
 }  // namespace sdr

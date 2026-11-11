@@ -332,6 +332,34 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     private val _levelsLR = MutableStateFlow<Map<Int, Pair<Float, Float>>>(emptyMap())
     val levelsLR: StateFlow<Map<Int, Pair<Float, Float>>> = _levelsLR.asStateFlow()
+
+    /**
+     * 混音总线输出电平（左/右，dBFS）。
+     *
+     * 调音台最右那一列用它显示"实际送去扬声器多响"：各通道推子、静音、独奏
+     * 都已经算在里面，手机音量不算（那一层在应用之后）。
+     */
+    private val _mixLevel = MutableStateFlow(-140f to -140f)
+    val mixLevel: StateFlow<Pair<Float, Float>> = _mixLevel.asStateFlow()
+
+    /**
+     * 手机媒体音量（档位）。
+     *
+     * 调音台的总推子直接操作系统音量，所以它不属于我们的 uiState：
+     * 用户很可能用音量键改，界面得跟着变，见 [refreshMasterVolume]。
+     */
+    private val _masterVolume = MutableStateFlow(0)
+    val masterVolume: StateFlow<Int> = _masterVolume.asStateFlow()
+    /** 媒体音量满档。个别机型为 0 或拿不到时退回 15。 */
+    val masterVolumeMax: Int by lazy {
+        runCatching {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC) ?: 0
+        }.getOrDefault(0).let { if (it > 0) it else 15 }
+    }
+    /** 总推子静音前的档位，取消静音时恢复。 */
+    private var masterVolumeBeforeMute = -1
+
     private var saveJob: Job? = null
 
     /**
@@ -1155,6 +1183,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             if (_levels.value.isNotEmpty()) _levels.value = emptyMap()
             if (_rawLevels.value.isNotEmpty()) _rawLevels.value = emptyMap()
             if (_levelsLR.value.isNotEmpty()) _levelsLR.value = emptyMap()
+            if (_mixLevel.value != (-140f to -140f)) _mixLevel.value = -140f to -140f
             return
         }
         val m = HashMap<Int, Float>(st.vfos.size * 2)
@@ -1171,6 +1200,131 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _levels.value = m
         _rawLevels.value = raw
         _levelsLR.value = lr
+        // 混音总线电平：没有通道时归零，避免总推子那一列停在上一次的读数上
+        _mixLevel.value = runCatching {
+            SdrNative.mixLevel(0) to SdrNative.mixLevel(1)
+        }.getOrDefault(-140f to -140f)
+    }
+
+    // ---------------------------------------------------------------- 总音量
+
+    /** 读一次系统媒体音量（进调音台、或用户按音量键时刷新界面）。 */
+    fun refreshMasterVolume() {
+        val v = runCatching {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+            am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 0
+        }.getOrDefault(0)
+        if (_masterVolume.value != v) { _masterVolume.value = v }
+    }
+
+    /** 设置系统媒体音量（档位）。调音台推子直接调它，界面读数随之更新。 */
+    fun setMasterVolume(step: Int) {
+        val max = masterVolumeMax
+        val v = step.coerceIn(0, max)
+        if (_masterVolume.value == v) return
+        runCatching {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                ?: return@runCatching
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
+        }
+        if (v > 0) { masterVolumeBeforeMute = v }
+        _masterVolume.value = v
+    }
+
+    /** 总推子静音：记下当前档位再归零，再点一次恢复。 */
+    fun toggleMasterMute() {
+        val cur = _masterVolume.value
+        if (cur > 0) {
+            masterVolumeBeforeMute = cur
+            setMasterVolume(0)
+        } else {
+            setMasterVolume(if (masterVolumeBeforeMute > 0) masterVolumeBeforeMute else masterVolumeMax / 2)
+        }
+    }
+
+    /**
+     * 内录：把送去扬声器的最终混音录成文件。
+     *
+     * 抽头在混音之后、系统音量之前，所以它跟着各通道的推子/静音/独奏走，
+     * 但不受总推子（手机音量）和总静音影响——和真实调音台的录音输出一致。
+     */
+    fun toggleMasterRecording() {
+        val st = _uiState.value
+        val key = MASTER_REC_KEY
+        recorders[key]?.let { r ->
+            val tree = treeUri()
+            r.stop()
+            recorders.remove(key)
+            recStartedAt.remove(key)
+            val staged = r.file?.absolutePath.orEmpty()
+            val finalPath = r.location ?: staged
+            _uiState.value = _uiState.value.copy(
+                channelRec = st.channelRec.copy(
+                    active = false,
+                    elapsedMs = 0L,
+                    path = finalPath,
+                    copyFailed = tree != null && r.copyFailed
+                ),
+                channelRecordingIds = _uiState.value.channelRecordingIds - key
+            )
+            if (tree != null && finalPath == staged && staged.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 30_000
+                    while (System.currentTimeMillis() < deadline && r.location == staged &&
+                        !r.copyFailed
+                    ) {
+                        delay(200)
+                    }
+                    val done = r.location ?: staged
+                    if (done != staged || r.copyFailed) {
+                        withContext(Dispatchers.Main) {
+                            val s = _uiState.value
+                            if (key !in s.channelRecordingIds) {
+                                _uiState.value = s.copy(
+                                    channelRec = s.channelRec.copy(
+                                        path = done,
+                                        copyFailed = r.copyFailed
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if (st.connection != ConnectionState.Connected) return
+
+        val format = AudioEncoders.Format.entries.firstOrNull { it.label == st.channelRec.format }
+            ?: AudioEncoders.Format.WAV
+        if (!AudioEncoders.isAvailable(format)) return
+        // 混音总线是 48 kHz，内录只按这个速率写文件
+        val rate = 48000
+
+        val rec = ChannelRecorder(app)
+        val tree = st.recordTreeUri?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+        if (!rec.start(
+                key, format, rate, treeUri = tree,
+                mono = st.channelRec.mono,
+                skipSilence = st.channelRec.skipSilence,
+                master = true
+            )
+        ) return
+        recorders[key] = rec
+        recStartedAt[key] = System.currentTimeMillis()
+        _uiState.value = _uiState.value.copy(
+            channelRec = ChannelRecording(
+                active = true,
+                vfoId = key,
+                fileName = rec.file?.name ?: "",
+                path = rec.file?.absolutePath ?: "",
+                format = format.label,
+                sampleRate = rate,
+                mono = st.channelRec.mono,
+                skipSilence = st.channelRec.skipSilence
+            ),
+            channelRecordingIds = _uiState.value.channelRecordingIds + key
+        )
     }
 
     /** 轻提示。锁定态下被拦住的操作用它告诉用户为什么没反应。 */
@@ -3921,6 +4075,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         /** ADS-B 载波频率（1090 MHz，全球统一）。 */
         const val ADSB_FREQ_HZ = 1_090_000_000L
+
+        /**
+         * 内录（混音总线）在录制器表里的键。
+         *
+         * 通道 id 都是 >= 0，取负数不会撞；界面上"哪几路在录"直接用这个键判断，
+         * 不需要再给内录单开一套状态。
+         */
+        const val MASTER_REC_KEY = -1
 
         /** 电平读不到时的哨兵值（低于任何真实读数即视为无效）。 */
         private const val NO_LEVEL_DB = -119f

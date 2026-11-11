@@ -66,6 +66,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
+import kotlin.math.roundToInt
 
 /** 电平表的分段门限，与通道面板那条横向电平条保持一致。 */
 private const val MIXER_YELLOW_DB = -18f
@@ -132,6 +133,16 @@ fun MixerScreen(
     val t = SdrTheme.type
     // 分声道输出电平；20fps 的更新只影响本页面，不会重组频谱和抽屉。
     val levels by controller.levelsLR.collectAsStateWithLifecycle()
+    val mix by controller.mixLevel.collectAsStateWithLifecycle()
+    val masterVolume by controller.masterVolume.collectAsStateWithLifecycle()
+
+    // 手机音量可能被音量键改掉，页面开着时定期对一次
+    LaunchedEffect(Unit) {
+        while (true) {
+            controller.refreshMasterVolume()
+            delay(500)
+        }
+    }
 
     // 录制时长要随时间走：只给正在录的通道算，没录的时候不更新、也不占位
     var elapsed by remember { mutableStateOf<Map<Int, Long>>(emptyMap()) }
@@ -196,6 +207,18 @@ fun MixerScreen(
                             soloActive = state.soloVfoId >= 0,
                             recording = vfo.id in state.channelRecordingIds,
                             recordedMs = elapsed[vfo.id] ?: 0L,
+                            controller = controller
+                        )
+                    }
+                    // 总推子放在最右：和真实调音台一样，通道往左排、主控在末端
+                    item(key = "master") {
+                        MasterStrip(
+                            volume = masterVolume,
+                            maxVolume = controller.masterVolumeMax,
+                            leftDb = mix.first,
+                            rightDb = mix.second,
+                            recording = SdrController.MASTER_REC_KEY in state.channelRecordingIds,
+                            recordedMs = elapsed[SdrController.MASTER_REC_KEY] ?: 0L,
                             controller = controller
                         )
                     }
@@ -275,10 +298,10 @@ private fun MixerStrip(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            VolumeFader(
-                value = vfo.volume,
+            StripFader(
+                position = volumeToPos(vfo.volume),
                 muted = vfo.muted,
-                onChange = { controller.setVfoVolume(vfo.id, it, force = true) },
+                onChange = { controller.setVfoVolume(vfo.id, posToVolume(it), force = true) },
                 modifier = Modifier
                     .width(34.dp)
                     .fillMaxHeight()
@@ -394,6 +417,200 @@ private fun MixerStrip(
     }
 }
 
+/**
+ * 总推子（最右一列）。
+ *
+ * 它调的是**手机系统媒体音量**，所以推子行程按档位比例走，不套 dB 刻度：
+ * 手机音量的每一档不是等 dB 的，画成 dB 轴反而对不上。
+ *
+ * 两条电平表显示混音总线的输出（各通道推子/静音/独奏之后、系统音量之前），
+ * 也就是内录下来的内容。所以音量拉到 0 时表照常跳——表反映的是"送去系统的信号"，
+ * 而听到多响由系统音量决定。
+ */
+@Composable
+private fun MasterStrip(
+    volume: Int,
+    maxVolume: Int,
+    leftDb: Float,
+    rightDb: Float,
+    recording: Boolean,
+    recordedMs: Long,
+    controller: SdrController
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val frac = if (maxVolume > 0) volume.toFloat() / maxVolume else 0f
+    val muted = volume == 0
+
+    Column(
+        modifier = Modifier
+            .width(124.dp)
+            .fillMaxHeight()
+            .background(c.bgSurface, RoundedCornerShape(12.dp))
+            .border(1.dp, c.accentPrimary.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("总音量", style = t.sectionHeader, color = c.accentPrimary)
+            Spacer(Modifier.width(4.dp))
+            Text("MIX", style = t.caption, color = c.textSecondary)
+        }
+        Text(
+            "系统媒体音量",
+            style = t.caption,
+            color = c.textHint,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            if (muted) "静音" else "${(frac * 100f).roundToInt()}%",
+            style = t.caption,
+            color = if (muted) c.danger else c.textSecondary,
+            maxLines = 1
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            StripFader(
+                position = frac,
+                muted = muted,
+                onChange = { p -> controller.setMasterVolume((p * maxVolume).roundToInt()) },
+                modifier = Modifier
+                    .width(34.dp)
+                    .fillMaxHeight()
+            )
+            Spacer(Modifier.width(4.dp))
+            PercentScale(
+                modifier = Modifier
+                    .width(26.dp)
+                    .fillMaxHeight()
+            )
+            Spacer(Modifier.width(4.dp))
+            VerticalMeter(
+                db = leftDb,
+                muted = false,
+                modifier = Modifier
+                    .width(16.dp)
+                    .fillMaxHeight()
+            )
+            Spacer(Modifier.width(4.dp))
+            VerticalMeter(
+                db = rightDb,
+                muted = false,
+                modifier = Modifier
+                    .width(16.dp)
+                    .fillMaxHeight()
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center
+        ) {
+            Spacer(Modifier.width(68.dp))
+            Text(
+                "L",
+                style = t.caption,
+                color = c.textHint,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(16.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "R",
+                style = t.caption,
+                color = c.textHint,
+                maxLines = 1,
+                softWrap = false,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.width(16.dp)
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(
+                onClick = { controller.toggleMasterMute() },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                    contentDescription = if (muted) "恢复音量" else "静音",
+                    tint = if (muted) c.danger else c.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = { controller.toggleMasterRecording() },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    if (recording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
+                    contentDescription = if (recording) "停止内录" else "开始内录",
+                    tint = if (recording) c.danger else c.textSecondary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        if (recording) {
+            Text(
+                "REC ${formatElapsed(recordedMs)}",
+                style = t.caption,
+                color = c.danger,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+/** 总推子的百分比刻度：0/25/50/75/100，等距，与档位线性对应。 */
+@Composable
+private fun PercentScale(modifier: Modifier) {
+    val c = SdrTheme.colors
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val labelSize = 9.sp.toPx()
+        val marks = intArrayOf(100, 75, 50, 25, 0)
+        marks.forEachIndexed { index, pct ->
+            val y = h * index.toFloat() / (marks.size - 1)
+            val long = index == 0 || index == marks.lastIndex
+            drawLine(
+                color = if (long) c.borderStrong else c.borderSubtle,
+                start = Offset(0f, y),
+                end = Offset(if (long) w * 0.55f else w * 0.34f, y),
+                strokeWidth = if (long) 1.2f else 0.8f
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                pct.toString(),
+                w * 0.6f,
+                y + labelSize * 0.36f,
+                android.graphics.Paint().apply {
+                    color = c.textHint.toArgb()
+                    textSize = labelSize
+                    isAntiAlias = true
+                }
+            )
+        }
+    }
+}
+
 /** mm:ss，超过一小时补成 h:mm:ss。 */
 private fun formatElapsed(ms: Long): String {
     val total = (ms / 1000).coerceAtLeast(0)
@@ -444,17 +661,17 @@ private fun DbScale(modifier: Modifier) {
 }
 
 /**
- * 竖向音量推子。
+ * 竖向推子。
  *
- * 行程按调音台刻度等距排布（0 / -5 / -10 / -20 / -40 / -∞），与右侧刻度尺
- * 共用同一条轴：推子帽停在哪条刻线，增益就是那个 dB 值。
+ * [position] 是行程比例（0=底、1=顶），换算成 dB 或音量由调用方决定——
+ * 通道推子走调音台刻度，总推子走系统音量的档位比例。
  *
  * 不使用 Slider 旋转摆放：旋转后控件的布局尺寸与实际绘制区域不一致，
  * 手指位置和滑块会差出一截。这里直接用 Canvas 画，手势按容器高度换算。
  */
 @Composable
-private fun VolumeFader(
-    value: Float,
+private fun StripFader(
+    position: Float,
     muted: Boolean,
     onChange: (Float) -> Unit,
     modifier: Modifier
@@ -464,12 +681,12 @@ private fun VolumeFader(
         modifier = modifier
             .pointerInput(Unit) {
                 detectVerticalDragGestures { change, _ ->
-                    onChange(posToVolume(1f - change.position.y / size.height))
+                    onChange((1f - change.position.y / size.height).coerceIn(0f, 1f))
                 }
             }
             .pointerInput(Unit) {
                 detectTapGestures { pos ->
-                    onChange(posToVolume(1f - pos.y / size.height))
+                    onChange((1f - pos.y / size.height).coerceIn(0f, 1f))
                 }
             }
     ) {
@@ -486,7 +703,7 @@ private fun VolumeFader(
                 size = Size(trackW, h),
                 cornerRadius = radius
             )
-            val pos = volumeToPos(value)
+            val pos = position.coerceIn(0f, 1f)
             val fillH = h * pos
             if (fillH > 0f) {
                 drawRoundRect(

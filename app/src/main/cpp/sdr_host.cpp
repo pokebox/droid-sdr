@@ -1213,6 +1213,28 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoRecordPull(JNIEnv* env, jobject, jint
 }
 
 JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setMixRecord(JNIEnv*, jobject, jboolean on) {
+    sdr::Engine::get().setMixRecord(on == JNI_TRUE);
+}
+
+JNIEXPORT jint JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_mixRecordPull(JNIEnv* env, jobject, jshortArray out) {
+    jsize len = env->GetArrayLength(out);
+    int frames = (int)len / 2;
+    if (frames <= 0) { return 0; }
+    std::vector<int16_t> tmp((size_t)len, 0);
+    int n = sdr::Engine::get().mixRecordPull(tmp.data(), frames);
+    if (n <= 0) { return 0; }
+    env->SetShortArrayRegion(out, 0, n * 2, (const jshort*)tmp.data());
+    return n;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_mixLevel(JNIEnv*, jobject, jint ch) {
+    return sdr::Engine::get().mixLevel((int)ch);
+}
+
+JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_sstvTapOn(JNIEnv*, jobject, jint id, jint tapId, jboolean on) {
     sdr::Engine::get().setVfoTap(id, (int)tapId, on == JNI_TRUE);
 }

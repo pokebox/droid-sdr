@@ -258,6 +258,16 @@ object SdrNative {
     external fun vfoSetRecord(id: Int, on: Boolean, rate: Int)
     /** 取录制的 PCM（交错立体声 int16），返回帧数。 */
     external fun vfoRecordPull(id: Int, out: ShortArray): Int
+
+    /**
+     * 混音总线抽头（内录）：算在各通道音量/静音/独奏之后、系统音量之前，
+     * 所以录到的就是送去扬声器的混音，但不受手机音量影响。
+     */
+    external fun setMixRecord(on: Boolean)
+    /** 取混音总线的 PCM（交错立体声 int16），返回帧数。 */
+    external fun mixRecordPull(out: ShortArray): Int
+    /** 混音总线输出电平（dBFS）：ch 0=左 1=右。 */
+    external fun mixLevel(ch: Int): Float
     /**
      * 打开/关闭该通道的 SSTV 解码抽头。
      *

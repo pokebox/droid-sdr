@@ -9,6 +9,7 @@ import android.util.Log
 import cn.pokebox.droidsdr.core.channel.AudioConsumer
 import cn.pokebox.droidsdr.core.channel.ChannelHub
 import cn.pokebox.droidsdr.core.channel.ChannelSource
+import cn.pokebox.droidsdr.core.channel.MixAudioBackend
 import cn.pokebox.droidsdr.core.channel.VfoAudioBackend
 import java.io.File
 import java.io.RandomAccessFile
@@ -75,6 +76,9 @@ class ChannelRecorder(private val ctx: Context) {
     var vfoId: Int = -1
         private set
 
+    /** 是否内录（混音总线），决定取数通道与文件名前缀。 */
+    private var isMaster: Boolean = false
+
     var format: AudioEncoders.Format = AudioEncoders.Format.WAV
         private set
 
@@ -111,7 +115,12 @@ class ChannelRecorder(private val ctx: Context) {
         /** 单声道（只写左声道）。OGG 走 Opus 立体声，忽略此项。 */
         mono: Boolean = false,
         /** 整块全零时不写入。 */
-        skipSilence: Boolean = false
+        skipSilence: Boolean = false,
+        /**
+         * 内录：录的是所有通道推完之后的最终混音，而不是单个通道。
+         * 文件名用 `mix_` 前缀，取数走混音总线抽头。
+         */
+        master: Boolean = false
     ): Boolean {
         if (running) return false
         if (!AudioEncoders.isAvailable(format)) return false
@@ -120,8 +129,12 @@ class ChannelRecorder(private val ctx: Context) {
         val dir = RecordStorage.defaultDir(ctx)
         if (!dir.exists() && !dir.mkdirs()) return false
 
+        // 混音总线固定 48k（没有重采样级），OGG 的 Opus 编码器同样固定 48k
+        val outRate = if (master || format == AudioEncoders.Format.OGG) 48000 else sampleRate
+
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val stem = "ch${vfoId}_${format.label.lowercase()}_${sampleRate / 1000}k_$stamp"
+        val prefix = if (master) "mix" else "ch$vfoId"
+        val stem = "${prefix}_${format.label.lowercase()}_${outRate / 1000}k_$stamp"
         // 同一秒内停掉又开录会撞名，WavSink 会截断文件 —— 加序号避让
         var out = File(dir, "$stem.${format.ext}")
         var n = 1
@@ -133,7 +146,7 @@ class ChannelRecorder(private val ctx: Context) {
         val monoWav = mono && format == AudioEncoders.Format.WAV
         val s = try {
             when (format) {
-                AudioEncoders.Format.WAV -> WavSink(out, sampleRate, monoWav)
+                AudioEncoders.Format.WAV -> WavSink(out, outRate, monoWav)
                 AudioEncoders.Format.OGG -> OggOpusSink(out, 48000, bitrate)
             }
         } catch (t: Throwable) {
@@ -146,21 +159,24 @@ class ChannelRecorder(private val ctx: Context) {
         location = out.absolutePath
         this.vfoId = vfoId
         this.format = format
-        this.sampleRate = if (format == AudioEncoders.Format.OGG) 48000 else sampleRate
+        this.sampleRate = outRate
         framesWritten = 0
         startedAt = System.currentTimeMillis()
 
         // 先配 native 抽头（要带重采样率），再挂消费者：反过来的话前几毫秒会丢
-        SdrNative.vfoSetRecord(vfoId, true, this.sampleRate)
+        if (!master) {
+            SdrNative.vfoSetRecord(vfoId, true, this.sampleRate)
+        }
         running = true
         sinkRef = s
         outRef = out
         treeRef = treeUri
         skipSilenceRef = skipSilence
+        isMaster = master
 
-        // 录音也只是"电台通道"上的一个消费者，和 SSTV、扬声器同构
+        // 录音也只是"通道"上的一个消费者，和 SSTV、扬声器同构
         consumer = object : AudioConsumer {
-            override val name = "rec-$vfoId"
+            override val name = if (master) "rec-mix" else "rec-$vfoId"
             override fun onAudio(pcm: ShortArray, frames: Int) {
                 if (!running) return
                 if (skipSilenceRef) {
@@ -182,8 +198,9 @@ class ChannelRecorder(private val ctx: Context) {
                 }
             }
         }.also { c ->
-            ChannelHub.audio(ChannelSource.Vfo(vfoId)) {
-                VfoAudioBackend(vfoId, ChannelHub.TapId.RECORD)
+            val source = if (master) ChannelSource.Mix else ChannelSource.Vfo(vfoId)
+            ChannelHub.audio(source) {
+                if (master) MixAudioBackend() else VfoAudioBackend(vfoId, ChannelHub.TapId.RECORD)
             }.attach(c)
         }
 
@@ -195,12 +212,13 @@ class ChannelRecorder(private val ctx: Context) {
         if (!running) return
         running = false
         consumer?.let { c ->
-            ChannelHub.existing(ChannelSource.Vfo(vfoId))?.detach(c)
+            val source = if (isMaster) ChannelSource.Mix else ChannelSource.Vfo(vfoId)
+            ChannelHub.existing(source)?.detach(c)
         }
         consumer = null
         thread?.join(1500)
         thread = null
-        if (SdrNative.available) {
+        if (SdrNative.available && !isMaster) {
             runCatching { SdrNative.vfoSetRecord(vfoId, false, sampleRate) }
         }
         val s = sinkRef

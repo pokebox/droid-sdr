@@ -290,6 +290,20 @@ public:
     int64_t recordedFrames() const { return _recFrames.load(); }
     std::string recordPath();
 
+    // ---- 总输出（混音总线）----
+    /**
+     * 混音总线抽头：内录"送去扬声器的内容"。
+     *
+     * 取数点在**各通道的音量、静音、独奏之后**，系统音量之前——所以录下来的
+     * 就是调音台推出来的最终混音，但不含手机音量。开关关闭时读取路径只有一次
+     * 原子读，不产生额外拷贝。
+     */
+    void setMixRecord(bool on);
+    /** 取混音总线的 PCM（交错立体声 int16），返回帧数。 */
+    int mixRecordPull(int16_t* out, int maxFrames);
+    /** 混音总线输出电平（dBFS）：ch 0=左 1=右。 */
+    float mixLevel(int ch);
+
     // ---------------------------------------------------------------- ADS-B
     /**
      * 打开/关闭 ADS-B（1090 MHz 扩展 squitter）解调支路。
@@ -422,6 +436,9 @@ private:
     std::mutex _recMtx;
     std::atomic<bool> _recActive{false};
     std::atomic<int64_t> _recFrames{0};
+    /** 混音总线输出电平（dBFS），供调音台总推子那一列显示。 */
+    std::atomic<float> _mixLevelL{-140.0f};
+    std::atomic<float> _mixLevelR{-140.0f};
     std::unique_ptr<Impl> _impl;
 };
 
