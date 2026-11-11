@@ -1437,6 +1437,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * [force] 供调音台这类"明确对着某通道操作"的界面使用：那里没有频谱误触风险，
      * 通道锁不该把推子一起锁死。
      */
+    /**
+     * 通道音量。
+     *
+     * 与静音**彼此独立**：静音期间拖推子只改电平，不解除静音——解除只能由用户
+     * 按静音按钮，否则拖动过程中声音会从 0 突然跳到推子的位置。
+     * （总推子不同，它直接跟随系统音量，拖动即为明确设音量。）
+     */
     fun setVfoVolume(id: Int, v: Float, force: Boolean = false) {
         if (!force && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
@@ -2162,7 +2169,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    /** 通道静音。[force] 同 [setVfoVolume]：调音台不参与通道锁的误触保护。 */
+    /**
+     * 通道静音。[force] 同 [setVfoVolume]：调音台不参与通道锁的误触保护。
+     *
+     * 只有这里能改静音状态：调音量、独奏之外的操作都不会顺手把它打开。
+     */
     fun setVfoMuted(id: Int, muted: Boolean, force: Boolean = false) {
         if (!force && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
