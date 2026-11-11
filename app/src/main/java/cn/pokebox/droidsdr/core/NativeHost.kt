@@ -311,6 +311,9 @@ object SdrNative {
 
     external fun vfoLevel(id: Int): Float
 
+    /** 分声道电平：ch 0=左 1=右；raw=true 取音量之前的通道电平。 */
+    external fun vfoChannelLevel(id: Int, ch: Int, raw: Boolean): Float
+
     // ---- 音频 ----
     external fun audioSampleRate(): Int
 

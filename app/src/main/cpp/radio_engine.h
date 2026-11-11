@@ -272,6 +272,10 @@ public:
     int vfoCount();
     /** 音频 RMS 电平（dBFS），供 UI 电平条与静噪指示。 */
     float vfoLevel(int id);
+    /**
+     * 分声道音频电平（dBFS）。[ch] 0=左 1=右；[raw] true=音量之前，false=音量之后。
+     */
+    float vfoChannelLevel(int id, int ch, bool raw);
 
     // ---- 音频 ----
     static constexpr int AUDIO_SAMPLE_RATE = 48000;

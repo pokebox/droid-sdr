@@ -324,6 +324,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     private val _rawLevels = MutableStateFlow<Map<Int, Float>>(emptyMap())
     val rawLevels: StateFlow<Map<Int, Float>> = _rawLevels.asStateFlow()
+
+    /**
+     * 分声道输出电平（vfoId → 左/右 dBFS，音量之后）。
+     *
+     * 调音台的两条表用它：合并值看不出左右失衡，而单声道内容两边一样是正常的。
+     */
+    private val _levelsLR = MutableStateFlow<Map<Int, Pair<Float, Float>>>(emptyMap())
+    val levelsLR: StateFlow<Map<Int, Pair<Float, Float>>> = _levelsLR.asStateFlow()
     private var saveJob: Job? = null
 
     /**
@@ -1146,16 +1154,23 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (st.connection != ConnectionState.Connected || !SdrNative.available || st.vfos.isEmpty()) {
             if (_levels.value.isNotEmpty()) _levels.value = emptyMap()
             if (_rawLevels.value.isNotEmpty()) _rawLevels.value = emptyMap()
+            if (_levelsLR.value.isNotEmpty()) _levelsLR.value = emptyMap()
             return
         }
         val m = HashMap<Int, Float>(st.vfos.size * 2)
         val raw = HashMap<Int, Float>(st.vfos.size * 2)
+        val lr = HashMap<Int, Pair<Float, Float>>(st.vfos.size * 2)
         for (v in st.vfos) {
             m[v.id] = runCatching { SdrNative.vfoLevel(v.id) }.getOrDefault(-140f)
             raw[v.id] = runCatching { SdrNative.vfoRawLevel(v.id) }.getOrDefault(-140f)
+            lr[v.id] = runCatching {
+                SdrNative.vfoChannelLevel(v.id, 0, false) to
+                    SdrNative.vfoChannelLevel(v.id, 1, false)
+            }.getOrDefault(-140f to -140f)
         }
         _levels.value = m
         _rawLevels.value = raw
+        _levelsLR.value = lr
     }
 
     /** 轻提示。锁定态下被拦住的操作用它告诉用户为什么没反应。 */
@@ -2006,6 +2021,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val tree = treeUri()
             r.stop()
             recorders.remove(vfo.id)
+            recStartedAt.remove(vfo.id)
             // 停止后才知道最终落在哪：自定义目录时是 content:// URI，否则是私有目录路径
             val staged = r.file?.absolutePath.orEmpty()
             val finalPath = r.location ?: staged
@@ -2062,6 +2078,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
         ) return
         recorders[vfo.id] = rec
+        recStartedAt[vfo.id] = System.currentTimeMillis()
         _uiState.value = _uiState.value.copy(
             channelRec = ChannelRecording(
                 active = true,
@@ -2079,6 +2096,50 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 该通道是否正在录音频（给 VFO 选择条画指示点）。 */
     fun isChannelRecording(vfoId: Int): Boolean = recorders.containsKey(vfoId)
+
+    /** 进入独奏前各通道的静音状态，退出时按它恢复。 */
+    private var soloMutedSnapshot: Map<Int, Boolean>? = null
+
+    /**
+     * 独奏：只输出这一路，其余通道静音；再点一次恢复。
+     *
+     * 只作用于输出层。native 里的静音只影响播放环，录制抽头在它之前取数，
+     * 所以独奏不会丢掉任何通道的录音——调音台所有控件都不影响录制内容。
+     */
+    fun toggleSolo(id: Int) {
+        val st = _uiState.value
+        if (st.soloVfoId == id) {
+            val snap = soloMutedSnapshot
+            val vfos = _uiState.value.vfos.map { v ->
+                val was = snap?.get(v.id) ?: v.muted
+                if (SdrNative.available) SdrNative.vfoSetMuted(v.id, was || v.outOfBand)
+                v.copy(muted = was)
+            }
+            _uiState.value = _uiState.value.copy(soloVfoId = -1, vfos = vfos)
+            soloMutedSnapshot = null
+            persist()
+            return
+        }
+        if (st.soloVfoId < 0 || soloMutedSnapshot == null) {
+            soloMutedSnapshot = st.vfos.associate { it.id to it.muted }
+        }
+        val vfos = _uiState.value.vfos.map { v ->
+            val m = v.id != id
+            if (SdrNative.available) SdrNative.vfoSetMuted(v.id, m || v.outOfBand)
+            v.copy(muted = m)
+        }
+        _uiState.value = _uiState.value.copy(soloVfoId = id, vfos = vfos)
+        persist()
+    }
+
+    /** 各通道本次录制的起始墙钟时间，用于调音台显示时长。 */
+    private val recStartedAt = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+
+    /** 该通道本次录制已进行的毫秒数；没在录时返回 0。 */
+    fun channelRecordingElapsedMs(id: Int): Long {
+        val t0 = recStartedAt[id] ?: return 0L
+        return (System.currentTimeMillis() - t0).coerceAtLeast(0L)
+    }
 
     /**
      * 文件在列表里被删除/移走了，把指向它的路径清掉。

@@ -919,6 +919,13 @@ data class SdrUiState(
      * 界面要按通道画录制状态，必须单独有这份集合。不持久化。
      */
     val channelRecordingIds: Set<Int> = emptySet(),
+    /**
+     * 独奏的通道 id（-1 = 没有独奏）。
+     *
+     * 独奏只改输出层：其它通道被临时静音，退出时恢复进入前的静音状态。
+     * 不持久化——重启后不该还停在"只有一路出声"的状态里。
+     */
+    val soloVfoId: Int = -1,
     /** 扫描到的 USB 设备。连接前用它做选择，取代"抓到第一台就开"。 */
     val devices: List<UsbSourceDevice> = emptyList(),
     /** 用户选中的设备 key；null = 还没选（连接时取第一台）。 */

@@ -1348,6 +1348,12 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoLevel(JNIEnv*, jobject, jint id) {
     return sdr::Engine::get().vfoLevel(id);
 }
 
+/** 分声道电平：ch 0=左 1=右，raw=true 取音量之前的通道电平。 */
+JNIEXPORT jfloat JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoChannelLevel(JNIEnv*, jobject, jint id, jint ch, jboolean raw) {
+    return sdr::Engine::get().vfoChannelLevel(id, (int)ch, raw != JNI_FALSE);
+}
+
 // ---------------------------------------------------------------- 音频
 
 JNIEXPORT jint JNICALL

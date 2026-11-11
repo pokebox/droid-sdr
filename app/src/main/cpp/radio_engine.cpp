@@ -1005,6 +1005,11 @@ struct Engine::Vfo {
     std::atomic<float> rfLevelDb{-140.0f};   // 通道功率（dBFS），界面上设门限要看它
     std::atomic<float> levelDb{-140.0f};      // 输出电平（音量之后）
     std::atomic<float> rawLevelDb{-140.0f};   // 通道电平（解调后、音量前，静音时仍有值）
+    /** 左右声道分开的同一组电平：调音台要分 L/R 显示，合并值看不出单边失衡。 */
+    std::atomic<float> levelDbL{-140.0f};
+    std::atomic<float> levelDbR{-140.0f};
+    std::atomic<float> rawLevelDbL{-140.0f};
+    std::atomic<float> rawLevelDbR{-140.0f};
     std::atomic<bool> sawAudio{false};
     std::atomic<bool> muteSeen{false};
 
@@ -2365,6 +2370,16 @@ float Engine::vfoLevel(int id) {
     return -140.0f;
 }
 
+float Engine::vfoChannelLevel(int id, int ch, bool raw) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (raw) { return ch == 0 ? v->rawLevelDbL.load() : v->rawLevelDbR.load(); }
+        return ch == 0 ? v->levelDbL.load() : v->levelDbR.load();
+    }
+    return -140.0f;
+}
+
 // ---------------------------------------------------------------- 音频
 
 /** RDS 符号流：每字节 1 bit，送入 rds::Decoder 做 CRC 与组解析。 */
@@ -2380,13 +2395,18 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     auto* v = static_cast<Engine::Vfo*>(ctx);
     if (count <= 0) { return; }
 
-    double acc = 0.0;
+    double accL = 0.0;
+    double accR = 0.0;
     for (int i = 0; i < count; i++) {
         const double l = data[i].l;
         const double r = data[i].r;
-        acc += l * l + r * r;
+        accL += l * l;
+        accR += r * r;
     }
-    float rms = (float)sqrt(acc / (2.0 * count));
+    const float rmsL = (float)sqrt(accL / (double)count);
+    const float rmsR = (float)sqrt(accR / (double)count);
+    // 合并值沿用两声道平均，静噪与首次出声判断都读它，口径不能变
+    float rms = (rmsL + rmsR) * 0.5f;
     // 这个 db 是"解调出来的音频电平"（音量之前），静噪门限与首次出声判断用它；
     // 界面上那个电平条不用它——那个走音量之后，见下面"播放"段。
     float db = 20.0f * log10f(rms + 1e-9f);
@@ -2396,6 +2416,8 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     {
         float prevRaw = v->rawLevelDb.load();
         v->rawLevelDb.store(smoothLevelDb(prevRaw, db));
+        v->rawLevelDbL.store(smoothLevelDb(v->rawLevelDbL.load(), 20.0f * log10f(rmsL + 1e-9f)));
+        v->rawLevelDbR.store(smoothLevelDb(v->rawLevelDbR.load(), 20.0f * log10f(rmsR + 1e-9f)));
     }
 
     if (db > -60.0f && !v->sawAudio.exchange(true)) {
@@ -2446,6 +2468,8 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
         v->audio.pushSilence(count);
         // 电平条跟着归零：它显示的是"实际听到多响"，静音了就该是 0
         v->levelDb.store(-140.0f);
+        v->levelDbL.store(-140.0f);
+        v->levelDbR.store(-140.0f);
         return;
     }
     // 输出延迟：只改扬声器这一路，录音抽头在上面已经取过了，录下来仍是原速
@@ -2458,23 +2482,29 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     const float g = v->p.volume;
     static thread_local std::vector<float> tmp;
     tmp.resize((size_t)count * 2);
-    double outAcc = 0.0;
+    double outAccL = 0.0;
+    double outAccR = 0.0;
     for (int i = 0; i < count; i++) {
         const float l = norm[i].l * g;
         const float r = norm[i].r * g;
         tmp[2 * i] = l;
         tmp[2 * i + 1] = r;
-        outAcc += (double)l * l + (double)r * r;
+        outAccL += (double)l * l;
+        outAccR += (double)r * r;
     }
     v->audio.push(tmp.data(), count);
 
     // 电平条走**音量之后**的电平：显示"实际输出多响"。
     // 之前取的是音量之前的解调电平，用户调音量看到它不动，自然觉得坏了。
     {
-        const float rms = (float)sqrt(outAcc / (2.0 * count));
+        const float rmsL = (float)sqrt(outAccL / (double)count);
+        const float rmsR = (float)sqrt(outAccR / (double)count);
+        const float rms = (rmsL + rmsR) * 0.5f;
         const float outDb = 20.0f * log10f(rms + 1e-9f);
         float prevOut = v->levelDb.load();
         v->levelDb.store(smoothLevelDb(prevOut, outDb));
+        v->levelDbL.store(smoothLevelDb(v->levelDbL.load(), 20.0f * log10f(rmsL + 1e-9f)));
+        v->levelDbR.store(smoothLevelDb(v->levelDbR.load(), 20.0f * log10f(rmsR + 1e-9f)));
     }
 }
 
