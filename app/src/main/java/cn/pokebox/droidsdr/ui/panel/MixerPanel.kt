@@ -1,5 +1,6 @@
 package cn.pokebox.droidsdr.ui.panel
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -131,6 +132,9 @@ fun MixerScreen(
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    // 返回手势/返回键先关调音台。不接这一层的话，返回会直接结束 Activity：
+    // 用户以为"退回主界面"，实际上整个会话都没了，再点开就是未连接状态。
+    BackHandler { onClose() }
     // 分声道输出电平；20fps 的更新只影响本页面，不会重组频谱和抽屉。
     val levels by controller.levelsLR.collectAsStateWithLifecycle()
     val mix by controller.mixLevel.collectAsStateWithLifecycle()
@@ -186,45 +190,59 @@ fun MixerScreen(
             }
             Divider(color = c.borderSubtle)
 
-            if (state.vfos.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("还没有通道", style = t.body, color = c.textHint)
+            // 总推子固定在最右、不随通道横向滚动：通道再多也够得着，
+            // 位置也永远不变，不用滑到尽头才能调手机音量
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+            ) {
+                if (state.vfos.isEmpty()) {
+                    Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                        Text("还没有通道", style = t.body, color = c.textHint)
+                    }
+                } else {
+                    LazyRow(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentPadding = PaddingValues(start = 12.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(state.vfos, key = { it.id }) { vfo ->
+                            val lr = levels[vfo.id]
+                            MixerStrip(
+                                vfo = vfo,
+                                leftDb = lr?.first ?: vfo.levelDb,
+                                rightDb = lr?.second ?: vfo.levelDb,
+                                solo = state.soloVfoId == vfo.id,
+                                soloActive = state.soloVfoId >= 0,
+                                recording = vfo.id in state.channelRecordingIds,
+                                recordedMs = elapsed[vfo.id] ?: 0L,
+                                controller = controller
+                            )
+                        }
+                    }
                 }
-            } else {
-                LazyRow(
+                // 与通道区之间一条竖线：视觉上把"主控"和"通道"分开，滚动时也不会糊在一起
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .navigationBarsPadding(),
-                    contentPadding = PaddingValues(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(state.vfos, key = { it.id }) { vfo ->
-                        val lr = levels[vfo.id]
-                        MixerStrip(
-                            vfo = vfo,
-                            leftDb = lr?.first ?: vfo.levelDb,
-                            rightDb = lr?.second ?: vfo.levelDb,
-                            solo = state.soloVfoId == vfo.id,
-                            soloActive = state.soloVfoId >= 0,
-                            recording = vfo.id in state.channelRecordingIds,
-                            recordedMs = elapsed[vfo.id] ?: 0L,
-                            controller = controller
-                        )
-                    }
-                    // 总推子放在最右：和真实调音台一样，通道往左排、主控在末端
-                    item(key = "master") {
-                        MasterStrip(
-                            volume = masterVolume,
-                            muted = masterMuted,
-                            maxVolume = controller.masterVolumeMax,
-                            leftDb = mix.first,
-                            rightDb = mix.second,
-                            recording = SdrController.MASTER_REC_KEY in state.channelRecordingIds,
-                            recordedMs = elapsed[SdrController.MASTER_REC_KEY] ?: 0L,
-                            controller = controller
-                        )
-                    }
-                }
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .padding(vertical = 12.dp)
+                        .background(c.borderSubtle)
+                )
+                MasterStrip(
+                    volume = masterVolume,
+                    muted = masterMuted,
+                    maxVolume = controller.masterVolumeMax,
+                    leftDb = mix.first,
+                    rightDb = mix.second,
+                    recording = SdrController.MASTER_REC_KEY in state.channelRecordingIds,
+                    recordedMs = elapsed[SdrController.MASTER_REC_KEY] ?: 0L,
+                    controller = controller,
+                    modifier = Modifier.padding(start = 10.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+                )
             }
         }
     }
@@ -438,14 +456,15 @@ private fun MasterStrip(
     rightDb: Float,
     recording: Boolean,
     recordedMs: Long,
-    controller: SdrController
+    controller: SdrController,
+    modifier: Modifier = Modifier
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val frac = if (maxVolume > 0) volume.toFloat() / maxVolume else 0f
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .width(124.dp)
             .fillMaxHeight()
             .background(c.bgSurface, RoundedCornerShape(12.dp))
