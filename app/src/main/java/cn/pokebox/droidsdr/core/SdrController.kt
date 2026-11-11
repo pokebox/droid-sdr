@@ -350,6 +350,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     private val _masterVolume = MutableStateFlow(0)
     val masterVolume: StateFlow<Int> = _masterVolume.asStateFlow()
+
+    /**
+     * 总推子是否静音。
+     *
+     * 和通道静音一样只是"输出关掉"：档位不变，所以推子位置在按静音时不动，
+     * 唯一被改的是系统音量本身。
+     */
+    private val _masterMuted = MutableStateFlow(false)
+    val masterMuted: StateFlow<Boolean> = _masterMuted.asStateFlow()
     /** 媒体音量满档。个别机型为 0 或拿不到时退回 15。 */
     val masterVolumeMax: Int by lazy {
         runCatching {
@@ -1214,31 +1223,65 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
             am?.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) ?: 0
         }.getOrDefault(0)
+        if (_masterMuted.value) {
+            // 静音期间系统音量是 0，不能拿它覆盖记住的档位——否则推子会被拉到底。
+            // 只有用户用音量键把它抬起来，才认为他解除了静音。
+            if (v > 0) {
+                _masterMuted.value = false
+                masterVolumeBeforeMute = v
+                _masterVolume.value = v
+            }
+            return
+        }
         if (_masterVolume.value != v) { _masterVolume.value = v }
     }
 
-    /** 设置系统媒体音量（档位）。调音台推子直接调它，界面读数随之更新。 */
+    /**
+     * 设置系统媒体音量（档位）。
+     *
+     * 静音状态下拖动推子视为"我要这个音量"，会顺带解除静音；静音本身不改档位，
+     * 只把系统音量压到 0，所以推子位置在按静音时不动。
+     */
     fun setMasterVolume(step: Int) {
         val max = masterVolumeMax
         val v = step.coerceIn(0, max)
-        if (_masterVolume.value == v) return
+        val wasMuted = _masterMuted.value
+        if (v > 0) {
+            _masterMuted.value = false
+            masterVolumeBeforeMute = v
+        }
+        // 从静音里拖出来时系统音量还是 0，即使档位没变也必须重下一次
+        if (!wasMuted && _masterVolume.value == v) return
         runCatching {
             val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
                 ?: return@runCatching
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
         }
-        if (v > 0) { masterVolumeBeforeMute = v }
         _masterVolume.value = v
     }
 
     /** 总推子静音：记下当前档位再归零，再点一次恢复。 */
     fun toggleMasterMute() {
-        val cur = _masterVolume.value
-        if (cur > 0) {
-            masterVolumeBeforeMute = cur
-            setMasterVolume(0)
+        if (_masterMuted.value) {
+            // 解除静音：恢复到静音前的档位，推子本来就还停在那个位置
+            val restore = if (masterVolumeBeforeMute > 0) masterVolumeBeforeMute else masterVolumeMax / 2
+            _masterMuted.value = false
+            _masterVolume.value = restore
+            runCatching {
+                val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    ?: return@runCatching
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, restore, 0)
+            }
         } else {
-            setMasterVolume(if (masterVolumeBeforeMute > 0) masterVolumeBeforeMute else masterVolumeMax / 2)
+            // 静音：只把系统音量压到 0，档位照记，推子不动
+            masterVolumeBeforeMute =
+                if (_masterVolume.value > 0) _masterVolume.value else masterVolumeMax / 2
+            _masterMuted.value = true
+            runCatching {
+                val am = app.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                    ?: return@runCatching
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, 0, 0)
+            }
         }
     }
 

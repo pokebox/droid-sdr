@@ -135,6 +135,7 @@ fun MixerScreen(
     val levels by controller.levelsLR.collectAsStateWithLifecycle()
     val mix by controller.mixLevel.collectAsStateWithLifecycle()
     val masterVolume by controller.masterVolume.collectAsStateWithLifecycle()
+    val masterMuted by controller.masterMuted.collectAsStateWithLifecycle()
 
     // 手机音量可能被音量键改掉，页面开着时定期对一次
     LaunchedEffect(Unit) {
@@ -214,6 +215,7 @@ fun MixerScreen(
                     item(key = "master") {
                         MasterStrip(
                             volume = masterVolume,
+                            muted = masterMuted,
                             maxVolume = controller.masterVolumeMax,
                             leftDb = mix.first,
                             rightDb = mix.second,
@@ -430,6 +432,7 @@ private fun MixerStrip(
 @Composable
 private fun MasterStrip(
     volume: Int,
+    muted: Boolean,
     maxVolume: Int,
     leftDb: Float,
     rightDb: Float,
@@ -440,7 +443,6 @@ private fun MasterStrip(
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val frac = if (maxVolume > 0) volume.toFloat() / maxVolume else 0f
-    val muted = volume == 0
 
     Column(
         modifier = Modifier
@@ -464,7 +466,8 @@ private fun MasterStrip(
             textAlign = TextAlign.Center
         )
         Text(
-            if (muted) "静音" else "${(frac * 100f).roundToInt()}%",
+            if (muted) "静音 ${(frac * 100f).roundToInt()}%"
+            else "${(frac * 100f).roundToInt()}%",
             style = t.caption,
             color = if (muted) c.danger else c.textSecondary,
             maxLines = 1
