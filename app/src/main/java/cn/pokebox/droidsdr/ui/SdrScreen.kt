@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Divider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,6 +78,7 @@ import cn.pokebox.droidsdr.ui.panel.BookmarkPanel
 import androidx.compose.runtime.saveable.rememberSaveable
 import cn.pokebox.droidsdr.ui.panel.AdsbMapOverlay
 import cn.pokebox.droidsdr.ui.panel.LocalOpenAdsbMap
+import cn.pokebox.droidsdr.ui.panel.MixerScreen
 import cn.pokebox.droidsdr.ui.panel.AdsbPanel
 import cn.pokebox.droidsdr.ui.panel.FftPanel
 import cn.pokebox.droidsdr.ui.panel.FrequencyHeader
@@ -128,6 +130,8 @@ fun SdrApp(controller: SdrController) {
     val reloadBands: () -> Unit = { bands = BandChart.load(ctx) }
 
     var panelOpen by remember { mutableStateOf(false) }
+    // 调音台是全屏覆盖层：与主界面共用同一份状态，不改任何通道参数的所有权
+    var mixerOpen by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
     var showAdsbMap by rememberSaveable { mutableStateOf(false) }
     val adsbState by controller.adsb.state.collectAsStateWithLifecycle()
@@ -167,7 +171,8 @@ fun SdrApp(controller: SdrController) {
                     panelOpen = panelOpen,
                     onPanelOpenChange = { panelOpen = it },
                     bands = bands,
-                    onBandsReload = reloadBands
+                    onBandsReload = reloadBands,
+                    onOpenMixer = { mixerOpen = true }
                 )
             } else {
                 PhoneLayout(
@@ -180,9 +185,17 @@ fun SdrApp(controller: SdrController) {
                     bands = bands,
                     onBandsReload = reloadBands,
                     panelOpen = panelOpen,
-                    onPanelOpenChange = { panelOpen = it }
+                    onPanelOpenChange = { panelOpen = it },
+                    onOpenMixer = { mixerOpen = true }
                 )
             }
+            }
+            if (mixerOpen) {
+                MixerScreen(
+                    state = state,
+                    controller = controller,
+                    onClose = { mixerOpen = false }
+                )
             }
             if (showAdsbMap) {
                 val imperial = state.imperialUnits
@@ -211,7 +224,8 @@ private fun PhoneLayout(
     panelOpen: Boolean,
     onPanelOpenChange: (Boolean) -> Unit,
     bands: List<BandEntry>,
-    onBandsReload: () -> Unit
+    onBandsReload: () -> Unit,
+    onOpenMixer: () -> Unit
 ) {
     val landscape = LocalConfiguration.current.screenHeightDp < 600
 
@@ -243,6 +257,7 @@ private fun PhoneLayout(
                 TopBar(
                     state = state,
                     onMenuClick = { onPanelOpenChange(!panelOpen) },
+                    onMixerClick = onOpenMixer,
                     menuOpen = panelOpen
                 )
                 FrequencyHeader(state = state, controller = controller)
@@ -408,7 +423,8 @@ private fun WideLayout(
     panelOpen: Boolean,
     onPanelOpenChange: (Boolean) -> Unit,
     bands: List<BandEntry>,
-    onBandsReload: () -> Unit
+    onBandsReload: () -> Unit,
+    onOpenMixer: () -> Unit
 ) {
     val cfg = LocalConfiguration.current
     // 左栏宽度跟着屏幕走：手机横屏 1207dp 给 300dp 够了，平板再宽一点更好读
@@ -444,18 +460,33 @@ private fun WideLayout(
                 state = state,
                 controller = controller,
                 trailing = {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clickable { onPanelOpenChange(!panelOpen) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            androidx.compose.material.icons.Icons.Default.Menu,
-                            contentDescription = "菜单",
-                            tint = if (panelOpen) SdrTheme.colors.accentPrimary else SdrTheme.colors.textSecondary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable { onOpenMixer() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Tune,
+                                contentDescription = "调音台",
+                                tint = SdrTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clickable { onPanelOpenChange(!panelOpen) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                androidx.compose.material.icons.Icons.Default.Menu,
+                                contentDescription = "菜单",
+                                tint = if (panelOpen) SdrTheme.colors.accentPrimary else SdrTheme.colors.textSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             )
@@ -551,6 +582,8 @@ private fun TopBar(
     state: SdrUiState,
     onMenuClick: () -> Unit,
     menuOpen: Boolean,
+    /** 调音台入口，放在菜单按钮左边；为 null 时不显示。 */
+    onMixerClick: (() -> Unit)? = null,
     showMenu: Boolean = true,
     /** 横屏紧凑：34dp 高，标题小一号。 */
     compact: Boolean = false
@@ -626,6 +659,17 @@ private fun TopBar(
                 )
             }
             Spacer(Modifier.width(8.dp))
+        }
+
+        if (onMixerClick != null && showMenu) {
+            IconButton(onClick = onMixerClick) {
+                Icon(
+                    Icons.Default.Tune,
+                    contentDescription = "调音台",
+                    tint = c.textSecondary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
         }
 
         if (showMenu) {

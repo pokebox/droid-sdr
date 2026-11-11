@@ -1219,8 +1219,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    fun setVfoVolume(id: Int, v: Float) {
-        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+    /**
+     * 通道音量。
+     *
+     * [force] 供调音台这类"明确对着某通道操作"的界面使用：那里没有频谱误触风险，
+     * 通道锁不该把推子一起锁死。
+     */
+    fun setVfoVolume(id: Int, v: Float, force: Boolean = false) {
+        if (!force && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(volume = v) else it })
         if (SdrNative.available) SdrNative.vfoSetVolume(id, v)
@@ -1944,8 +1950,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
-    fun setVfoMuted(id: Int, muted: Boolean) {
-        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+    /** 通道静音。[force] 同 [setVfoVolume]：调音台不参与通道锁的误触保护。 */
+    fun setVfoMuted(id: Int, muted: Boolean, force: Boolean = false) {
+        if (!force && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(muted = muted) else it })
         // 出带的通道本来就没有数据，用户取消静音也不该放开（否则听到的是纯噪声）
@@ -1982,8 +1989,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 其它通道的录制不受影响——每通道一个录制器，可以同时录多路。
      */
     fun toggleChannelRecording() {
+        val vfo = _uiState.value.selectedVfo ?: return
+        toggleChannelRecording(vfo.id)
+    }
+
+    /**
+     * 开始/停止**指定通道**的音频录制。
+     *
+     * 每通道一个录制器，可以同时录多路；[channelRecordingIds] 只用于界面指示。
+     */
+    fun toggleChannelRecording(vfoId: Int) {
         val st = _uiState.value
-        val vfo = st.selectedVfo ?: return
+        val vfo = st.vfos.firstOrNull { it.id == vfoId } ?: return
 
         recorders[vfo.id]?.let { r ->
             val tree = treeUri()
@@ -1998,7 +2015,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     elapsedMs = 0L,
                     path = finalPath,
                     copyFailed = tree != null && r.copyFailed
-                )
+                ),
+                channelRecordingIds = _uiState.value.channelRecordingIds - vfo.id
             )
             // stop() 只等 1.5s，往 SD 卡搬大文件可能还没搬完，等它搬完再刷一次路径
             if (tree != null && finalPath == staged && staged.isNotEmpty()) {
@@ -2054,7 +2072,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 sampleRate = rate,
                 mono = st.channelRec.mono,
                 skipSilence = st.channelRec.skipSilence
-            )
+            ),
+            channelRecordingIds = _uiState.value.channelRecordingIds + vfo.id
         )
     }
 

@@ -912,6 +912,13 @@ data class SdrUiState(
     val tx: TxState = TxState(),
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),
+    /**
+     * 正在录音频的通道 id 集合。
+     *
+     * [channelRec] 只描述最近一次操作，多路同时录时会被后来的覆盖；
+     * 界面要按通道画录制状态，必须单独有这份集合。不持久化。
+     */
+    val channelRecordingIds: Set<Int> = emptySet(),
     /** 扫描到的 USB 设备。连接前用它做选择，取代"抓到第一台就开"。 */
     val devices: List<UsbSourceDevice> = emptyList(),
     /** 用户选中的设备 key；null = 还没选（连接时取第一台）。 */
