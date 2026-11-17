@@ -183,6 +183,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // ADS-B 的轮询协程独立于设备，必须一起停
                 adsb.stop()
                 adsb.clear()
+                // POCSAG 挂在通道抽头上，设备没了要摘掉，否则下次接入还挂着旧通道
+                runCatching { pocsag.stop() }
                 // IQ 录制的收尾 + "已自动保存"终态（时长定格在拔线那一刻）
                 finishRecordingOnDetach(frozen)
                 Log.i("SdrController", "detach cleanup done")
@@ -2608,6 +2610,26 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     )
 
     val adsb = AdsbEngine()
+
+    /**
+     * POCSAG 寻呼解码。
+     *
+     * 挂在当前选中通道的音频抽头上（静噪之后、音量之前），静音不影响解码。
+     * 解出来的消息留在 receiver 自己的 StateFlow 里，不塞进 uiState——
+     * 它更新频率不定，混进 uiState 会让整个面板跟着重组。
+     */
+    val pocsag = cn.pokebox.droidsdr.core.pocsag.PocsagReceiver()
+
+    /** 在当前通道上开始/停止 POCSAG 解码。 */
+    fun togglePocsag() {
+        val st = pocsag.state.value
+        if (st.running) {
+            pocsag.stop()
+            return
+        }
+        val vfo = _uiState.value.selectedVfo ?: return
+        pocsag.start(vfo.id)
+    }
 
     /**
      * 进入 ADS-B 之前的射频状态（信号源配置 / 硬件中心 / 视图）。

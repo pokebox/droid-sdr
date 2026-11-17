@@ -79,6 +79,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import cn.pokebox.droidsdr.ui.panel.AdsbMapOverlay
 import cn.pokebox.droidsdr.ui.panel.LocalOpenAdsbMap
 import cn.pokebox.droidsdr.ui.panel.MixerScreen
+import cn.pokebox.droidsdr.ui.panel.PocsagPanel
 import cn.pokebox.droidsdr.ui.panel.AdsbPanel
 import cn.pokebox.droidsdr.ui.panel.FftPanel
 import cn.pokebox.droidsdr.ui.panel.FrequencyHeader
@@ -172,7 +173,7 @@ fun SdrApp(controller: SdrController) {
                     onPanelOpenChange = { panelOpen = it },
                     bands = bands,
                     onBandsReload = reloadBands,
-                    onOpenMixer = { mixerOpen = true }
+                    onOpenMixer = { mixerOpen = true },
                 )
             } else {
                 PhoneLayout(
@@ -186,7 +187,7 @@ fun SdrApp(controller: SdrController) {
                     onBandsReload = reloadBands,
                     panelOpen = panelOpen,
                     onPanelOpenChange = { panelOpen = it },
-                    onOpenMixer = { mixerOpen = true }
+                    onOpenMixer = { mixerOpen = true },
                 )
             }
             }
@@ -529,7 +530,7 @@ private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
 
     // 六个功能模块。用 ScrollableTabRow：360dp 的屏上六个等分只剩 60dp 一格，
     // "ADS-B" 会被截成 "ADS…"，滚动式至少能完整显示当前项。
-    val tabs = listOf("解调", "录制", "SSTV", "书签", "ADS-B", "FFT", "扫描", "链路")
+    val tabs = listOf("解调", "录制", "SSTV", "POCSAG", "书签", "ADS-B", "FFT", "扫描", "链路")
 
     ScrollableTabRow(
         selectedTabIndex = tab,
@@ -568,10 +569,11 @@ private fun TabContent(
             ) { VfoPanel(state, controller) }
             1 -> RecordPanel(state, controller)
             2 -> SstvPanel(state, controller)
-            3 -> BookmarkPanel(state, controller)
-            4 -> AdsbPanel(state, controller)
-            5 -> FftPanel(state, controller, prefs, onPrefsChange)
-            6 -> ScannerPanel(state, controller)
+            3 -> PocsagPanel(state, controller)
+            4 -> BookmarkPanel(state, controller)
+            5 -> AdsbPanel(state, controller)
+            6 -> FftPanel(state, controller, prefs, onPrefsChange)
+            7 -> ScannerPanel(state, controller)
             else -> ChannelPanel(state, controller)
         }
     }

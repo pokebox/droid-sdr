@@ -158,10 +158,11 @@ object ChannelHub {
 
     /**
      * 抽头 id 约定（与 native 的 Tap 一致）：
-     * 1 = 录音，2 = SSTV。新增消费者往后排，native 不用改。
+     * 1 = 录音，2 = SSTV，3 = POCSAG 解码。新增消费者往后排，native 不用改。
      */
     object TapId {
         const val RECORD = 1
         const val SSTV = 2
+        const val POCSAG = 3
     }
 }
