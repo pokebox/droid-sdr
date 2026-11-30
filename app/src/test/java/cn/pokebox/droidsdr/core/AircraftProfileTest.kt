@@ -28,10 +28,14 @@ class AircraftProfileTest {
         assertEquals("中国东方航空", AircraftTypes.airlineOf("ces512"))
     }
 
-    /** 表里没有的前缀不猜：返回 null，界面显示原始的呼号。 */
+    /**
+     * 表里没有的前缀不猜：返回 null，界面显示原始的三字码。
+     *
+     * QQQ 在 ICAO Doc 8585 里确实没有分配，所以这条断言与离线库是否加载无关。
+     */
     @Test
     fun `未收录的航司返回 null`() {
-        assertNull(AircraftTypes.airlineOf("ZZZ123"))
+        assertNull(AircraftTypes.airlineOf("QQQ123"))
         assertNull(AircraftTypes.airlineOf("CCA"))      // 太短，不像完整呼号
         assertNull(AircraftTypes.airlineOf("12 345"))
         assertNull(AircraftTypes.airlineOf(null))
@@ -67,7 +71,74 @@ class AircraftProfileTest {
         assertEquals("波音 737", AircraftTypes.familyOf("B738"))
         assertEquals("空客 A320 系列", AircraftTypes.familyOf("A320NEO".take(4)))
         assertEquals("空客 A350", AircraftTypes.familyOf("A359"))
+        // 直升机的中文厂商名，否则详情卡只有一串英文
+        assertEquals("空客 H145 / EC145", AircraftTypes.familyOf("EC45"))
+        assertEquals("莱昂纳多 AW139", AircraftTypes.familyOf("A139"))
         assertNull(AircraftTypes.familyOf("ZZZZ"))
+    }
+
+    // ---------------------------------------------------------------- 类别
+
+    @Test
+    fun `ADS-B 类别编号按四组类别集解码`() {
+        assertEquals(31, EmitterCategory.code(4, 7))     // A7 旋翼机
+        assertEquals(29, EmitterCategory.code(4, 5))     // A5 重型
+        assertEquals(17, EmitterCategory.code(3, 1))     // B1 滑翔机
+        assertEquals(9, EmitterCategory.code(2, 1))      // C1 地面应急车辆
+        assertEquals(0, EmitterCategory.code(4, 0))      // 未申报
+
+        assertEquals("A7", EmitterCategory.codeLabel(31))
+        assertEquals("A7 旋翼机（直升机）", listOfNotNull(
+            EmitterCategory.codeLabel(31), EmitterCategory.label(31)
+        ).joinToString(" "))
+    }
+
+    @Test
+    fun `类别决定图标形状与类型说明`() {
+        // 直升机：库里查得到机型，图标按旋翼机
+        val heli = Aircraft(icao = "7820DF", callsign = "CHC99", typeCode = "EC45", emitterCat = 31)
+        assertEquals(AircraftClass.HELICOPTER, heli.iconClass)
+        assertEquals("直升机", heli.kindLabel)
+
+        // 飞机自己申报了旋翼机，就按旋翼机画 —— 类别比机型库的前缀推断更可靠
+        val odd = Aircraft(icao = "780001", typeCode = "B738", emitterCat = 31)
+        assertEquals(AircraftClass.HELICOPTER, odd.iconClass)
+
+        // 没有类别、机型库也没有：图标退化成通用固定翼，不再画成红点
+        val unknown = Aircraft(icao = "151F4F")
+        assertNull(unknown.iconClass)
+        assertEquals("未识别", unknown.kindLabel)
+    }
+
+    /**
+     * 呼号是注册号时不能按前三位查三字码。
+     *
+     * M-SUNY（马恩岛注册）的前三位 MSU 在 Doc 8585 里是莱索托的 Maluti Sky，
+     * 照查会把一架公务机标成非洲航司。
+     */
+    @Test
+    fun `呼号即注册号时不查航司`() {
+        assertEquals("M-SUNY", AircraftTypes.registrationOf("M-SUNY"))
+        assertNull(AircraftTypes.airlineInfoOf("MSUNY"))
+        assertEquals("—", AircraftTypes.airlineLabel(Aircraft(icao = "424B26", callsign = "MSUNY")))
+
+        // 中国 B-xxxx、美国 N 号同样按注册号处理
+        assertEquals("B72FP", AircraftTypes.registrationOf("B72FP"))
+        assertNull(AircraftTypes.airlineInfoOf("B72FP"))
+        assertEquals("N500XX", AircraftTypes.registrationOf("N500XX"))
+
+        // 真正的航司呼号不受影响（都带航班号）
+        assertNull(AircraftTypes.registrationOf("CCA1234"))
+        assertEquals("中国国际航空", AircraftTypes.airlineOf("CCA1234"))
+        assertNull(AircraftTypes.registrationOf("CHC99"))
+    }
+
+    /** 公务机的型号代码要能翻成中文名，否则详情卡只有一串英文。 */
+    @Test
+    fun `公务机家族中文名`() {
+        assertEquals("达索猎鹰 7X", AircraftTypes.familyOf("FA7X"))
+        assertEquals("湾流", AircraftTypes.familyOf("GLF6"))
+        assertEquals("庞巴迪挑战者", AircraftTypes.familyOf("CL35"))
     }
 
     // ---------------------------------------------------------------- 淡出

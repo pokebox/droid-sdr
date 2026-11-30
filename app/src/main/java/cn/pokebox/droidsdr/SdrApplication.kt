@@ -2,6 +2,8 @@ package cn.pokebox.droidsdr
 
 import android.app.Application
 import cn.pokebox.droidsdr.core.AircraftDb
+import cn.pokebox.droidsdr.core.AircraftSprites
+import cn.pokebox.droidsdr.core.AirlineDb
 
 /**
  * 应用级初始化。
@@ -22,8 +24,16 @@ class SdrApplication : Application() {
         // 界面画红点，不会出错。
         Thread {
             runCatching { AircraftDb.init(this) }
-            // 机型库缺失时所有飞机都会画红点，启动时留一条日志便于对账
+            // 机型库缺失时地图上只剩通用剪影，启动时留一条日志便于对账
             android.util.Log.i("AircraftDb", "loaded=${AircraftDb.available}")
+            // 航司库（assets/airlines.bin，由 tools/build_airline_db.py 生成）也就几千条，
+            // 和机型库一起在后台解析完；解析之前航司一律显示"未收录"，不会给出错的名字
+            runCatching { AirlineDb.init(this) }
+            android.util.Log.i("AirlineDb", "loaded=${AirlineDb.available}")
+            // 机型图标图集（assets/aircraft_sprites.png）：几百 KB 的位图，也放后台，
+            // 解析完之前地图退回矢量剪影，不会白屏
+            runCatching { AircraftSprites.init(this) }
+            android.util.Log.i("AircraftSprites", "loaded=${AircraftSprites.available}")
         }.apply { isDaemon = true; name = "aircraft-db" }.start()
     }
 }

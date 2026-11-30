@@ -6,22 +6,37 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import cn.pokebox.droidsdr.core.AircraftClass
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
- * 按机型大类生成**实心俯视剪影**，机头朝上（-y 方向），[s] 是半翼展。
+ * 一型飞机的剪影。
  *
- * 观感对齐 Flightradar24：整块实心、机头圆钝、后掠翼、尾部小翼，白色只做一圈
- * 极细的外描边用来和地图分离。发动机是压在翼前缘上的圆角短舱 —— 双发两根、
- * 四发四根、轻型机在机头 —— 这正是"一眼看出单发还是双发"的关键。
- *
- * 早前的两版都失败了：细笔画轮廓在浅色地图上和路网糊成一片；粗笔画拼装虽然有
- * 形，但接缝多、整体松，用户评价"还是太细太丑"。实心剪影的问题是
- * **面积大、颜色连续**，缩到 20 px 也不会散架。
- *
- * 所有子形状最后 union 成一个 Path：调用方只要先描白边再填色，就能得到
- * "白边只露在外圈"的效果，不会出现部件之间互相盖白缝。
+ * [main] 是实心本体；[soft] 是需要半透明叠上去的部分，目前只有直升机的旋翼：
+ * 旋翼与机身用同一个实心色时，四片桨叶会盖住机身、整体读成一个星号；
+ * 分成两层后机身压在上面、旋翼退成背景，形状才成立。
  */
-internal fun aircraftGlyph(cls: AircraftClass?, s: Float): Path = when (cls) {
+internal class AircraftGlyph(val main: Path, val soft: Path? = null)
+
+/** 旋翼/桨叶叠加时的透明度。地图与雷达两处绘制共用。 */
+internal const val GLYPH_SOFT_ALPHA = 0.45f
+
+/**
+ * 按机型大类生成实心俯视剪影，机头朝上（-y 方向），[s] 是半翼展。
+ *
+ * 用实心而不是描边：底图是浅色路网，细笔画轮廓会糊在里面看不清；实心剪影
+ * 面积大、颜色连续，缩到 20 px 也不散架。白色只做一圈极细的外描边用于分离。
+ * 发动机画成压在翼前缘上的圆角短舱（双发两根、四发四根、轻型机在机头），
+ * 这是小尺寸下分辨"单发还是双发"的主要线索。
+ */
+internal fun aircraftGlyph(cls: AircraftClass?, s: Float): AircraftGlyph = when (cls) {
+    AircraftClass.HELICOPTER -> helicopter(s)
+    else -> AircraftGlyph(solidPath(cls, s))
+}
+
+/** 除直升机外的单层剪影。所有子形状 union 成一个 Path，先描白边再填色不会露出白缝。 */
+private fun solidPath(cls: AircraftClass?, s: Float): Path = when (cls) {
     // 宽体：翼展略有富余、机身更粗、发动机更大 —— 和窄体的区别主要在这里
     AircraftClass.WIDE -> airliner(
         s, span = 1.10f, stabSpan = 0.43f,
@@ -63,10 +78,34 @@ internal fun aircraftGlyph(cls: AircraftClass?, s: Float): Path = when (cls) {
         noseEngine = 0.18f,
     )
 
-    AircraftClass.HELICOPTER -> helicopter(s)
+    // 滑翔机：翼展极长、弦长很窄、机身细，尾部是 T 型平尾，没有发动机短舱
+    AircraftClass.GLIDER -> airliner(
+        s, span = 1.18f, stabSpan = 0.22f,
+        leRoot = -0.10f, leTip = -0.06f, chordRoot = 0.24f, chordTip = 0.11f,
+        stabLe = 0.84f, stabChord = 0.10f,
+        noseY = -0.98f, tailY = 1.00f,
+        fuseFwd = 0.038f, fuseAft = 0.026f, tailHalf = 0.010f,
+        engines = emptyList(),
+    )
+
+    // 无人机：平直长翼 + 粗机头（光电球）+ 细尾撑，看不出座舱段
+    AircraftClass.UAV -> airliner(
+        s, span = 1.10f, stabSpan = 0.26f,
+        leRoot = -0.16f, leTip = -0.14f, chordRoot = 0.22f, chordTip = 0.12f,
+        stabLe = 0.76f, stabChord = 0.10f,
+        noseY = -0.90f, tailY = 0.98f,
+        fuseFwd = 0.062f, fuseAft = 0.034f, tailHalf = 0.012f,
+        engines = emptyList(),
+        noseEngine = 0.22f,
+    )
+
+    AircraftClass.BALLOON -> balloon(s)
+    AircraftClass.GROUND -> groundVehicle(s)
+
     AircraftClass.FIGHTER -> fighter(s)
 
-    AircraftClass.NARROW, null -> airliner(
+    // NARROW 与 null（类别、机型都不知道）都画通用客机；直升机在上面单独走
+    else -> airliner(
         s, span = 1.00f, stabSpan = 0.40f,
         leRoot = -0.30f, leTip = 0.10f, chordRoot = 0.46f, chordTip = 0.20f,
         stabLe = 0.52f, stabChord = 0.14f,
@@ -164,56 +203,125 @@ private fun airliner(
 }
 
 /**
- * 直升机：水滴形机身 + 贯穿的主旋翼横杆 + 笔直尾梁 + 尾梁末端的小尾桨。
+ * 直升机：细机身 + 细尾梁 + 十字尾桨 + 滑橇（实心），四片宽桨叶单独一层半透明。
  *
- * 机身必须比固定翼明显粗，主旋翼必须比机翼细一倍 —— 否则侧面看是"十字"，
- * 和固定翼分不开。
+ * 桨叶根部宽度约为旋翼半径的 1/8：再窄就会被读成固定翼的机翼；而四片宽桨叶
+ * 与机身同色时又会盖住机身、整体变成星号，所以旋翼放进 [AircraftGlyph.soft]，
+ * 让机身压在上面。
  */
-private fun helicopter(s: Float): Path {
+private fun helicopter(s: Float): AircraftGlyph {
+    // 机身：细长、机头收尖
     val bodyRight = floatArrayOf(
-        0f, -0.66f,
-        0.052f, -0.60f,
-        0.078f, -0.40f,
-        0.084f, -0.10f,
-        0.072f, 0.18f,
-        0.048f, 0.40f,
-        0.026f, 0.56f,
-        0f, 0.62f,
+        0f, -0.56f,
+        0.040f, -0.52f,
+        0.078f, -0.36f,
+        0.092f, -0.06f,
+        0.086f, 0.20f,
+        0.052f, 0.40f,
+        0.026f, 0.54f,
+        0f, 0.60f,
     )
-    // 主旋翼：两端略收的细长横杆
-    val rotor = floatArrayOf(
-        0f, -0.345f,
-        -0.94f, -0.38f,
-        -1f, -0.30f,
-        -0.94f, -0.22f,
-        0f, -0.255f,
-        0.94f, -0.22f,
-        1f, -0.30f,
-        0.94f, -0.38f,
-    )
-    // 尾梁：从机身尾部笔直向后，略微收细
-    val boom = floatArrayOf(
-        0.030f, 0.42f,
-        0.026f, 0.90f,
-        0f, 0.96f,
-        -0.026f, 0.90f,
-        -0.030f, 0.42f,
-    )
-    // 尾桨：尾梁末端的一根小横杆，两端收尖
-    val tailRotor = floatArrayOf(
-        -0.30f, 0.870f,
-        -0.24f, 0.840f,
-        0.24f, 0.840f,
-        0.30f, 0.870f,
-        0.24f, 0.900f,
-        -0.24f, 0.900f,
-    )
+    var body = mirrored(bodyRight, s)
 
-    var p = mirrored(bodyRight, s)
-    p = union(p, ring(rotor, s))
-    p = union(p, ring(boom, s))
-    p = union(p, ring(tailRotor, s))
-    return p
+    // 尾梁：细长一条，末端略收
+    body = union(body, bar(-0.020f, 0.50f, 0.020f, 0.95f, s))
+    // 尾桨：末端一个十字（两片短桨），俯视能看出是尾桨而不是尾翼
+    body = union(body, bar(-0.070f, 0.985f, 0.070f, 1.005f, s))
+    body = union(body, bar(-0.012f, 0.940f, 0.012f, 1.050f, s))
+
+    // 滑橇：机身两侧各一根，再加一根横撑连回机身
+    for (side in floatArrayOf(1f, -1f)) {
+        val x = side * 0.135f
+        body = union(body, bar(x - 0.016f, -0.28f, x + 0.016f, 0.30f, s))
+    }
+    body = union(body, bar(-0.150f, -0.01f, 0.150f, 0.03f, s))
+
+    // 旋翼：四片宽桨叶 + 旋翼轴，作为半透明层
+    var rotor = blade(45f, root = 0.02f, len = 0.82f, wRoot = 0.105f, wTip = 0.040f, s = s)
+    for (deg in floatArrayOf(135f, 225f, 315f)) {
+        rotor = union(rotor, blade(deg, root = 0.02f, len = 0.82f, wRoot = 0.105f, wTip = 0.040f, s = s))
+    }
+    rotor = union(rotor, disc(0f, -0.04f, 0.070f, s))
+
+    return AircraftGlyph(main = body, soft = rotor)
+}
+
+/** 轻于空气（飞艇/热气球）：一个球体 + 底部吊舱的小尾巴。 */
+private fun balloon(s: Float): Path {
+    val p = disc(0f, -0.08f, 0.62f, s)
+    // 吊舱画成很短的一小截，太长会像机翼
+    val basket = Path().apply {
+        addRoundRect(
+            RoundRect(
+                Rect(-0.055f * s, 0.52f * s, 0.055f * s, 0.78f * s),
+                CornerRadius(0.05f * s, 0.05f * s),
+            )
+        )
+    }
+    return union(p, basket)
+}
+
+/** 地面车辆：机场里的引导车、消防车也会广播 ADS-B，画成一辆带驾驶室的卡车。 */
+private fun groundVehicle(s: Float): Path {
+    // 车厢
+    val box = Path().apply {
+        addRoundRect(
+            RoundRect(
+                Rect(-0.22f * s, -0.10f * s, 0.22f * s, 0.50f * s),
+                CornerRadius(0.04f * s, 0.04f * s),
+            )
+        )
+    }
+    // 驾驶室：比车厢窄一点、靠车头
+    val cab = Path().apply {
+        addRoundRect(
+            RoundRect(
+                Rect(-0.19f * s, -0.48f * s, 0.19f * s, -0.12f * s),
+                CornerRadius(0.07f * s, 0.07f * s),
+            )
+        )
+    }
+    return union(box, cab)
+}
+
+/** 圆形（局部坐标，[r] 已归一化到与 s 同一量纲）。 */
+private fun disc(cx: Float, cy: Float, r: Float, s: Float): Path = Path().apply {
+    addOval(Rect((cx - r) * s, (cy - r) * s, (cx + r) * s, (cy + r) * s))
+}
+
+/** 轴对齐的圆角长条，用于尾梁与滑橇。 */
+private fun bar(x0: Float, y0: Float, x1: Float, y1: Float, s: Float): Path {
+    val r = minOf(abs(x1 - x0), abs(y1 - y0)) * 0.5f
+    return Path().apply {
+        addRoundRect(
+            RoundRect(
+                Rect(x0 * s, y0 * s, x1 * s, y1 * s),
+                CornerRadius(r * s, r * s),
+            )
+        )
+    }
+}
+
+/**
+ * 一片桨叶：从 [root] 处的旋翼轴沿 [deg] 方向伸到 [len]，根部宽、尖部窄。
+ * 四片叠起来就是直升机的旋翼盘。
+ */
+private fun blade(deg: Float, root: Float, len: Float, wRoot: Float, wTip: Float, s: Float): Path {
+    val a = Math.toRadians(deg.toDouble())
+    val ux = cos(a).toFloat()
+    val uy = sin(a).toFloat()
+    val px = -uy                      // 桨叶的横向单位向量
+    val py = ux
+    fun x(r: Float, w: Float) = (ux * r + px * w) * s
+    fun y(r: Float, w: Float) = (uy * r + py * w) * s
+
+    return Path().apply {
+        moveTo(x(root, -wRoot), y(root, -wRoot))
+        lineTo(x(len, -wTip), y(len, -wTip))
+        lineTo(x(len, wTip), y(len, wTip))
+        lineTo(x(root, wRoot), y(root, wRoot))
+        close()
+    }
 }
 
 /** 战斗机：细长机身 + 大后掠三角翼 + 小平尾。 */
@@ -249,15 +357,6 @@ private fun mirrored(half: FloatArray, s: Float): Path {
     p.moveTo(half[0] * s, half[1] * s)
     for (i in 1 until n) p.lineTo(half[2 * i] * s, half[2 * i + 1] * s)
     for (i in n - 2 downTo 1) p.lineTo(-half[2 * i] * s, half[2 * i + 1] * s)
-    p.close()
-    return p
-}
-
-/** 已经左右对称的闭合轮廓（点按顺序整圈给出）。 */
-private fun ring(pts: FloatArray, s: Float): Path {
-    val p = Path()
-    p.moveTo(pts[0] * s, pts[1] * s)
-    for (i in 1 until pts.size / 2) p.lineTo(pts[2 * i] * s, pts[2 * i + 1] * s)
     p.close()
     return p
 }

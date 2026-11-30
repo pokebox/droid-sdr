@@ -33,7 +33,8 @@ internal fun MapSurface(
     imperial: Boolean = false,
     onBearingChange: (Float) -> Unit = {},
     labelExclusions: List<Rect> = emptyList(),
-    onHandle: (MapHandle?) -> Unit = {}
+    onHandle: (MapHandle?) -> Unit = {},
+    coverage: RadarCoverage? = null
 ) {
     MapSurfaceCore(
         container = AmapMapContainer,
@@ -47,6 +48,7 @@ internal fun MapSurface(
         onBearingChange = onBearingChange,
         labelExclusions = labelExclusions,
         onHandle = onHandle,
+        coverage = coverage,
         // 高德底图是 GCJ-02，叠加层的坐标必须先转过去
         xform = { la, lo -> ChinaCoord.wgs84ToGcj02(la, lo).let { LatLon(it.lat, it.lon) } }
     )

@@ -20,7 +20,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeJoin
@@ -37,8 +39,11 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import cn.pokebox.droidsdr.core.AircraftClass
+import cn.pokebox.droidsdr.core.AircraftSprites
 import cn.pokebox.droidsdr.core.AircraftTypes
 import cn.pokebox.droidsdr.core.Airline
 import cn.pokebox.droidsdr.core.AdsbState
@@ -47,6 +52,7 @@ import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.core.TrailPoint
 import cn.pokebox.droidsdr.ui.panel.AircraftInfoCard
+import cn.pokebox.droidsdr.ui.panel.GLYPH_SOFT_ALPHA
 import cn.pokebox.droidsdr.ui.panel.aircraftGlyph
 import cn.pokebox.droidsdr.ui.panel.rememberDeviceHeading
 import cn.pokebox.droidsdr.ui.map.LocalProjector
@@ -296,7 +302,14 @@ internal fun MapSurfaceCore(
     /** WGS-84 → 本底图坐标系。高德传 GCJ-02 转换，网格版恒等。 */
     xform: (Double, Double) -> LatLon = { la, lo -> LatLon(la, lo) },
     /** 底图就绪后交出控制句柄，供页面层做"回北/定位"这类相机操作。 */
-    onHandle: (MapHandle?) -> Unit = {}
+    onHandle: (MapHandle?) -> Unit = {},
+    /**
+     * 天线覆盖范围累积器。null = 不画这一层。
+     *
+     * 层级固定在**底图之上、距离圈/航迹/飞机之下**：它是背景信息，
+     * 任何前景元素都必须压在它上面。
+     */
+    coverage: RadarCoverage? = null
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
@@ -447,6 +460,14 @@ internal fun MapSurfaceCore(
             fun onScreen(o: Offset, margin: Float = 80f): Boolean =
                 o.x > -margin && o.y > -margin && o.x < w + margin && o.y < h + margin
 
+            // ---- 天线覆盖范围 ----
+            // 整层最底：它是背景信息，距离圈、航迹、飞机都必须压在它上面。
+            // 透明度压得很低（面 12%），保证底图的路网/地名还能看清。
+            if (coverage != null && me != null && meGcj != null) {
+                coverage.revision   // 数据更新时让这一帧重画
+                drawRadarCoverage(projector, me, meGcj, coverage, xform)
+            }
+
             // ---- 定位精度圈 ----
             // 画在距离圆下面。网络定位常在 50–500 m，肉眼看就是"人站在马路这边，
             // 标记飘到马路对面"——把不确定范围画出来，用户才知道那是定位源的问题。
@@ -500,26 +521,30 @@ internal fun MapSurfaceCore(
                 val alpha = a.fadeAlpha(now)
                 val color = mapAltitudeColor(a.altitudeFt)
                 val track = a.trackDeg
+                // 类别、机型都查不到：红点。明确表示"不知道是什么"，不画一个猜出来的形状。
                 val cls = a.iconClass
                 val glyph = cls?.let { glyphs[it] }
                 if (cls == null) {
-                    // 机型未知：红点。宁可明确表示"不知道是什么"，也不假装成某种飞机。
-                    // 画得比"有型号没航迹"的圆点大一圈并带白边 —— 否则在密集地名里根本看不见。
                     drawCircle(MapHalo.copy(alpha = alpha), unknownPx + 1.6.dp.toPx(), o)
                     drawCircle(UnknownDot.copy(alpha = alpha), unknownPx, o)
-                } else if (track != null && glyph != null) {
-                    withTransform({
-                        translate(o.x, o.y)
-                        rotate(screenRotationDeg(track, bearing), Offset.Zero)
-                        scale(planePx, planePx, Offset.Zero)
-                    }) {
-                        // 整块剪影先描一圈白边，再用彩色填满：白边只露出外面一半，
-                        // 不会在机身和机翼的接缝处留下白缝（逐部件交替画才会有那种缝）
-                        drawPath(
-                            glyph, MapHalo.copy(alpha = alpha),
-                            style = Stroke(0.16f, join = StrokeJoin.Round)
-                        )
-                        drawPath(glyph, color.copy(alpha = alpha))
+                } else if (track != null) {
+                    val sprite = AircraftSprites.of(cls)
+                    if (sprite != null) {
+                        drawAircraftSprite(o, track, bearing, sprite, color, alpha, planePx)
+                    } else if (glyph != null) {
+                        // 图集还在后台解析（启动最初几百毫秒）：退回矢量剪影，不空着
+                        withTransform({
+                            translate(o.x, o.y)
+                            rotate(screenRotationDeg(track, bearing), Offset.Zero)
+                            scale(planePx, planePx, Offset.Zero)
+                        }) {
+                            glyph.soft?.let { drawPath(it, color.copy(alpha = alpha * GLYPH_SOFT_ALPHA)) }
+                            drawPath(
+                                glyph.main, MapHalo.copy(alpha = alpha),
+                                style = Stroke(0.16f, join = StrokeJoin.Round)
+                            )
+                            drawPath(glyph.main, color.copy(alpha = alpha))
+                        }
                     }
                 } else {
                     // 有型号但没航迹：画圆点。机头朝上的飞机形状会被读成"正在往北飞"
@@ -595,6 +620,9 @@ internal fun MapSurfaceCore(
  *
  * 没有内嵌航司 logo（商标 + 体积都不划算），用品牌色 + 二字码代替 —— 一眼能认出
  * 是哪家，也不依赖网络。字号按徽章高度定，保证在任何 dpi 下都塞得进去。
+ *
+ * 只有内置的中文常用航司才有二字码和品牌色；从三字码库查出来的条目两者都没有，
+ * 直接不画 —— 编一个错的二字码比不画更糟。
  */
 private fun DrawScope.drawAirlineBadge(
     anchor: Offset,
@@ -603,7 +631,8 @@ private fun DrawScope.drawAirlineBadge(
     textMeasurer: TextMeasurer,
     alpha: Float
 ) {
-    val label = airline.iata
+    val label = airline.iata ?: return
+    val brand = airline.color?.let { Color(it) } ?: return
     val fontPx = planePx * 0.52f
     val laid = textMeasurer.measure(
         label,
@@ -618,7 +647,7 @@ private fun DrawScope.drawAirlineBadge(
 
     val rect = androidx.compose.ui.geometry.Rect(left, top, left + w, top + h)
     drawRoundRect(
-        color = Color(airline.color).copy(alpha = alpha),
+        color = brand.copy(alpha = alpha),
         topLeft = rect.topLeft,
         size = rect.size,
         cornerRadius = CornerRadius(h * 0.25f)
@@ -832,9 +861,83 @@ private fun circleHitsScreen(c: Offset, rPx: Float, w: Float, h: Float): Boolean
 }
 
 /**
- * 定位精度圈：把 [accuracyM] 画成一个半透明圆，表示"我"可能落在这个范围内。
+ * 天线覆盖范围：**面（方位扇形）+ 线（到我 → 每架飞机）+ 点（采样位置）**。
  *
- * 半径按经度方向换算像素。精度圈只有几十米到几百米，投影的非线性在这个尺度上
+ * 面按 2° 方位格画，半径取该方向收到过的最远距离 —— 有缺口就是缺口，
+ * 不做插值补齐，否则会把"这个方向收不到"画成"能收到"。
+ *
+ * 颜色用紫罗兰：高度色已经占了绿/橙/蓝，再用一个相近的色系，用户会以为
+ * 覆盖图是航迹的一部分。
+ */
+private val CoverageInk = Color(0xFF7E57C2)
+
+private fun DrawScope.drawRadarCoverage(
+    projector: LocalProjector,
+    me: LatLon,
+    meGcj: LatLon,
+    cov: RadarCoverage,
+    xform: (Double, Double) -> LatLon
+) {
+    val origin = projector.toScreen(meGcj.lat, meGcj.lon)
+
+    fun at(bearing: Float, km: Float): Offset {
+        val p = destination(me.lat, me.lon, bearing, km)
+        val g = xform(p.lat, p.lon)
+        return projector.toScreen(g.lat, g.lon)
+    }
+
+    // ---- 面 ----
+    val fan = Path()
+    val edge = Path()
+    var any = false
+    var penDown = false
+    for (i in 0 until RadarCoverage.BINS) {
+        val km = cov.binAt(i)
+        if (km <= 0f) {
+            // 这个方位没数据：断开边界线，不要跨过缺口连一条假边
+            penDown = false
+            continue
+        }
+        any = true
+        val center = i * RadarCoverage.BIN_DEG
+        // 相邻格各向外多画 0.4°：两个扇形在边界处重叠，不会露出底图发丝缝
+        val half = RadarCoverage.BIN_DEG * 0.5f + 0.4f
+        val far = at(center, km)
+        val a = at(center - half, km)
+        val b = at(center + half, km)
+        fan.moveTo(origin.x, origin.y)
+        fan.lineTo(a.x, a.y)
+        fan.lineTo(b.x, b.y)
+        fan.close()
+
+        if (penDown) edge.lineTo(far.x, far.y) else { edge.moveTo(far.x, far.y); penDown = true }
+    }
+    if (any) {
+        drawPath(fan, CoverageInk.copy(alpha = 0.18f))
+        // 外边界：没有它，几个方向的扇形在浅色底图上分不出"到哪儿为止"
+        drawPath(
+            edge, CoverageInk.copy(alpha = 0.55f),
+            style = Stroke(width = 1.4.dp.toPx(), join = StrokeJoin.Round)
+        )
+    }
+
+    // ---- 线与点 ----
+    // 一次遍历同时画，避免为了 800 个采样点再走两遍
+    val spokeColor = CoverageInk.copy(alpha = 0.34f)
+    val dotColor = CoverageInk.copy(alpha = 0.55f)
+    val stroke = 0.7.dp.toPx()
+    val dotR = 1.1.dp.toPx()
+    for (s in cov.samples()) {
+        val p = at(s.bearing, s.distanceKm)
+        drawLine(spokeColor, origin, p, strokeWidth = stroke)
+        drawCircle(dotColor, dotR, p)
+    }
+}
+
+/**
+ * 定位精度圈：把"我"的不确定范围画出来。
+ *
+ * 用经度方向的像素/度换算半径，纬度方向的差异在几十米的尺度上
  * 可以忽略，不需要像距离圆那样做方位角采样。
  */
 private fun DrawScope.drawAccuracyRing(
@@ -850,6 +953,51 @@ private fun DrawScope.drawAccuracyRing(
     val o = projector.toScreen(centerGcj.lat, centerGcj.lon)
     drawCircle(MapInk.copy(alpha = 0.12f), rPx, o)
     drawCircle(MapInk.copy(alpha = 0.35f), rPx, o, style = Stroke(width = 1.dp.toPx()))
+}
+
+/**
+ * 画一架飞机的位图图标（每类一张，取自 assets/aircraft_sprites.png）。
+ *
+ * 染色用 SrcIn：只替换 RGB、保留 alpha，直升机那圈半透明旋翼因此自然变淡，
+ * 高度色不会把旋翼涂成实心。
+ *
+ * 白边用"同一张图放大 12% 画白"实现 —— 位图没法像 Path 那样 stroke；
+ * 浅色底图上没有这层，深蓝色的目标会糊进路网里。
+ */
+private fun DrawScope.drawAircraftSprite(
+    anchor: Offset,
+    trackDeg: Float,
+    mapBearing: Float,
+    sprite: AircraftSprites.Sprite,
+    color: Color,
+    alpha: Float,
+    halfSpanPx: Float
+) {
+    val side = (halfSpanPx * 2f * sprite.scale).roundToInt().coerceAtLeast(6)
+    val dst = IntSize(side, side)
+    val half = side / 2
+    withTransform({
+        translate(anchor.x, anchor.y)
+        rotate(screenRotationDeg(trackDeg, mapBearing), Offset.Zero)
+    }) {
+        val halo = (side * 1.12f).roundToInt()
+        drawImage(
+            image = sprite.image,
+            srcOffset = sprite.src,
+            srcSize = sprite.size,
+            dstOffset = IntOffset(-halo / 2, -halo / 2),
+            dstSize = IntSize(halo, halo),
+            colorFilter = ColorFilter.tint(MapHalo.copy(alpha = alpha), BlendMode.SrcIn)
+        )
+        drawImage(
+            image = sprite.image,
+            srcOffset = sprite.src,
+            srcSize = sprite.size,
+            dstOffset = IntOffset(-half, -half),
+            dstSize = dst,
+            colorFilter = ColorFilter.tint(color.copy(alpha = alpha), BlendMode.SrcIn)
+        )
+    }
 }
 
 /** 选中飞机的数据气泡。贴近顶边时翻到飞机下方，避免被标题栏切掉。 */

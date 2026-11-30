@@ -78,6 +78,7 @@ import cn.pokebox.droidsdr.ui.panel.BookmarkPanel
 import androidx.compose.runtime.saveable.rememberSaveable
 import cn.pokebox.droidsdr.ui.panel.AdsbMapOverlay
 import cn.pokebox.droidsdr.ui.panel.LocalOpenAdsbMap
+import cn.pokebox.droidsdr.ui.map.RadarCoverage
 import cn.pokebox.droidsdr.ui.panel.MixerScreen
 import cn.pokebox.droidsdr.ui.panel.PocsagPanel
 import cn.pokebox.droidsdr.ui.panel.AdsbPanel
@@ -136,6 +137,14 @@ fun SdrApp(controller: SdrController) {
     var tab by remember { mutableIntStateOf(0) }
     var showAdsbMap by rememberSaveable { mutableStateOf(false) }
     val adsbState by controller.adsb.state.collectAsStateWithLifecycle()
+
+    // 天线覆盖范围挂在页面级而不是地图里：进出地图不丢已经积累的边界，
+    // 关闭地图后仍在继续累计 —— 观察一小时再打开，看到的是一小时的覆盖。
+    val coverage = remember { RadarCoverage() }
+    var coverageOn by remember { mutableStateOf(false) }
+    LaunchedEffect(adsbState, coverageOn) {
+        if (coverageOn) coverage.ingest(adsbState.aircraft)
+    }
 
     val wide = useWideLayout()
 
@@ -204,7 +213,10 @@ fun SdrApp(controller: SdrController) {
                     adsb = adsbState,
                     imperial = imperial,
                     onToggleUnits = { controller.setImperialUnits(!imperial) },
-                    onDismiss = { showAdsbMap = false }
+                    onDismiss = { showAdsbMap = false },
+                    coverage = coverage,
+                    coverageOn = coverageOn,
+                    onToggleCoverage = { coverageOn = !coverageOn }
                 )
             }
             }

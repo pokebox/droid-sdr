@@ -96,6 +96,9 @@ fun AircraftInfoCard(
         // 文案统一由 AircraftTypes 生成，主界面详情抽屉用的是同一份。
         CardRow("航空公司", AircraftTypes.airlineLabel(aircraft))
         CardRow("机型", AircraftTypes.typeLabel(aircraft))
+        // 呼号即注册号时补一行：否则"航空公司 —"看着像数据缺失，其实是这架机没报航司
+        aircraft.registration?.let { CardRow("注册号", it) }
+        CardRow("类别", aircraft.kindLabel)
         CardRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
         CardRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
         CardRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")

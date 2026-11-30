@@ -7,7 +7,8 @@ import android.content.Context
  *
  * ADS-B 报文里**没有**机型字段（TC1-4 只带呼号，TC31 也不带型号），真实航班应用都是
  * 拿 ICAO 地址查库。数据来自 tar1090-db，由 `tools/build_aircraft_db.py` 转成紧凑二进制
- * 放进 assets；库里没有的地址返回 null，界面据此画红点，而不是猜一个型号。
+ * 放进 assets；库里没有的地址返回 null，界面退化成通用固定翼剪影（或按 ADS-B 类别画），
+ * 而不是猜一个型号。
  *
  * 二进制布局见生成脚本头部注释。查表用二分，几十万条记录也就十几次比较。
  */

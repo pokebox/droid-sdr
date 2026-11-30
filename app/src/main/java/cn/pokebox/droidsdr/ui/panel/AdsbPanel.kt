@@ -59,7 +59,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -67,12 +69,15 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.AircraftClass
+import cn.pokebox.droidsdr.core.AircraftSprites
 import cn.pokebox.droidsdr.core.AircraftTypes
 import cn.pokebox.droidsdr.core.FADE_START_MS
 import cn.pokebox.droidsdr.core.AdsbEngine
@@ -357,11 +362,22 @@ private fun AircraftRow(
                 )
                 aircraft.category?.let {
                     Spacer(Modifier.width(6.dp))
-                    Text("· $it", style = t.caption, color = c.textHint, maxLines = 1)
+                    // 类别文案可能很长（"A7 旋翼机（直升机）"），窄屏上要能被压掉尾巴，
+                    // 否则会把距离那一列挤出屏幕
+                    Text(
+                        "· $it",
+                        style = t.caption,
+                        color = c.textHint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                 }
             }
             Text(
                 text = buildString {
+                    // 航司放最前：同一高度上有十几架目标时，"这是谁在飞"比海拔更有用
+                    aircraft.airlineInfo?.name?.let { append(it).append(" · ") }
                     append(Units.altitude(aircraft.altitudeFt, imperial))
                     aircraft.groundSpeedKt?.let { append(" · ").append(Units.speed(it, imperial)) }
                     aircraft.verticalRateFpm?.takeIf { it != 0 }?.let {
@@ -426,6 +442,8 @@ private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -
             // 是靠呼号前缀 + 离线机型库查出来的，主界面同样需要它们才知道"这是谁在飞"。
             DetailRow("航空公司", AircraftTypes.airlineLabel(aircraft))
             DetailRow("机型", AircraftTypes.typeLabel(aircraft))
+            aircraft.registration?.let { DetailRow("注册号", it) }
+            DetailRow("类别", aircraft.kindLabel)
             DetailRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
             DetailRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
             DetailRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
@@ -575,14 +593,38 @@ private fun RadarView(
                         val track = a.trackDeg
                         if (cls == null) {
                             drawCircle(RadarUnknownDot.copy(alpha = alpha), 2.5.dp.toPx(), Offset(x, y))
-                        } else if (track != null && glyph != null) {
-                            withTransform({
-                                translate(x, y)
-                                rotate(track, Offset.Zero)
-                                scale(planeSize, planeSize, Offset.Zero)
-                            }) {
-                                // 雷达底色是深色，不需要白边，实心剪影直接填
-                                drawPath(glyph, color.copy(alpha = alpha))
+                        } else if (track != null) {
+                            val sprite = AircraftSprites.of(cls)
+                            if (sprite != null) {
+                                val side = (planeSize * 2f * sprite.scale).roundToInt().coerceAtLeast(4)
+                                withTransform({
+                                    translate(x, y)
+                                    rotate(track, Offset.Zero)
+                                }) {
+                                    // 雷达底色是深色，不需要白边
+                                    drawImage(
+                                        image = sprite.image,
+                                        srcOffset = sprite.src,
+                                        srcSize = sprite.size,
+                                        dstOffset = IntOffset(-side / 2, -side / 2),
+                                        dstSize = IntSize(side, side),
+                                        colorFilter = ColorFilter.tint(
+                                            color.copy(alpha = alpha), BlendMode.SrcIn
+                                        )
+                                    )
+                                }
+                            } else if (glyph != null) {
+                                withTransform({
+                                    translate(x, y)
+                                    rotate(track, Offset.Zero)
+                                    scale(planeSize, planeSize, Offset.Zero)
+                                }) {
+                                    // 图集没加载完时退回矢量剪影
+                                    glyph.soft?.let {
+                                        drawPath(it, color.copy(alpha = alpha * GLYPH_SOFT_ALPHA))
+                                    }
+                                    drawPath(glyph.main, color.copy(alpha = alpha))
+                                }
                             }
                         } else {
                             drawCircle(color.copy(alpha = alpha), 2.5.dp.toPx(), Offset(x, y))

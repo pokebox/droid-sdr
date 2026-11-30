@@ -91,55 +91,19 @@ object AdsbDecoder {
             )
         }
         val callsign = sb.toString().trim()
-        // TC 1-4 之间的区别是"最小/最大"机型档位，配合 CA 才是完整类别
+        // 类别在 ME 的第 6-8 位（报文第 38-40 位，1 起算）。注意**不是**
+        // DF 头的 CA 字段 —— 那是应答机能力（多为 5 = Level 2+），拿它当类别
+        // 会让所有飞机都被认成"重型"，直升机也不例外。
+        val tc = bits(b, 32, 5)
+        val cat = EmitterCategory.code(tc, bits(b, 37, 3))
+        val code = EmitterCategory.codeLabel(cat)
+        val text = EmitterCategory.label(cat)
         return AdsbUpdate(
             icao = icao,
             callsign = callsign.ifBlank { null },
-            category = categoryText(bits(b, 32, 5), bits(b, 5, 3))
+            category = if (text == null) null else if (code == null) text else "$code $text",
+            emitterCat = cat
         )
-    }
-
-    /**
-     * 机型类别。表来自 ICAO Annex 10 的 Emitter Category，按 TC 分档：
-     * TC=4 是最轻的一档（<7000 kg），TC=1 是最重的一档。
-     */
-    private fun categoryText(tc: Int, ca: Int): String? {
-        if (ca == 0) return null
-        return when (tc) {
-            4 -> when (ca) {
-                1 -> "轻型"
-                2 -> "小型"
-                3 -> "大型"
-                4 -> "高尾流"
-                5 -> "重型"
-                6 -> "高性能"
-                7 -> "旋翼机"
-                else -> null
-            }
-            3 -> when (ca) {
-                1 -> "小型"
-                2 -> "大型"
-                3 -> "高尾流"
-                4 -> "重型"
-                5 -> "高性能"
-                6 -> "旋翼机"
-                else -> null
-            }
-            2 -> when (ca) {
-                1 -> "大型"
-                2 -> "高尾流"
-                3 -> "重型"
-                4 -> "高性能"
-                else -> null
-            }
-            1 -> when (ca) {
-                1 -> "高尾流"
-                2 -> "重型"
-                3 -> "高性能"
-                else -> null
-            }
-            else -> null
-        }
     }
 
     // ---------------------------------------------------------------- 位置

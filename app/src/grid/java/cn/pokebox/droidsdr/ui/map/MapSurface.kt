@@ -58,7 +58,8 @@ internal fun MapSurface(
     imperial: Boolean = false,
     onBearingChange: (Float) -> Unit = {},
     labelExclusions: List<Rect> = emptyList(),
-    onHandle: (MapHandle?) -> Unit = {}
+    onHandle: (MapHandle?) -> Unit = {},
+    coverage: RadarCoverage? = null
 ) {
     MapSurfaceCore(
         container = GridMapContainer,
@@ -71,7 +72,8 @@ internal fun MapSurface(
         imperial = imperial,
         onBearingChange = onBearingChange,
         labelExclusions = labelExclusions,
-        onHandle = onHandle
+        onHandle = onHandle,
+        coverage = coverage
         // 网格底图与 ADS-B 同为 WGS-84，不需要坐标转换
     )
 }

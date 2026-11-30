@@ -17,6 +17,14 @@ class AdsbDecoderTest {
     /** KLM1023 的识别报文。 */
     private val IDENT = "8D4840D6202CC371C32CE0576098"
 
+    /**
+     * 直升机识别报文：TC=4、类别 A7（旋翼机）、呼号 CHC99（中信海直）。
+     *
+     * 这一帧的 DF 头 CA 是 5（应答机能力 Level 2+），与类别无关；类别只在
+     * ME 的第 6-8 位，两者不能混用。
+     */
+    private val HELI_IDENT = "8D7820DF270C80F9E40000C024D3"
+
     /** 同一架飞机的奇偶位置报文（even / odd）。 */
     private val POS_EVEN = "8D40621D58C382D690C8AC2863A7"
     private val POS_ODD = "8D40621D58C386435CC412692AD6"
@@ -53,6 +61,23 @@ class AdsbDecoderTest {
         val u = update(IDENT)
         assertEquals("KLM1023", u.callsign)
         assertEquals("4840D6", u.icao)
+    }
+
+    @Test
+    fun `identification without category leaves it unknown`() {
+        // 这帧的类别位是 000（未申报），不能拿 DF 头的 CA=5 顶上
+        val u = update(IDENT)
+        assertNull(u.category)
+        assertEquals(0, u.emitterCat)
+    }
+
+    @Test
+    fun `rotorcraft category is read from the ME field`() {
+        val u = update(HELI_IDENT)
+        assertEquals("CHC99", u.callsign)
+        assertEquals("7820DF", u.icao)
+        assertEquals(31, u.emitterCat)               // A7 = ((4-1)<<3)|7
+        assertEquals("A7 旋翼机（直升机）", u.category)
     }
 
     // ---------------------------------------------------------------- 位置

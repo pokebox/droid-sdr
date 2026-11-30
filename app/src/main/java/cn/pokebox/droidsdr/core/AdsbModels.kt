@@ -62,6 +62,8 @@ data class AdsbUpdate(
     val callsign: String? = null,
     /** 机型类别（TC 1-4 的 emitter category 文字）。 */
     val category: String? = null,
+    /** 类别编号（dump1090 编码，见 [EmitterCategory]）。0 = 未申报。 */
+    val emitterCat: Int = 0,
     val altitudeFt: Int? = null,
     val onGround: Boolean = false,
     val cpr: CprFrame? = null,
@@ -87,6 +89,8 @@ data class Aircraft(
     val icao: String,
     val callsign: String? = null,
     val category: String? = null,
+    /** 类别编号（dump1090 编码，见 [EmitterCategory]）。0 = 未申报。 */
+    val emitterCat: Int = 0,
     /** 机型代码（B738 等），来自离线机型库；库里没有就是 null。 */
     val typeCode: String? = null,
     /** 机型全称（离线库里的英文写法，如 "BOEING 737-800"）。 */
@@ -141,8 +145,26 @@ data class Aircraft(
     /** 航司完整信息（名称 + 二字码 + 品牌色），地图上的航司徽章用它。 */
     val airlineInfo: Airline? get() = AircraftTypes.airlineInfoOf(callsign)
 
-    /** 图标大类。机型未知时为 null —— 界面画红点。 */
-    val iconClass: AircraftClass? get() = AircraftTypes.classOf(typeCode)
+    /**
+     * 呼号本身就是注册号（M-SUNY、N500XX、B-72FP）时的注册号，否则 null。
+     * 这类目标没有任何航司信息，界面显示"注册号"而不是硬凑一个航空公司。
+     */
+    val registration: String? get() = AircraftTypes.registrationOf(callsign)
+
+    /** 图标大类。类别与机型都查不到时为 null —— 界面画红点，不猜形状。 */
+    val iconClass: AircraftClass?
+        get() = EmitterCategory.classOf(emitterCat) ?: AircraftTypes.classOf(typeCode)
+
+    /**
+     * 类型说明（"直升机""固定翼飞机""无人机"这类）。
+     *
+     * 先看 ADS-B 类别 —— 那是飞机自己广播的，比按机型代码猜可靠；
+     * 没有类别时退回机型代码的前缀推断；两者都没有就是"未识别"。
+     */
+    val kindLabel: String
+        get() = EmitterCategory.kind(emitterCat)
+            ?: AircraftTypes.kindOf(typeCode)
+            ?: "未识别"
 
     /**
      * 丢失信号后的不透明度：10 s 内保持 1，之后线性降到 60 s 时的 0。

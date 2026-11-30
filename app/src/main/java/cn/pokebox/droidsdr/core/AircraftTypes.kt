@@ -1,10 +1,33 @@
 package cn.pokebox.droidsdr.core
 
 /** 机型大类。只做图标能分辨的粒度 —— 图标上分不出 A320 和 B737 的差别。 */
-enum class AircraftClass { NARROW, WIDE, FOUR_ENGINE, TURBOPROP, HELICOPTER, LIGHT, FIGHTER }
+enum class AircraftClass {
+    NARROW, WIDE, FOUR_ENGINE, TURBOPROP, HELICOPTER, LIGHT, FIGHTER,
+    /** 滑翔机：翼展很长、机身极细，没有发动机短舱。 */
+    GLIDER,
+    /** 无人机：细长直翼或飞翼，看不出座舱段。 */
+    UAV,
+    /** 轻于空气：飞艇/热气球的俯视是个圆或椭圆。 */
+    BALLOON,
+    /** 地面车辆：机场里的引导车、消防车也在广播 ADS-B。 */
+    GROUND
+}
 
-/** 航空公司：中文名 + IATA 二字码 + 品牌色。二字码与颜色用来在地图上画航司徽章。 */
-class Airline(val name: String, val iata: String, val color: Long)
+/**
+ * 航空公司。
+ *
+ * [iata] 与 [color] 只对内置的中文常用航司有值（地图上那个二字码徽章要用）；
+ * 从离线三字码库查出来的条目没有 IATA 和品牌色，只显示名称，不画徽章 ——
+ * 宁可少一个色块，也不要给航司配一个错的颜色和二字码。
+ */
+class Airline(
+    val name: String,
+    val iata: String? = null,
+    val color: Long? = null,
+    /** 注册国家（英文，来自 ICAO 代码表）。内置条目为空。 */
+    val country: String? = null
+)
+
 
 /**
  * 呼号/机型代码 → 人读的名字与图标大类。
@@ -20,9 +43,10 @@ object AircraftTypes {
     /**
      * ICAO 三字呼号 → 航空公司。
      *
-     * 只收有把握的：宁可显示原始前缀，也不要把国航认成别家。国内主要航司 +
-     * 常见外航，覆盖日常 1090 MHz 上绝大多数目标。品牌色取各家主色的近似值，
-     * 只用于图标旁的小徽章，不做精确还原。
+     * 只收**有把握**的中文名：宁可显示原始的英文官方名，也不要把国航认成别家。
+     * 这张表只是"翻译层"，覆盖日常 1090 MHz 上最常见的航司；表里没有的由
+     * [AirlineDb]（ICAO Doc 8585 三字代码表）兜底给出官方英文名与国家。
+     * 品牌色取各家主色的近似值，只用于图标旁的小徽章，不做精确还原。
      */
     private val AIRLINES: Map<String, Airline> = mapOf(
         // 中国内地
@@ -31,23 +55,30 @@ object AircraftTypes {
         "CES" to Airline("中国东方航空", "MU", 0xFFDA1E28),
         "CHH" to Airline("海南航空", "HU", 0xFFD71920),
         "CSZ" to Airline("深圳航空", "ZH", 0xFFC8102E),
+        "CSH" to Airline("上海航空", "FM", 0xFFC8102E),
         "CQH" to Airline("春秋航空", "9C", 0xFF00954C),
         "CSC" to Airline("四川航空", "3U", 0xFFE2231A),
         "CDG" to Airline("山东航空", "SC", 0xFF1B5EAB),
         "CXA" to Airline("厦门航空", "MF", 0xFF1B75BB),
-        "CKG" to Airline("重庆航空", "OQ", 0xFFC8102E),
+        "CQN" to Airline("重庆航空", "OQ", 0xFFC8102E),
+        "CUA" to Airline("中国联合航空", "KN", 0xFFC8102E),
+        "CBJ" to Airline("首都航空", "JD", 0xFFC8102E),
+        "CDC" to Airline("长龙航空", "GJ", 0xFF00843D),
+        "CHB" to Airline("西部航空", "PN", 0xFFE4002B),
         "DKH" to Airline("吉祥航空", "HO", 0xFFE60012),
         "GCR" to Airline("天津航空", "GS", 0xFF0072BC),
         "HXA" to Airline("华夏航空", "G5", 0xFF00843D),
         "LKE" to Airline("祥鹏航空", "8L", 0xFFF39800),
-        "CQN" to Airline("昆明航空", "KY", 0xFF0066B3),
+        "KNA" to Airline("昆明航空", "KY", 0xFF0066B3),
         "OKA" to Airline("奥凯航空", "BK", 0xFFE4002B),
         "RLH" to Airline("瑞丽航空", "DR", 0xFF0093DD),
         "CUH" to Airline("乌鲁木齐航空", "UQ", 0xFF00843D),
         "CYZ" to Airline("中国邮政航空", "CF", 0xFF00703C),
         "CKK" to Airline("中国货运航空", "CK", 0xFF00539F),
-        "CSJ" to Airline("顺丰航空", "O3", 0xFF1A1A1A),
-        "CGO" to Airline("中国国际货运航空", "CA", 0xFFC8102E),
+        "CSS" to Airline("顺丰航空", "O3", 0xFF1A1A1A),
+        "CAO" to Airline("中国国际货运航空", "CA", 0xFFC8102E),
+        // 通用航空 / 直升机（呼号前缀同样是三字代码，只是没有 IATA 二字码）
+        "CHC" to Airline("中信海直（中国海洋直升机）"),
         // 港澳台
         "CPA" to Airline("国泰航空", "CX", 0xFF005D63),
         "CRK" to Airline("香港航空", "HX", 0xFFB31B1B),
@@ -59,7 +90,7 @@ object AircraftTypes {
         // 日韩
         "JAL" to Airline("日本航空", "JL", 0xFFB81C22),
         "ANA" to Airline("全日空", "NH", 0xFF13448F),
-        "APJ" to Airline("空之子航空", "7G", 0xFFF39800),
+        "APJ" to Airline("乐桃航空", "7G", 0xFFF39800),
         "KAL" to Airline("大韩航空", "KE", 0xFF0F4C9C),
         "AAR" to Airline("韩亚航空", "OZ", 0xFFC8102E),
         "JJA" to Airline("济州航空", "7C", 0xFFFF6E1F),
@@ -98,18 +129,59 @@ object AircraftTypes {
 
     fun airlineOf(callsign: String?): String? = airlineInfoOf(callsign)?.name
 
+    /**
+     * 内置中文表本体。只给测试用来和离线三字码库对账 —— 界面一律走
+     * [airlineInfoOf]，不要直接读这张表。
+     */
+    internal fun curated(): Map<String, Airline> = AIRLINES
+
+    /**
+     * 呼号 → 航司。
+     *
+     * 两级：内置中文表（有 IATA 与品牌色）→ 离线三字码库（官方英文名 + 国家）。
+     * 都没有返回 null，界面显示"XXX 未收录"。**不做任何推测性匹配**。
+     */
     fun airlineInfoOf(callsign: String?): Airline? {
         val code = airlineCodeOf(callsign) ?: return null
-        return AIRLINES[code]
+        AIRLINES[code]?.let { return it }
+        val e = AirlineDb.lookup(code) ?: return null
+        return Airline(name = e.name, country = e.country.ifBlank { null })
     }
 
     /** 呼号里的三字代码，表里没有时用来提示"这是哪家（未收录）"。 */
     fun airlineCodeOf(callsign: String?): String? {
         val cs = callsign?.trim()?.uppercase() ?: return null
         if (cs.length < 4) return null
+        // 呼号本身是注册号时不按三字码查：MSUNY 的前三位 MSU 在 Doc 8585 里
+        // 属于另一家航司，照查会张冠李戴。宁可显示"未收录"，也不给错名字。
+        if (registrationOf(cs) != null) return null
         val code = cs.substring(0, 3)
         return if (code.any { it !in 'A'..'Z' }) null else code
     }
+
+    /**
+     * 呼号是**航空器注册号**时返回其原文，否则 null。
+     *
+     * 公务机、通航、直升机经常直接把注册号填进呼号字段（M-SUNY、N500XX、B-72FP），
+     * 这时没有任何航司信息可查。判定只看两种形态，宁可漏判也不要把航司认错：
+     * - 整串没有数字（MSUNY、GABCD）；
+     * - 明显的注册号前缀 + 数字（N12345、B72FP、JA801A、HL1234）。
+     *
+     * 航司呼号一定带航班号（CCA1234、CHC99、NWC9126），所以不会落进这两条。
+     */
+    fun registrationOf(callsign: String?): String? {
+        val cs = callsign?.trim()?.uppercase() ?: return null
+        if (cs.length < 4) return null
+        val compact = cs.replace(" ", "").replace("-", "")
+        if (compact.length < 4) return null
+        return if (looksLikeRegistration(compact)) cs else null
+    }
+
+    /** 美国 N 号、中国 B-xxxx、日本 JA、韩国 HL 这几类是"前缀+数字"，其余靠"纯字母"判。 */
+    private val REG_NUMBER = Regex("^(N[0-9][0-9A-Z]{0,4}|B[0-9][0-9A-Z]{3,4}|[A-Z]{2}[0-9]{3,4}[A-Z]?)$")
+
+    private fun looksLikeRegistration(compact: String): Boolean =
+        compact.none { it.isDigit() } || REG_NUMBER.matches(compact)
 
     private fun starts(code: String, vararg prefixes: String) =
         prefixes.any { code.startsWith(it) }
@@ -126,9 +198,15 @@ object AircraftTypes {
         val c = code?.trim()?.uppercase() ?: return null
         if (c.isEmpty() || c == "00" || c == "----") return null
         return when {
-            starts(c, "R22", "R44", "R66", "A139", "A149", "A189", "EC35", "EC45", "AS50", "AS55",
-                "AS65", "B06", "B407", "B412", "B429", "H60", "S76", "S92", "MI8", "MI17", "AW139"
+            starts(c, "R22", "R44", "R66", "A139", "A149", "A189", "A109", "EC35", "EC45", "EC25",
+                "AS50", "AS55", "AS65", "B06", "B407", "B412", "B429", "H60", "S76", "S92",
+                "MI8", "MI17", "AW139", "H145", "H135", "H225"
             ) -> AircraftClass.HELICOPTER
+
+            // 滑翔机 / 热气球 / 无人机：ADS-B 里出现得不多，但形状一眼就能分出来
+            starts(c, "GLID", "ASK2", "DG80", "DISC") -> AircraftClass.GLIDER
+            starts(c, "BALL", "SHIP") -> AircraftClass.BALLOON
+            c == "UAV" || starts(c, "MQ9", "MQ1", "RQ4") -> AircraftClass.UAV
 
             // 战斗机：三角翼 + 细长机身，和客机一眼就能分开
             starts(c, "F14", "F15", "F16", "F18", "F22", "F35", "FA18", "SU2", "SU3", "SU35",
@@ -185,23 +263,75 @@ object AircraftTypes {
             starts(c, "E19", "E29") -> "巴航工业 E 系列"
             starts(c, "MD") -> "麦道 MD"
             starts(c, "IL9", "IL7") -> "伊尔"
+            // 直升机：机型代码是 ICAO 的型号缩写，中文名补上厂商与市场名，
+            // 否则详情卡只有一串英文（"EC45 AIRBUS HELICOPTERS EC-145"）
+            starts(c, "EC45", "H145") -> "空客 H145 / EC145"
+            starts(c, "EC35", "H135") -> "空客 H135 / EC135"
+            starts(c, "EC25", "H225") -> "空客 H225 / EC225"
+            starts(c, "AS50") -> "空客 H125 / AS350"
+            starts(c, "AS55") -> "空客 AS355"
+            starts(c, "AS65") -> "空客 H155 / AS365"
+            starts(c, "A139", "AW139") -> "莱昂纳多 AW139"
+            starts(c, "A149") -> "莱昂纳多 AW149"
+            starts(c, "A189") -> "莱昂纳多 AW189"
+            starts(c, "A109") -> "莱昂纳多 A109"
+            starts(c, "S76") -> "西科斯基 S-76"
+            starts(c, "S92") -> "西科斯基 S-92"
+            starts(c, "R22") -> "罗宾逊 R22"
+            starts(c, "R44") -> "罗宾逊 R44"
+            starts(c, "R66") -> "罗宾逊 R66"
+            starts(c, "B06") -> "贝尔 206"
+            starts(c, "B407") -> "贝尔 407"
+            starts(c, "B412") -> "贝尔 412"
+            starts(c, "B429") -> "贝尔 429"
+            starts(c, "MI8", "MI17") -> "米-8 / 米-17"
+            starts(c, "H60") -> "西科斯基 UH-60 / S-70"
+            // 公务机：型号代码是厂家的内部代号，不补中文基本读不出是什么
+            starts(c, "FA7X") -> "达索猎鹰 7X"
+            starts(c, "FA8X") -> "达索猎鹰 8X"
+            starts(c, "F900", "F2TH", "FA50", "FA20", "F5EX") -> "达索猎鹰"
+            starts(c, "GLF") -> "湾流"
+            starts(c, "CL30", "CL35", "CL60", "C604", "C68A", "C700") -> "庞巴迪挑战者"
+            starts(c, "C25", "C56X", "C550", "C510", "C680", "C525") -> "塞斯纳奖状"
+            starts(c, "E55P", "E50P", "E545", "E550") -> "巴航工业 莱格赛/飞鸿"
+            starts(c, "LJ") -> "里尔喷气"
+            starts(c, "PC24") -> "皮拉图斯 PC-24"
+            starts(c, "H25B", "HA4T") -> "豪客"
             else -> null
         }
     }
 
     /**
+     * 机型代码 → 类型说明（不含型号）。ADS-B 类别优先，这里只是没收到类别时的兜底。
+     */
+    fun kindOf(code: String?): String? = when (classOf(code)) {
+        AircraftClass.HELICOPTER -> "直升机"
+        AircraftClass.GLIDER -> "滑翔机"
+        AircraftClass.BALLOON -> "轻于空气飞行器"
+        AircraftClass.UAV -> "无人机"
+        AircraftClass.GROUND -> "地面车辆"
+        null -> null
+        else -> "固定翼飞机"
+    }
+
+    /**
      * 航司一行的显示文案。
      *
-     * 三个来源按可靠性排序：报文里的运营人（[Aircraft.airline]）→ 呼号前三位查表 →
-     * 都没有就写"—"。中间那档刻意写成"XX 未收录"而不是只显示二字码，
-     * 是为了让用户知道"系统认出了这家公司，只是库里没中文名"，而不是以为数据错了。
+     * 四个来源按可靠性排序：报文里的运营人（[Aircraft.airline]）→ 内置中文表 →
+     * 离线三字码库（官方英文名 + 注册国）→ 都没有就写"XX 未收录"。
+     * 最后一档刻意保留三字码，是为了让用户知道"系统认出了这是哪家，只是库里没有"，
+     * 而不是以为数据错了。
      *
      * 地图卡片和主界面详情抽屉共用这一个函数，避免两处文案慢慢跑偏。
      */
-    fun airlineLabel(aircraft: Aircraft): String =
-        aircraft.airline
-            ?: airlineCodeOf(aircraft.callsign)?.let { "$it 未收录" }
-            ?: "—"
+    fun airlineLabel(aircraft: Aircraft): String {
+        val info = aircraft.airlineInfo
+        if (info != null) {
+            val country = info.country?.takeIf { it.isNotBlank() }
+            return if (country == null) info.name else "${info.name}（${AirlineDb.countryLabel(country)}）"
+        }
+        return airlineCodeOf(aircraft.callsign)?.let { "$it 未收录" } ?: "—"
+    }
 
     /**
      * 机型一行的显示文案：ICAO 型号代码 + 家族名（库里有全名时用全名）。

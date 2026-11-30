@@ -40,9 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInRoot
@@ -57,6 +60,7 @@ import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.map.MapHandle
 import cn.pokebox.droidsdr.ui.map.MapSurface
+import cn.pokebox.droidsdr.ui.map.RadarCoverage
 import cn.pokebox.droidsdr.ui.map.screenRotationDeg
 import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -78,7 +82,14 @@ fun AdsbMapOverlay(
     adsb: AdsbState,
     imperial: Boolean,
     onToggleUnits: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    /**
+     * 天线覆盖范围。所有权在页面层：地图只是显示它、切换它、重置它 ——
+     * 这样关掉地图再打开，之前积累的边界还在。
+     */
+    coverage: RadarCoverage,
+    coverageOn: Boolean,
+    onToggleCoverage: () -> Unit
 ) {
     BackHandler { onDismiss() }
     val c = SdrTheme.colors
@@ -135,8 +146,16 @@ fun AdsbMapOverlay(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("飞机地图", style = t.title, color = c.textPrimary)
                         Text(
-                            "${data.aircraft.size} 架 · 有位置 ${data.withPosition}" +
-                                if (me == null) " · 未授权定位，以目标分布居中" else " · 以我为中心",
+                            buildString {
+                                append("${data.aircraft.size} 架 · 有位置 ${data.withPosition}")
+                                append(
+                                    if (me == null) " · 未授权定位，以目标分布居中"
+                                    else " · 以我为中心"
+                                )
+                                if (coverageOn && coverage.maxKm > 0f) {
+                                    append(" · 覆盖最远 ${coverage.maxKm.roundToInt()} km")
+                                }
+                            },
                             style = t.caption,
                             color = c.textHint,
                             maxLines = 1,
@@ -182,7 +201,8 @@ fun AdsbMapOverlay(
                         } else {
                             emptyList()
                         },
-                        onHandle = { mapHandle = it }
+                        onHandle = { mapHandle = it },
+                        coverage = if (coverageOn) coverage else null
                     )
 
                     if (data.withPosition == 0) {
@@ -221,6 +241,26 @@ fun AdsbMapOverlay(
                         horizontalAlignment = Alignment.End,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // 覆盖范围开关：打开后从这一刻开始累积；关掉只是隐藏图层
+                        CoverageButton(active = coverageOn, onClick = onToggleCoverage)
+
+                        // 重置：清空已积累的扇形与连线，立刻按当前目标重新开始
+                        if (coverageOn) {
+                            Box(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .background(c.bgSurface.copy(alpha = 0.85f), RoundedCornerShape(15.dp))
+                                    .clickable(onClickLabel = "重置覆盖范围") {
+                                        coverage.reset()
+                                        coverage.ingest(data.aircraft)
+                                    }
+                                    .padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("重置", style = t.caption, color = c.textSecondary, fontSize = 11.sp)
+                            }
+                        }
+
                         // 指北针：针始终指向地图北方，按一下把地图转回北朝上。
                         // 点击会关掉「朝向」—— 跟随模式每帧都会把 bearing 改回手机方位，
                         // 不关的话这次复位立刻被覆盖，按钮等于没反应。
@@ -358,6 +398,54 @@ private fun NorthButton(bearing: () -> Float, onClick: () -> Unit) {
                     c.accentPrimary
                 )
             }
+        }
+    }
+}
+
+/**
+ * 雷达覆盖范围开关。
+ *
+ * 图标自绘：一个扇形 + 一圈轮廓 + 一个采样点 —— material 自带图标里没有"覆盖范围"
+ * 这一语义，用 Layers 或者 Place 都会被读成别的东西。
+ */
+@Composable
+private fun CoverageButton(active: Boolean, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .background(
+                if (active) c.accentPrimary.copy(alpha = 0.92f)
+                else c.bgSurface.copy(alpha = 0.85f),
+                RoundedCornerShape(18.dp)
+            )
+            .clickable(
+                onClickLabel = if (active) "隐藏雷达覆盖范围" else "显示雷达覆盖范围",
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.size(22.dp)) {
+            val ink = if (active) c.textOnAccent else c.accentPrimary
+            val r = size.minDimension / 2f - 1.dp.toPx()
+            val box = Offset(center.x - r, center.y - r)
+            val boxSize = Size(r * 2, r * 2)
+
+            // 扇区：代表"这一段方位能收到"
+            drawArc(
+                color = ink.copy(alpha = 0.32f),
+                startAngle = -55f, sweepAngle = 110f, useCenter = true,
+                topLeft = box, size = boxSize
+            )
+            // 轮廓：整圈的接收边界
+            drawArc(
+                color = ink.copy(alpha = 0.85f),
+                startAngle = 0f, sweepAngle = 360f, useCenter = false,
+                topLeft = box, size = boxSize,
+                style = Stroke(width = 1.2.dp.toPx())
+            )
+            // 采样点：一架被收到过的飞机
+            drawCircle(ink, 1.6.dp.toPx(), Offset(center.x + r * 0.52f, center.y - r * 0.38f))
         }
     }
 }

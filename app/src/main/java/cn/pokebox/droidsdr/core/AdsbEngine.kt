@@ -190,13 +190,13 @@ class AdsbEngine {
             lastSeenMs = nowMs,
             rssiDb = frame.rssiDb,
             // 机型只在首次出现时查一次：结果由 ICAO 地址决定，之后不会再变；
-            // 查不到就一直是 null（界面画红点），不会因为后续报文突然换一个型号
+            // 查不到就一直是 null（界面画通用剪影），不会因为后续报文突然换一个型号
             typeCode = AircraftDb.lookup(frame.icao)?.code,
             typeName = AircraftDb.lookup(frame.icao)?.name
         )
 
         // 机型库是后台线程解析的：启动后最初几秒进来的目标首次查表会落空。
-        // 这里补一次查表，避免它们整个生命周期都停在红点状态。
+        // 这里补一次查表，避免它们整个生命周期都停在"机型未知"。
         if (a.typeCode == null) {
             AircraftDb.lookup(frame.icao)?.let {
                 a = a.copy(typeCode = it.code, typeName = it.name)
@@ -214,6 +214,7 @@ class AdsbEngine {
         var out = a
         u.callsign?.let { out = out.copy(callsign = it) }
         u.category?.let { out = out.copy(category = it) }
+        if (u.emitterCat > 0) out = out.copy(emitterCat = u.emitterCat)
         u.altitudeFt?.let { out = out.copy(altitudeFt = it) }
         u.groundSpeedKt?.let { out = out.copy(groundSpeedKt = it) }
         u.trackDeg?.let { out = out.copy(trackDeg = it) }
