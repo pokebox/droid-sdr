@@ -235,3 +235,16 @@ data class AdsbState(
     val withPosition: Int get() = aircraft.count { it.hasPosition }
     val maxDistanceKm: Double? get() = aircraft.mapNotNull { it.distanceKm }.maxOrNull()
 }
+
+/**
+ * 至少收到这么多帧才让它上屏。
+ *
+ * 单帧目标绝大多数是干扰：1090 MHz 上的偶发位错、CRC 碰撞、以及解出来的"伪地址"，
+ * 共同点是只出现一次、没有位置、也没有呼号。留 2 帧的门槛几乎不损失真实目标
+ * （真实飞机每秒都有好几帧），但能把这类幽灵挡在列表和地图之外。
+ */
+internal const val MIN_MESSAGES_TO_SHOW = 2
+
+/** 过滤掉帧数不足的干扰目标。帧率、候选数这些统计不受影响，只是不显示。 */
+internal fun List<Aircraft>.visibleTargets(): List<Aircraft> =
+    filter { it.messages >= MIN_MESSAGES_TO_SHOW }

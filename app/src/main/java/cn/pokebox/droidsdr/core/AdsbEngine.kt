@@ -285,7 +285,9 @@ class AdsbEngine {
     private fun publish(nowMs: Long) {
         val rLat = receiverLat
         val rLon = receiverLon
-        val list = aircraft.values.map { a ->
+        // 只把收到至少 2 帧的目标交给界面：单帧的幽灵不进列表、不上地图。
+        // 过滤放在映射之前，省掉对不可见目标算距离/方位。
+        val list = aircraft.values.filter { it.messages >= MIN_MESSAGES_TO_SHOW }.map { a ->
             if (a.hasPosition && rLat != null && rLon != null) {
                 a.copy(
                     distanceKm = AdsbDecoder.distanceKm(rLat, rLon, a.lat!!, a.lon!!),
