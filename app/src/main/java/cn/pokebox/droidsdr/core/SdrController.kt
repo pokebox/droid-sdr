@@ -1992,7 +1992,27 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 无线电发射总开关。
+     *
+     * 打开前必须已经过一遍安全须知（界面那一侧负责弹窗，这里只管状态）。
+     * 关掉时**立刻停发**：正按着 PTT 的、正在发 SSTV 的都收摊，然后把
+     * [SdrUiState.txEnabled] 置 false —— 所有发射入口随这个状态一起从界面撤掉。
+     */
+    fun setTxEnabled(on: Boolean) {
+        if (settings.txEnabled == on) return
+        settings.txEnabled = on
+        _uiState.value = _uiState.value.copy(txEnabled = on)
+        if (!on) {
+            if (_uiState.value.tx.pttOn) pttStop()
+            runCatching { sstv.stopTx() }
+            // 发射中的 IQ 文件也停掉：总开关关上以后不该还有东西在往外发
+            runCatching { stopTx() }
+        }
+    }
+
     fun pttStart() {
+        if (!_uiState.value.txEnabled) { return }
         if (_uiState.value.tx.pttOn) { return }
         val st = _uiState.value
         val vfo = st.selectedVfo
@@ -2192,6 +2212,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun startTx() {
         val st = _uiState.value
+        // 发射总开关关着就什么都不发：入口虽然已经隐藏，但按钮状态可能是旧快照
+        if (!st.txEnabled) {
+            _uiState.value = st.copy(tx = st.tx.copy(error = "发射功能未开启（菜单 → 发射）"))
+            return
+        }
         // RSP1 / RTL-SDR 是纯接收设备，发射链路根本不存在。界面已经把入口禁掉了，
         // 这里再挡一层：录制页的按钮状态可能来自旧状态（例如刚换过设备）。
         if (!st.source.canTransmit) {
@@ -2888,6 +2913,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             override fun txDevHz(): Int = _uiState.value.tx.nfmDevHz
             override fun txTrimHz(): Int = _uiState.value.tx.freqTrimHz
             override fun connected(): Boolean = _uiState.value.connection == ConnectionState.Connected
+            override fun txEnabled(): Boolean = _uiState.value.txEnabled
         }
     )
 

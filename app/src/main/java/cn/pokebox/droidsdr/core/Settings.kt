@@ -233,6 +233,16 @@ class Settings(context: Context) {
         get() = sp.getInt("txCtcss", 0)
         set(v) = sp.edit().putInt("txCtcss", v.coerceIn(0, 39)).apply()
 
+    /**
+     * 无线电发射总开关。**默认关**：没打开时所有发射入口都不出现在界面上。
+     *
+     * 打开必须先读一遍安全须知（见 TxConsentDialog）；关掉会立刻停掉正在进行的
+     * PTT / SSTV 发射，而不是等它们自然结束。
+     */
+    var txEnabled: Boolean
+        get() = sp.getBoolean("txEnabled", false)
+        set(v) = sp.edit().putBoolean("txEnabled", v).apply()
+
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
@@ -529,6 +539,7 @@ class Settings(context: Context) {
             autoBandPlan = autoBandPlan,
             imperialUnits = imperialUnits,
             tuningMode = tuningMode,
+            txEnabled = txEnabled,
             bookmarks = bookmarks,
             bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },

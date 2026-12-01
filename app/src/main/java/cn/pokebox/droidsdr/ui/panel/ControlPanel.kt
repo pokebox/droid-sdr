@@ -660,7 +660,8 @@ fun VfoPanel(
         // 只在对讲类模式（NFM/WFM/AM/DSB）**且源能发射**时出现——
         // USB/LSB/CW/RAW 没有对应的调制器，RSP1/RTL-SDR 没有发射链路，
         // 显示一个必然失败的按钮比不显示更糟。
-        if (supportsTx(vfo.mode) && state.source.canTransmit) {
+        // 总开关关着时整块不出现：发射是受管制的动作，默认不可见。
+        if (supportsTx(vfo.mode) && state.source.canTransmit && state.txEnabled) {
             TxSectionVfo(state, controller)
         }
         PanelSection("解调模式") {
@@ -2026,9 +2027,10 @@ private fun IqDomain(
         FileEntryRow(count, bytes) { showList = true }
 
         Spacer(Modifier.height(4.dp))
-        if (state.source.canTransmit) {
+        // 发射总开关没开就整块不出现：重放是把 IQ 发回空中，属于无线电发射
+        if (state.source.canTransmit && state.txEnabled) {
             ReplayBlock(state, controller) { showPick = true }
-        } else {
+        } else if (state.txEnabled) {
             // 重放是把 IQ 发回空中，RSP1 / RTL-SDR 没有发射链路。
             // 直接不显示按钮，比显示一个灰按钮更省得用户去点它、猜为什么没反应。
             Text(

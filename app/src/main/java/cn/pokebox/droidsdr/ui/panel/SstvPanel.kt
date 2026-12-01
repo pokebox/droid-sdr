@@ -202,9 +202,18 @@ fun SstvPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("发送", color = c.textTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            RouteSwitch("电台", "扬声器", s.txRoute == SstvRoute.SDR, !s.txRunning) { sdr ->
-                controller.sstv.setTxRoute(if (sdr) SstvRoute.SDR else SstvRoute.SOUND)
+            if (state.txEnabled) {
+                RouteSwitch("电台", "扬声器", s.txRoute == SstvRoute.SDR, !s.txRunning) { sdr ->
+                    controller.sstv.setTxRoute(if (sdr) SstvRoute.SDR else SstvRoute.SOUND)
+                }
+            } else {
+                // 发射总开关关着：只留扬声器（那不是无线电发射），电台通路整条不显示
+                Text("扬声器", style = t.caption, color = c.textTertiary)
             }
+        }
+        // 之前开过电台通路、现在总开关关了：落回扬声器，别留一个点下去必然失败的按钮
+        if (!state.txEnabled && s.txRoute == SstvRoute.SDR) {
+            LaunchedEffect(Unit) { controller.sstv.setTxRoute(SstvRoute.SOUND) }
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

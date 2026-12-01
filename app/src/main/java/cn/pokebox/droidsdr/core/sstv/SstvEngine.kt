@@ -148,6 +148,9 @@ class SstvEngine(
         fun txDevHz(): Int
         fun txTrimHz(): Int
         fun connected(): Boolean
+
+        /** 无线电发射总开关是否打开。关着只能走扬声器，不能上电台。 */
+        fun txEnabled(): Boolean
     }
 
     companion object {
@@ -369,6 +372,9 @@ class SstvEngine(
 
     /** 走 HackRF：NFM/AM 调制，半双工占用设备。 */
     private fun startTxRadio(st: SstvUiState, img: SstvImage) {
+        // 总开关关着只能走扬声器：电台发送属于无线电发射，必须有授权与开关。
+        // 界面已经把按钮藏了，这里再挡一层，防止旧状态或外部调用绕过。
+        if (!host.txEnabled()) { fail("发射功能未开启（菜单 → 发射）"); return }
         if (!SdrNative.available) { fail("native 库不可用"); return }
         val vfoId = host.selectedVfoId() ?: run { fail("先选中一个通道"); return }
         if (!host.connected()) { fail("先连接设备"); return }

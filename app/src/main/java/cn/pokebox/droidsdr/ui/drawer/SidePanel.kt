@@ -359,6 +359,42 @@ fun ControlSidePanel(
         }
 
         SectionDivider()
+        // 发射总开关。默认隐藏所有发射入口：无线电发射受管制，不该是一个
+        // "打开 App 就能按"的按钮。打开必须先过一遍安全须知。
+        //
+        // 整个分区只在"已连上、且这台设备有发射链路"时出现：没连设备时它只是一行
+        // 无处可用的开关；RSP1 / RTL-SDR 根本没有发射链路，连"发射"这个概念都不该露出来。
+        if (state.connection == ConnectionState.Connected && state.source.canTransmit) {
+            PanelSection("发射") {
+                var showNotice by remember { mutableStateOf(false) }
+                ToggleLine(
+                    title = "发射功能总开关",
+                    subtitle = "",
+                    checked = state.txEnabled,
+                    onChange = { on ->
+                        // 打开只是"请求打开"：真正置位在须知点同意之后
+                        if (on) showNotice = true else controller.setTxEnabled(false)
+                    }
+                )
+                if (state.txEnabled) {
+                    Text(
+                        "仅限已取得合法授权的频率与场景使用。",
+                        style = t.hint,
+                        color = c.warning
+                    )
+                }
+                if (showNotice) {
+                    TxConsentDialog(
+                        onAgree = {
+                            controller.setTxEnabled(true)
+                            showNotice = false
+                        },
+                        onDismiss = { showNotice = false }
+                    )
+                }
+            }
+            SectionDivider()
+        }
         PanelSection("控制映射") {
             // 蓝牙媒体键 / 键盘 / 手柄 → 动作，一台设备一份配置
             TextButton(
@@ -858,7 +894,10 @@ internal fun ToggleLine(
             Text(title, color = if (enabled) c.textPrimary else c.textDisabled, style = SdrTheme.type.body)
             // 副标题与滑块说明共用 hint 样式：两者字号相同、只是行高 14 vs 16、
             // 颜色差一点点——并排出现时"差一点点"就是显脏的根源，统一成一套。
-            Text(subtitle, style = SdrTheme.type.hint, color = c.textHint)
+            // 空字符串＝这一行不需要说明，不占高度。
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, style = SdrTheme.type.hint, color = c.textHint)
+            }
         }
         Switch(
             checked = checked,

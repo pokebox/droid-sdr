@@ -910,6 +910,14 @@ data class SdrUiState(
     /** 书签文件夹。与 [bookmarks] 一起持久化，成员关系靠 [Bookmark.folderId]。 */
     val bookmarkFolders: List<BookmarkFolder> = emptyList(),
     val tx: TxState = TxState(),
+    /**
+     * 无线电发射总开关（持久化在 Settings.txEnabled）。
+     *
+     * 关着的时候所有发射入口（PTT、SSTV 电台发送、IQ 文件发射）都不显示，
+     * 控制器里也直接拒绝开始发射 —— 界面状态和后台行为必须是同一个开关，
+     * 否则会出现"界面上没了、后台还在发"的窗口期。
+     */
+    val txEnabled: Boolean = false,
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),
     /**
