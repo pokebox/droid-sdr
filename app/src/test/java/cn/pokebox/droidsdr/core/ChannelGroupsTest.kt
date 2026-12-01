@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -118,6 +119,98 @@ class ChannelGroupsTest {
         assertEquals(
             listOf(99_000_000L, 100_500_000L, 101_000_000L),
             vfosInView(all, view).map { it.freqHz }
+        )
+    }
+
+    /**
+     * 可视范围（中心/跨度）与硬件中心要跟着分组一起存，否则切回去
+     * 只是"频点对上了"，LO 泄漏与滤波器滚降的落点全变了。
+     */
+    @Test
+    fun `可视范围与硬件中心随分组往返`() {
+        val g = fm.copy(
+            viewCenterHz = 97_000_000,
+            viewSpanHz = 500_000,
+            hwCenterHz = 96_800_000
+        )
+        val back = ChannelGroupsCodec.decode(ChannelGroupsCodec.encode(listOf(g))).single()
+        assertEquals(97_000_000L, back.viewCenterHz)
+        assertEquals(500_000L, back.viewSpanHz)
+        assertEquals(96_800_000L, back.hwCenterHz)
+        assertEquals(fm.vfos.map { it.freqHz }, back.vfos.map { it.freqHz })
+    }
+
+    /** 加视图字段之前存的分组只有四段，读出来应该是"不还原视图"，而不是整条丢掉。 */
+    @Test
+    fun `旧的四段格式仍能读`() {
+        val old = listOf(
+            fm.id,
+            fm.name,
+            fm.selectedIndex.toString(),
+            encodeVfos(fm.vfos).replace("\n", "\u0003")
+        ).joinToString("\u0002")
+        val back = ChannelGroupsCodec.decode(old).single()
+        assertEquals("FM组", back.name)
+        assertEquals(3, back.vfos.size)
+        assertNull(back.viewCenterHz)
+        assertNull(back.viewSpanHz)
+        assertNull(back.hwCenterHz)
+    }
+
+    // ------------------------------------------------------------ 视图还原
+
+    /** 跨度放得下就原样还原；换到窄带宽设备上就夹成整段带宽，不能硬塞。 */
+    @Test
+    fun `还原视图时跨度按本机采样率夹紧`() {
+        val hw = 100_000_000L
+        // 同为 2 MS/s：500 kHz 的缩放原样回来
+        val same = restoredView(100_200_000, 500_000, hw, 2_000_000)
+        assertEquals(500_000L, same.spanHz)
+        assertEquals(100_200_000L, same.centerHz)
+        // 换到 1 MS/s 的设备：8 MHz 跨度不可能显示，夹成 1 MHz
+        val narrow = restoredView(100_000_000, 8_000_000, hw, 1_000_000)
+        assertEquals(1_000_000L, narrow.spanHz)
+        // 旧分组没有视图字段：铺满整段带宽，中心落在硬件中心
+        val legacy = restoredView(null, null, hw, 2_000_000)
+        assertEquals(2_000_000L, legacy.spanHz)
+        assertEquals(hw, legacy.centerHz)
+    }
+
+    /** 视图中心必须在"硬件中心 ± (带宽/2 − 跨度/2)"之内，否则会露出没有数据的一段。 */
+    @Test
+    fun `还原视图时中心夹进可显示范围`() {
+        val hw = 100_000_000L
+        // 2 MHz 带宽、2 MHz 跨度：视图中心只能等于硬件中心
+        assertEquals(hw, restoredView(100_500_000, 2_000_000, hw, 2_000_000).centerHz)
+        // 跨度 1 MHz：左右各有 500 kHz 余量，超出的部分夹到边缘
+        assertEquals(100_500_000L, restoredView(101_000_000, 1_000_000, hw, 2_000_000).centerHz)
+        assertEquals(99_500_000L, restoredView(99_000_000, 1_000_000, hw, 2_000_000).centerHz)
+    }
+
+    /** 硬件中心能还原就还原；通道跑出采样带就退回落点算出来的中心。 */
+    @Test
+    fun `硬件中心还原要看通道是否还在带内`() {
+        val freqs = listOf(104_300_000L, 104_350_000L)
+        // 保存时 LO 在 104.300，通道都在 ±1 MHz 内 → 原样还原（这才听感一致）
+        assertEquals(
+            104_300_000L,
+            restoredHwCenter(104_300_000, freqs, 2_000_000, fallbackHz = 104_325_000)
+        )
+        // 保存时 LO 停在 102.000（用户当时拨到别处去了）：通道全在 ±1 MHz 之外，
+        // 还原它等于整组静音，只能退回落点
+        assertEquals(
+            104_325_000L,
+            restoredHwCenter(102_000_000, freqs, 2_000_000, fallbackHz = 104_325_000)
+        )
+        // 换成很窄的带宽（80 kHz）：104.350 超出一个带宽 → 同样退回落点
+        assertEquals(
+            104_325_000L,
+            restoredHwCenter(104_300_000, freqs, 80_000, fallbackHz = 104_325_000)
+        )
+        // 旧分组没有这项
+        assertEquals(
+            104_325_000L,
+            restoredHwCenter(null, freqs, 2_000_000, fallbackHz = 104_325_000)
         )
     }
 }

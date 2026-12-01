@@ -1106,7 +1106,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val group: ChannelGroup,
         /** 建组前的完整通道快照，放弃时按它还原。 */
         val backup: List<SavedVfo>,
-        val backupSelectedIndex: Int
+        val backupSelectedIndex: Int,
+        /** 建组前的硬件中心与视图，"放弃并还原"要回到一模一样的位置。 */
+        val backupHwCenterHz: Long?,
+        val backupViewCenterHz: Long?,
+        val backupViewSpanHz: Long?
     ) {
         companion object {
             const val TEMP_ID = "temp"
@@ -1126,6 +1130,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * [replaceId] 非空＝覆盖那一组（"更新"），否则新建。取消选中那个分组会跟着变：
      * 存完之后它就是当前分组，否则用户看不出"我现在处在哪一组"。
+     *
+     * 连同**可视范围与硬件中心**一起存：同一个信号在不同中心频率下，LO 泄漏、
+     * 镜像和模拟滤波器的滚降落点都不一样，只搬通道频点、中心不还原，
+     * 听起来可能和当初差很多。跨度也存，但恢复时是"能还原才还原"。
      */
     fun saveChannelGroup(name: String, replaceId: String? = null): Boolean {
         val st = _uiState.value
@@ -1134,14 +1142,26 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty()) return false
         val snapshot = st.vfos.map { SavedVfo.from(it) }
         val selIdx = st.vfos.indexOfFirst { it.id == st.selectedVfoId }.coerceAtLeast(0)
+        val viewCenter = st.view.centerHz
+        val viewSpan = st.view.spanHz
+        val hwCenter = st.hwCenterHz
         val id = replaceId ?: "g" + System.currentTimeMillis().toString(36)
         val prev = _channelGroups.value
         val list = if (replaceId == null) {
-            prev.groups + ChannelGroup(id, clean, snapshot, selIdx)
+            prev.groups + ChannelGroup(
+                id, clean, snapshot, selIdx, viewCenter, viewSpan, hwCenter
+            )
         } else {
             prev.groups.map {
                 if (it.id == replaceId) {
-                    it.copy(name = clean, vfos = snapshot, selectedIndex = selIdx)
+                    it.copy(
+                        name = clean,
+                        vfos = snapshot,
+                        selectedIndex = selIdx,
+                        viewCenterHz = viewCenter,
+                        viewSpanHz = viewSpan,
+                        hwCenterHz = hwCenter
+                    )
                 } else {
                     it
                 }
@@ -1172,15 +1192,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 应用分组：拆掉现有通道，按快照整组重建。
+     * 应用分组：拆掉现有通道，按快照整组重建，并把可视范围还原成保存时的样子。
      *
-     * 硬件中心落在**整组跨度的中点**（放得下的话），这样一组里尽量多的通道同时在
-     * 采样带内；跨度超过采样带宽时才退回选中通道——退回去以后至少有声音，
-     * 而不是"整组都在带外、一片安静"。
+     * 硬件中心优先还原保存值（它决定滤波器与镜像，是"听起来一样"的关键）；
+     * 但这组通道必须都还在采样带内，否则还原后整组静音，那时才退回跨度中点。
+     *
+     * 跨度是"能还原才还原"：换设备后采样率更窄就只能夹小，夹不了就整段带宽。
      */
     fun applyChannelGroup(id: String) {
         val group = _channelGroups.value.groups.firstOrNull { it.id == id } ?: return
-        if (!replaceChannels(group.vfos, group.selectedIndex)) return
+        if (!replaceChannels(group.vfos, group.selectedIndex, group.hwCenterHz, group.viewCenterHz, group.viewSpanHz)) {
+            return
+        }
         settings.activeChannelGroupId = group.id
         // 切到命名分组，临时组自然结束
         _channelGroups.value = _channelGroups.value.copy(activeId = group.id, temp = null)
@@ -1188,12 +1211,21 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 用一份快照整组替换现有通道：拆旧的、按快照重建、把硬件中心放到能同时听到的位置。
+     * 用一份快照整组替换现有通道：拆旧的、按快照重建、把硬件中心与视图放到保存时的位置。
+     *
+     * [savedHwCenterHz] / [savedViewCenterHz] / [savedViewSpanHz] 都来自分组快照，
+     * 为 null 表示旧分组没有这项，按老办法算跨度中点、视图铺满整段带宽。
      *
      * 应用分组、放弃临时组都走这里 —— 两套"换组"逻辑分开写，迟早会因为一处改了
      * 硬件中心算法而出现"切组能听到、放弃临时组听不到"这种鬼问题。
      */
-    private fun replaceChannels(snapshot: List<SavedVfo>, selectedIndex: Int): Boolean {
+    private fun replaceChannels(
+        snapshot: List<SavedVfo>,
+        selectedIndex: Int,
+        savedHwCenterHz: Long? = null,
+        savedViewCenterHz: Long? = null,
+        savedViewSpanHz: Long? = null
+    ): Boolean {
         val st = _uiState.value
         if (snapshot.isEmpty()) return false
         // ADS-B 占满整个带宽，没有通道可换；未连接时没有 native 句柄，等连上再说
@@ -1210,23 +1242,30 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (vfos.isEmpty()) return false
         val sel = vfos.getOrNull(selectedIndex.coerceIn(0, vfos.size - 1)) ?: vfos.first()
 
-        // 3) 落点
+        // 3) 落点：优先还原保存时的硬件中心
         val lo = vfos.minOf { it.freqHz }
         val hi = vfos.maxOf { it.freqHz }
         val sr = st.effectiveSampleRateHz.toLong()
-        val center = if (hi - lo <= (sr * 0.9).toLong()) (lo + hi) / 2 else sel.freqHz
-        val hw = clampHz(center, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val midpoint = if (hi - lo <= (sr * 0.9).toLong()) (lo + hi) / 2 else sel.freqHz
+        val center = clampHz(
+            restoredHwCenter(savedHwCenterHz, vfos.map { it.freqHz }, st.effectiveSampleRateHz, midpoint),
+            MIN_FREQ_HZ,
+            MAX_FREQ_HZ
+        )
+
+        // 4) 视图：跨度能还原就还原（夹到本机有效采样率内），中心夹进可显示范围
+        val view = restoredView(savedViewCenterHz, savedViewSpanHz, center, st.effectiveSampleRateHz)
 
         _uiState.value = st.copy(
             vfos = vfos,
             selectedVfoId = sel.id,
             editingVfoId = sel.id,
-            hwCenterHz = hw,
-            view = ViewState(centerHz = hw, spanHz = sr),
+            hwCenterHz = center,
+            view = view,
             // 通道整体换掉了，原来那条通道的录制状态一并作废
             channelRec = ChannelRecording()
         )
-        if (hw != st.hwCenterHz) pushCenter(hw)
+        if (center != st.hwCenterHz) pushCenter(center)
         vfos.forEach { applyVfoSettings(it) }
         // 换组不算"跨段"：记下每条的频段，避免之后第一下微调就改掉步进
         autoBandByVfo.clear()
@@ -1252,9 +1291,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val keepIds = keep.mapTo(HashSet()) { it.id }
         val drop = st.vfos.filterNot { it.id in keepIds }
 
-        // 建组前的快照：放弃时整组还原
+        // 建组前的快照：放弃时整组还原（连视图与硬件中心也一起还原）
         val backup = st.vfos.map { SavedVfo.from(it) }
         val backupSel = st.vfos.indexOfFirst { it.id == st.selectedVfoId }.coerceAtLeast(0)
+        val backupHw = st.hwCenterHz
+        val backupViewCenter = st.view.centerHz
+        val backupViewSpan = st.view.spanHz
 
         // 画面外的通道移出（录制器一并收掉，否则文件一直开着、线程还在空转）
         drop.forEach { v ->
@@ -1274,21 +1316,32 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             id = TempGroup.TEMP_ID,
             name = "临时组",
             vfos = keep.map { SavedVfo.from(it) },
-            selectedIndex = keep.indexOf(sel).coerceAtLeast(0)
+            selectedIndex = keep.indexOf(sel).coerceAtLeast(0),
+            // 建临时组没动中心与缩放，原样记下，之后"另存为"才能还原成同一画面
+            viewCenterHz = backupViewCenter,
+            viewSpanHz = backupViewSpan,
+            hwCenterHz = backupHw
         )
         // 临时组不在列表里，activeId 必须清空，否则界面会把某个命名分组标成"当前"
         _channelGroups.value = _channelGroups.value.copy(
             activeId = null,
-            temp = TempGroup(group, backup, backupSel)
+            temp = TempGroup(group, backup, backupSel, backupHw, backupViewCenter, backupViewSpan)
         )
         persist()
         return true
     }
 
-    /** 放弃临时组：按建组前的快照整组还原，回到建组那一刻的状态。 */
+    /** 放弃临时组：按建组前的快照整组还原，连视图与硬件中心都回到建组那一刻。 */
     fun discardTempGroup() {
         val temp = _channelGroups.value.temp ?: return
-        if (!replaceChannels(temp.backup, temp.backupSelectedIndex)) {
+        if (!replaceChannels(
+                temp.backup,
+                temp.backupSelectedIndex,
+                temp.backupHwCenterHz,
+                temp.backupViewCenterHz,
+                temp.backupViewSpanHz
+            )
+        ) {
             // 还原失败（设备断了）也要把临时状态清掉，否则界面一直挂着"临时组"
             _channelGroups.value = _channelGroups.value.copy(temp = null)
             return
