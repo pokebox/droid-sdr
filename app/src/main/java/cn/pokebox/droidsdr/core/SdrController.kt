@@ -1078,6 +1078,243 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     // ---------------------------------------------------------------- VFO
 
     /** 新建 VFO。上限 6 条：每条都是一整套解调线程，再多手机撑不住。 */
+    // ---------------------------------------------------------------- 通道分组
+
+    /**
+     * 通道分组列表与当前生效的分组。
+     *
+     * 单独一条状态流，不塞进 [SdrUiState]：分组只在"保存/应用/删除"时变，
+     * 而 uiState 每 200 ms 都在刷新，混在一起会让分组列表跟着无意义地重组。
+     */
+    data class ChannelGroupsState(
+        val groups: List<ChannelGroup> = emptyList(),
+        val activeId: String? = null,
+        /** 非空表示当前这组通道来自"临时分组"：画面内临时拼出来的，还没存进列表。 */
+        val temp: TempGroup? = null
+    )
+
+    /**
+     * 临时分组：只由**当前画面里能看到的通道**组成的一组，不进持久化列表。
+     *
+     * 场景是"频率范围里只关心眼前这一段"：通道条上还挂着画面外的几条，
+     * 听也听不到、却占着一条通道的名额。建临时组 = 只留画面内的通道，
+     * 其余先移出；之后可以另存为命名分组、覆盖到已有分组，或者放弃
+     * （按建组前的快照整组还原）。
+     */
+    class TempGroup(
+        /** 组本体，id 固定为 [TEMP_ID]。用 [ChannelGroup.matches] 判断当前是否还"在临时组里"。 */
+        val group: ChannelGroup,
+        /** 建组前的完整通道快照，放弃时按它还原。 */
+        val backup: List<SavedVfo>,
+        val backupSelectedIndex: Int
+    ) {
+        companion object {
+            const val TEMP_ID = "temp"
+        }
+    }
+
+    private val _channelGroups = MutableStateFlow(
+        ChannelGroupsState(
+            groups = ChannelGroupsCodec.decode(settings.channelGroups),
+            activeId = settings.activeChannelGroupId
+        )
+    )
+    val channelGroups: StateFlow<ChannelGroupsState> = _channelGroups
+
+    /**
+     * 把当前通道列表存成一个分组。
+     *
+     * [replaceId] 非空＝覆盖那一组（"更新"），否则新建。取消选中那个分组会跟着变：
+     * 存完之后它就是当前分组，否则用户看不出"我现在处在哪一组"。
+     */
+    fun saveChannelGroup(name: String, replaceId: String? = null): Boolean {
+        val st = _uiState.value
+        if (st.vfos.isEmpty()) return false
+        val clean = name.trim().replace('\n', ' ').take(16)
+        if (clean.isEmpty()) return false
+        val snapshot = st.vfos.map { SavedVfo.from(it) }
+        val selIdx = st.vfos.indexOfFirst { it.id == st.selectedVfoId }.coerceAtLeast(0)
+        val id = replaceId ?: "g" + System.currentTimeMillis().toString(36)
+        val prev = _channelGroups.value
+        val list = if (replaceId == null) {
+            prev.groups + ChannelGroup(id, clean, snapshot, selIdx)
+        } else {
+            prev.groups.map {
+                if (it.id == replaceId) {
+                    it.copy(name = clean, vfos = snapshot, selectedIndex = selIdx)
+                } else {
+                    it
+                }
+            }
+        }
+        settings.channelGroups = ChannelGroupsCodec.encode(list)
+        settings.activeChannelGroupId = id
+        _channelGroups.value = ChannelGroupsState(list, id)
+        return true
+    }
+
+    fun deleteChannelGroup(id: String) {
+        val prev = _channelGroups.value
+        val list = prev.groups.filterNot { it.id == id }
+        val active = if (prev.activeId == id) null else prev.activeId
+        settings.channelGroups = ChannelGroupsCodec.encode(list)
+        settings.activeChannelGroupId = active
+        _channelGroups.value = ChannelGroupsState(list, active)
+    }
+
+    fun renameChannelGroup(id: String, name: String) {
+        val clean = name.trim().replace('\n', ' ').take(16)
+        if (clean.isEmpty()) return
+        val prev = _channelGroups.value
+        val list = prev.groups.map { if (it.id == id) it.copy(name = clean) else it }
+        settings.channelGroups = ChannelGroupsCodec.encode(list)
+        _channelGroups.value = prev.copy(groups = list)
+    }
+
+    /**
+     * 应用分组：拆掉现有通道，按快照整组重建。
+     *
+     * 硬件中心落在**整组跨度的中点**（放得下的话），这样一组里尽量多的通道同时在
+     * 采样带内；跨度超过采样带宽时才退回选中通道——退回去以后至少有声音，
+     * 而不是"整组都在带外、一片安静"。
+     */
+    fun applyChannelGroup(id: String) {
+        val group = _channelGroups.value.groups.firstOrNull { it.id == id } ?: return
+        if (!replaceChannels(group.vfos, group.selectedIndex)) return
+        settings.activeChannelGroupId = group.id
+        // 切到命名分组，临时组自然结束
+        _channelGroups.value = _channelGroups.value.copy(activeId = group.id, temp = null)
+        persist()
+    }
+
+    /**
+     * 用一份快照整组替换现有通道：拆旧的、按快照重建、把硬件中心放到能同时听到的位置。
+     *
+     * 应用分组、放弃临时组都走这里 —— 两套"换组"逻辑分开写，迟早会因为一处改了
+     * 硬件中心算法而出现"切组能听到、放弃临时组听不到"这种鬼问题。
+     */
+    private fun replaceChannels(snapshot: List<SavedVfo>, selectedIndex: Int): Boolean {
+        val st = _uiState.value
+        if (snapshot.isEmpty()) return false
+        // ADS-B 占满整个带宽，没有通道可换；未连接时没有 native 句柄，等连上再说
+        if (st.adsbMode || st.connection != ConnectionState.Connected) return false
+
+        // 1) 拆掉现有通道。录制器必须先停，否则线程还在往文件里写
+        st.vfos.forEach { v ->
+            recorders.remove(v.id)?.let { runCatching { it.stop() } }
+            if (SdrNative.available) runCatching { SdrNative.vfoRemove(v.id) }
+        }
+
+        // 2) 按快照重建
+        val vfos = snapshot.take(MAX_VFOS).mapIndexedNotNull { idx, sv -> vfoFromSnapshot(sv, idx) }
+        if (vfos.isEmpty()) return false
+        val sel = vfos.getOrNull(selectedIndex.coerceIn(0, vfos.size - 1)) ?: vfos.first()
+
+        // 3) 落点
+        val lo = vfos.minOf { it.freqHz }
+        val hi = vfos.maxOf { it.freqHz }
+        val sr = st.effectiveSampleRateHz.toLong()
+        val center = if (hi - lo <= (sr * 0.9).toLong()) (lo + hi) / 2 else sel.freqHz
+        val hw = clampHz(center, MIN_FREQ_HZ, MAX_FREQ_HZ)
+
+        _uiState.value = st.copy(
+            vfos = vfos,
+            selectedVfoId = sel.id,
+            editingVfoId = sel.id,
+            hwCenterHz = hw,
+            view = ViewState(centerHz = hw, spanHz = sr),
+            // 通道整体换掉了，原来那条通道的录制状态一并作废
+            channelRec = ChannelRecording()
+        )
+        if (hw != st.hwCenterHz) pushCenter(hw)
+        vfos.forEach { applyVfoSettings(it) }
+        // 换组不算"跨段"：记下每条的频段，避免之后第一下微调就改掉步进
+        autoBandByVfo.clear()
+        vfos.forEach { v -> BandPlan.nameFor(v.freqHz)?.let { autoBandByVfo[v.id] = it } }
+        return true
+    }
+
+    /**
+     * 从当前**可视范围**（频谱/瀑布显示的 [ViewState.startHz]–[ViewState.endHz]）
+     * 建一个临时分组：画面内的通道留下，画面外的移出。
+     *
+     * 移出不等于删除配置：建组前的完整通道集存进了 [TempGroup.backup]，
+     * 放弃时原样还原。返回 false 表示没有可用的通道（未连接、ADS-B 模式、
+     * 或画面内一条通道都没有）。
+     */
+    fun createTempGroupFromView(): Boolean {
+        val st = _uiState.value
+        if (st.adsbMode || st.connection != ConnectionState.Connected) return false
+        if (st.vfos.isEmpty()) return false
+
+        val keep = vfosInView(st.vfos, st.view)
+        if (keep.isEmpty()) return false
+        val keepIds = keep.mapTo(HashSet()) { it.id }
+        val drop = st.vfos.filterNot { it.id in keepIds }
+
+        // 建组前的快照：放弃时整组还原
+        val backup = st.vfos.map { SavedVfo.from(it) }
+        val backupSel = st.vfos.indexOfFirst { it.id == st.selectedVfoId }.coerceAtLeast(0)
+
+        // 画面外的通道移出（录制器一并收掉，否则文件一直开着、线程还在空转）
+        drop.forEach { v ->
+            recorders.remove(v.id)?.let { runCatching { it.stop() } }
+            if (SdrNative.available) runCatching { SdrNative.vfoRemove(v.id) }
+        }
+
+        val sel = keep.firstOrNull { it.id == st.selectedVfoId } ?: keep.first()
+        _uiState.value = st.copy(
+            vfos = keep,
+            selectedVfoId = sel.id,
+            editingVfoId = sel.id,
+            channelRec = if (st.channelRec.vfoId in keepIds) st.channelRec else ChannelRecording()
+        )
+
+        val group = ChannelGroup(
+            id = TempGroup.TEMP_ID,
+            name = "临时组",
+            vfos = keep.map { SavedVfo.from(it) },
+            selectedIndex = keep.indexOf(sel).coerceAtLeast(0)
+        )
+        // 临时组不在列表里，activeId 必须清空，否则界面会把某个命名分组标成"当前"
+        _channelGroups.value = _channelGroups.value.copy(
+            activeId = null,
+            temp = TempGroup(group, backup, backupSel)
+        )
+        persist()
+        return true
+    }
+
+    /** 放弃临时组：按建组前的快照整组还原，回到建组那一刻的状态。 */
+    fun discardTempGroup() {
+        val temp = _channelGroups.value.temp ?: return
+        if (!replaceChannels(temp.backup, temp.backupSelectedIndex)) {
+            // 还原失败（设备断了）也要把临时状态清掉，否则界面一直挂着"临时组"
+            _channelGroups.value = _channelGroups.value.copy(temp = null)
+            return
+        }
+        settings.activeChannelGroupId = null
+        _channelGroups.value = _channelGroups.value.copy(activeId = null, temp = null)
+        persist()
+    }
+
+    /** 把临时组另存为新分组（列表里新增一条）。 */
+    fun saveTempGroupAs(name: String): Boolean {
+        if (_channelGroups.value.temp == null) return false
+        if (!saveChannelGroup(name)) return false
+        _channelGroups.value = _channelGroups.value.copy(temp = null)
+        return true
+    }
+
+    /** 把临时组覆盖到已有分组（沿用原分组名）。 */
+    fun saveTempGroupTo(id: String): Boolean {
+        if (_channelGroups.value.temp == null) return false
+        val name = _channelGroups.value.groups.firstOrNull { it.id == id }?.name ?: return false
+        if (!saveChannelGroup(name, replaceId = id)) return false
+        _channelGroups.value = _channelGroups.value.copy(temp = null)
+        return true
+    }
+
     fun addVfo() {
         // ADS-B 模式占满整个 2 MHz 带宽，新建通道只会得到一条无处安放的音频通道
         if (_uiState.value.adsbMode) return
@@ -1113,6 +1350,51 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         applyVfoSettings(vfo)
         // 通道数量变了要落盘，否则下次启动只恢复"上次关掉前存过的那一份"
         persist()
+    }
+
+    /**
+     * 按快照建一条 native VFO。
+     *
+     * 启动恢复与应用通道分组**共用这一份**：两处各写一遍必然漏字段
+     * （历史上快照的列序就在两处编码里分过叉）。带宽可能因为换过模式而越界，
+     * 先夹到当前模式的合法范围，否则 native 会拒。
+     */
+    private fun vfoFromSnapshot(sv: SavedVfo, slot: Int): VfoState? {
+        val mode = DemodMode.entries.firstOrNull { it.id == sv.modeId } ?: DemodMode.NFM
+        val bw = sv.bandwidthHz.coerceIn(mode.minBw, mode.maxBw)
+        val vid = SdrNative.vfoAdd(sv.freqHz.toDouble(), mode.nativeId, bw.toDouble())
+        if (vid <= 0) return null
+        // 其余参数由调用方的 forEach { applyVfoSettings } 统一下发
+        return VfoState(
+            id = vid,
+            slot = slot,
+            freqHz = sv.freqHz,
+            mode = mode,
+            bandwidthHz = bw,
+            volume = sv.volume,
+            squelchDb = sv.squelchDb,
+            rfSquelchDb = sv.rfSquelchDb,
+            muted = sv.muted,
+            deempMode = sv.deempMode,
+            stereo = sv.stereo,
+            lowPass = sv.lowPass,
+            highPass = sv.highPass,
+            rds = sv.rds,
+            stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz,
+            delayMs = sv.delayMs,
+            nfmLowPass = sv.nfmLowPass,
+            agcAttackMs = sv.agcAttackMs,
+            agcDecayMs = sv.agcDecayMs,
+            carrierAgc = sv.carrierAgc,
+            cwToneHz = sv.cwToneHz,
+            noiseBlanker = sv.noiseBlanker,
+            noiseBlankerLevel = sv.noiseBlankerLevel,
+            colorIndex = sv.colorIndex,
+            ifNrOn = sv.ifNrOn,
+            ifNrPreset = sv.ifNrPreset,
+            squelchMode = sv.squelchMode,
+            ctcssTone = sv.ctcssTone
+        )
     }
 
     fun removeVfo(id: Int) {
@@ -3597,44 +3879,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val saved = settings.savedVfos
             val vfos: List<VfoState>
             if (saved.isNotEmpty()) {
-                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv ->
-                    val mode = DemodMode.entries.firstOrNull { it.id == sv.modeId } ?: DemodMode.NFM
-                    // 带宽可能因为换过模式而在范围外，夹一下再用，否则 native 会拒
-                    val bw = sv.bandwidthHz.coerceIn(mode.minBw, mode.maxBw)
-                    val vid = SdrNative.vfoAdd(sv.freqHz.toDouble(), mode.nativeId, bw.toDouble())
-                    if (vid <= 0) return@mapIndexedNotNull null
-                    // 其余参数由末尾的 forEach { applyVfoSettings } 统一下发
-                    VfoState(
-                        id = vid,
-                        slot = idx,
-                        freqHz = sv.freqHz,
-                        mode = mode,
-                        bandwidthHz = bw,
-                        volume = sv.volume,
-                        squelchDb = sv.squelchDb,
-                        rfSquelchDb = sv.rfSquelchDb,
-                        muted = sv.muted,
-                        deempMode = sv.deempMode,
-                        stereo = sv.stereo,
-                        lowPass = sv.lowPass,
-                        highPass = sv.highPass,
-                        rds = sv.rds,
-                        stepHz = sv.stepHz.takeIf { it > 0 } ?: mode.snapHz,
-                        delayMs = sv.delayMs,
-                        nfmLowPass = sv.nfmLowPass,
-                        agcAttackMs = sv.agcAttackMs,
-                        agcDecayMs = sv.agcDecayMs,
-                        carrierAgc = sv.carrierAgc,
-                        cwToneHz = sv.cwToneHz,
-                        noiseBlanker = sv.noiseBlanker,
-                        noiseBlankerLevel = sv.noiseBlankerLevel,
-                        colorIndex = sv.colorIndex,
-                        ifNrOn = sv.ifNrOn,
-                        ifNrPreset = sv.ifNrPreset,
-                        squelchMode = sv.squelchMode,
-                        ctcssTone = sv.ctcssTone
-                    )
-                }
+                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv -> vfoFromSnapshot(sv, idx) }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
             } else {
                 // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的

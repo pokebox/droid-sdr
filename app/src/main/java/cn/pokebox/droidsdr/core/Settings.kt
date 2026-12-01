@@ -381,59 +381,23 @@ class Settings(context: Context) {
      * 编码：一行一个通道，字段用 \u0001 分隔（与 bookmarks 一致）。
      */
     var savedVfos: List<SavedVfo>
-        get() = sp.getString("vfos", "")
-            .orEmpty()
-            .lineSequence()
-            .mapNotNull { line ->
-                val p = line.split('\u0001')
-                if (p.size < 9) return@mapNotNull null
-                SavedVfo(
-                    freqHz = p[0].toLongOrNull() ?: return@mapNotNull null,
-                    modeId = p[1],
-                    bandwidthHz = p[2].toIntOrNull() ?: return@mapNotNull null,
-                    volume = p[3].toFloatOrNull() ?: 0.7f,
-                    squelchDb = p[4].toFloatOrNull() ?: -120f,
-                    // 旧包门限口径是 dBFS（-120 表示关），现口径是 -100..0；
-                    // 旧值一律夹到 -100，即"不静音"。
-                    rfSquelchDb = (p[5].toFloatOrNull() ?: -100f).coerceIn(-100f, 0f),
-                    muted = p[6] == "1",
-                    deemp = p[7] == "1",
-                    stepHz = p[8].toLongOrNull() ?: 1_000L,
-                    // 第 10 列是后加的，旧快照没有这一列，缺省 10ms
-                    delayMs = p.getOrNull(9)?.toIntOrNull() ?: 0,
-                    // 第 11 列起是 WFM 解码选项。旧快照只有布尔 deemp（第 8 列），
-                    // 用它兜底成 50 µs / 关闭，不至于"升级一次去加重被悄悄打开"。
-                    deempMode = p.getOrNull(10)?.toIntOrNull() ?: if (p[7] == "1") 2 else 0,
-                    stereo = p.getOrNull(11)?.let { it == "1" } ?: true,
-                    lowPass = p.getOrNull(12)?.let { it == "1" } ?: true,
-                    highPass = p.getOrNull(13)?.let { it == "1" } ?: false,
-                    rds = p.getOrNull(14)?.let { it == "1" } ?: true,
-                    // 第 16 列起是 NFM/AM/SSB/CW 的解调器参数。旧快照没有这几列，
-                    // 按默认值补：低通开、AGC 50/5、载波 AGC 关、CW 800Hz。
-                    nfmLowPass = p.getOrNull(15)?.let { it == "1" } ?: true,
-                    agcAttackMs = p.getOrNull(16)?.toFloatOrNull() ?: 50f,
-                    agcDecayMs = p.getOrNull(17)?.toFloatOrNull() ?: 5f,
-                    carrierAgc = p.getOrNull(18)?.let { it == "1" } ?: false,
-                    cwToneHz = p.getOrNull(19)?.toIntOrNull() ?: 800,
-                    // 第 21 列起是噪声抑制与配色。旧快照没有这几列。
-                    noiseBlanker = p.getOrNull(20)?.let { it == "1" } ?: false,
-                    noiseBlankerLevel = p.getOrNull(21)?.toFloatOrNull() ?: 3f,
-                    colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1,
-                    // 第 24 列起是 FM IF 降噪。旧快照没有这两列：关、预设 Voice。
-                    ifNrOn = p.getOrNull(23)?.let { it == "1" } ?: false,
-                    ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
-                    // 第 26 列起是静噪模式与 CTCSS 音调。旧快照：Off + 67.0 Hz。
-                    squelchMode = p.getOrNull(25)?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
-                    ctcssTone = p.getOrNull(26)?.toIntOrNull() ?: 0
-                )
-            }
-            .toList()
+        get() = decodeVfos(sp.getString("vfos", "").orEmpty())
         set(v) = sp.edit().putString("vfos", encodeVfos(v)).apply()
 
     /** 上次选中的通道在 [savedVfos] 里的下标。 */
     var savedVfoIndex: Int
         get() = sp.getInt("vfoSel", 0)
         set(v) = sp.edit().putInt("vfoSel", v).apply()
+
+    /** 通道分组（编码见 [ChannelGroupsCodec]）。 */
+    var channelGroups: String
+        get() = sp.getString("channelGroups", "").orEmpty()
+        set(v) = sp.edit().putString("channelGroups", v).apply()
+
+    /** 当前生效的分组 id；null = 从没应用过分组。 */
+    var activeChannelGroupId: String?
+        get() = sp.getString("channelGroupActive", null)
+        set(v) = sp.edit().putString("channelGroupActive", v).apply()
 
     /** 把当前状态整体写入。频率单独存，因为它更新最频繁、也最需要"上次听到哪"。 */
     fun save(state: SdrUiState) {
@@ -591,7 +555,19 @@ class Settings(context: Context) {
      * 结果两边第 8 列的内容都不一样（一边写 `deemp`、一边写 `deempMode != 0`）。
      * 列号是持久化契约，改这里就要同步改上面的解析与 `SavedVfo` 的字段顺序。
      */
-    private fun encodeVfos(vfos: List<SavedVfo>): String = vfos.joinToString("\n") {
+
+    companion object {
+        private const val FILE = "sdrpp_native"
+    }
+}
+
+/**
+ * 通道快照的编码：一行一个通道，列用 \u0001 分隔。
+ *
+ * 只留一份：以前 getter、setter 与 [Settings.save] 各写一遍，第 8 列内容都不一样。
+ * 列号是持久化契约，改这里就要同步改 [decodeVfos] 与 [SavedVfo] 的字段顺序。
+ */
+internal fun encodeVfos(vfos: List<SavedVfo>): String = vfos.joinToString("\n") {
         "${it.freqHz}\u0001${it.modeId}\u0001${it.bandwidthHz}\u0001${it.volume}" +
             "\u0001${it.squelchDb}\u0001${it.rfSquelchDb}" +
             "\u0001${if (it.muted) 1 else 0}\u0001${if (it.deemp) 1 else 0}\u0001${it.stepHz}" +
@@ -605,7 +581,54 @@ class Settings(context: Context) {
             "\u0001${it.squelchMode}\u0001${it.ctcssTone}"
     }
 
-    companion object {
-        private const val FILE = "sdrpp_native"
-    }
-}
+/**
+ * 把"一行一个通道"的快照文本解成通道列表。
+ *
+ * 启动恢复与通道分组共用这一份：列序只维护一处，不会两边分叉。
+ */
+internal fun decodeVfos(text: String): List<SavedVfo> =
+    text.lineSequence()
+        .mapNotNull { line ->
+            val p = line.split('\u0001')
+            if (p.size < 9) return@mapNotNull null
+            SavedVfo(
+                freqHz = p[0].toLongOrNull() ?: return@mapNotNull null,
+                modeId = p[1],
+                bandwidthHz = p[2].toIntOrNull() ?: return@mapNotNull null,
+                volume = p[3].toFloatOrNull() ?: 0.7f,
+                squelchDb = p[4].toFloatOrNull() ?: -120f,
+                // 旧包门限口径是 dBFS（-120 表示关），现口径是 -100..0；
+                // 旧值一律夹到 -100，即"不静音"。
+                rfSquelchDb = (p[5].toFloatOrNull() ?: -100f).coerceIn(-100f, 0f),
+                muted = p[6] == "1",
+                deemp = p[7] == "1",
+                stepHz = p[8].toLongOrNull() ?: 1_000L,
+                // 第 10 列是后加的，旧快照没有这一列，缺省 10ms
+                delayMs = p.getOrNull(9)?.toIntOrNull() ?: 0,
+                // 第 11 列起是 WFM 解码选项。旧快照只有布尔 deemp（第 8 列），
+                // 用它兜底成 50 µs / 关闭，不至于"升级一次去加重被悄悄打开"。
+                deempMode = p.getOrNull(10)?.toIntOrNull() ?: if (p[7] == "1") 2 else 0,
+                stereo = p.getOrNull(11)?.let { it == "1" } ?: true,
+                lowPass = p.getOrNull(12)?.let { it == "1" } ?: true,
+                highPass = p.getOrNull(13)?.let { it == "1" } ?: false,
+                rds = p.getOrNull(14)?.let { it == "1" } ?: true,
+                // 第 16 列起是 NFM/AM/SSB/CW 的解调器参数。旧快照没有这几列，
+                // 按默认值补：低通开、AGC 50/5、载波 AGC 关、CW 800Hz。
+                nfmLowPass = p.getOrNull(15)?.let { it == "1" } ?: true,
+                agcAttackMs = p.getOrNull(16)?.toFloatOrNull() ?: 50f,
+                agcDecayMs = p.getOrNull(17)?.toFloatOrNull() ?: 5f,
+                carrierAgc = p.getOrNull(18)?.let { it == "1" } ?: false,
+                cwToneHz = p.getOrNull(19)?.toIntOrNull() ?: 800,
+                // 第 21 列起是噪声抑制与配色。旧快照没有这几列。
+                noiseBlanker = p.getOrNull(20)?.let { it == "1" } ?: false,
+                noiseBlankerLevel = p.getOrNull(21)?.toFloatOrNull() ?: 3f,
+                colorIndex = p.getOrNull(22)?.toIntOrNull() ?: -1,
+                // 第 24 列起是 FM IF 降噪。旧快照没有这两列：关、预设 Voice。
+                ifNrOn = p.getOrNull(23)?.let { it == "1" } ?: false,
+                ifNrPreset = p.getOrNull(24)?.toIntOrNull()?.coerceIn(0, 2) ?: 1,
+                // 第 26 列起是静噪模式与 CTCSS 音调。旧快照：Off + 67.0 Hz。
+                squelchMode = p.getOrNull(25)?.toIntOrNull()?.coerceIn(0, 3) ?: 0,
+                ctcssTone = p.getOrNull(26)?.toIntOrNull() ?: 0
+            )
+        }
+        .toList()

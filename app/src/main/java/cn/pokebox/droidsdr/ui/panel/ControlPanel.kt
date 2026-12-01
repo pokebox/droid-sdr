@@ -119,6 +119,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import cn.pokebox.droidsdr.core.AudioEncoders
@@ -129,6 +130,8 @@ import cn.pokebox.droidsdr.core.CtcssTones
 import cn.pokebox.droidsdr.core.DemodMode
 import cn.pokebox.droidsdr.core.DeempMode
 import cn.pokebox.droidsdr.core.FreqFormat
+import cn.pokebox.droidsdr.core.channelSetSummary
+import cn.pokebox.droidsdr.core.vfosInView
 import cn.pokebox.droidsdr.core.recordingElapsed
 import cn.pokebox.droidsdr.core.Kind
 import cn.pokebox.droidsdr.core.RecordingFiles
@@ -401,6 +404,14 @@ fun VfoStrip(
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    var showGroups by remember { mutableStateOf(false) }
+    val groupsState by controller.channelGroups.collectAsStateWithLifecycle()
+    // 只有当前通道还和分组一致时才算"处在这一组"：删过通道、改过频率之后
+    // 还挂着分组名，会让人以为已经切换过去了
+    val matchedGroupId = groupsState.groups
+        .firstOrNull { it.id == groupsState.activeId && it.matches(state.vfos) }?.id
+    // 临时组只在"通道还是建组时那一套"时才算数，否则 chip 会撒一个"临时组"的谎
+    val tempGroup = groupsState.temp?.takeIf { it.group.matches(state.vfos) }
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -447,8 +458,61 @@ fun VfoStrip(
                 modifier = Modifier.size(18.dp)
             )
         }
+
+        // 分组入口：不同频段常要换整套通道，逐条改频率太慢，这里一键整组切换
+        Box(
+            modifier = Modifier
+                .height(32.dp)
+                .background(
+                    if (matchedGroupId != null || tempGroup != null) {
+                        c.accentPrimary.copy(alpha = 0.16f)
+                    } else {
+                        c.bgSurfaceRaised
+                    },
+                    RoundedCornerShape(6.dp)
+                )
+                .clickable(onClickLabel = "通道分组") { showGroups = true }
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = tempGroup?.group?.name
+                    ?: groupsState.groups.firstOrNull { it.id == matchedGroupId }?.name
+                    ?: "分组",
+                style = t.caption,
+                color = if (matchedGroupId != null || tempGroup != null) c.accentPrimary else c.textSecondary,
+                fontSize = 11.sp,
+                maxLines = 1
+            )
+        }
+    }
+
+    if (showGroups) {
+        val canUse = state.connection == ConnectionState.Connected && !state.adsbMode
+        // 画面内通道：和"建临时组"用的是同一个判定，避免按钮上写着 3 条、点下去变 2 条
+        val visibleFreqs = vfosInView(state.vfos, state.view).map { it.freqHz }
+        ChannelGroupDialog(
+            // 只有真正匹配的那一组才显示"当前"标记
+            state = groupsState.copy(activeId = matchedGroupId),
+            currentSummary = channelSetSummary(state.vfos.map { it.freqHz }),
+            enabled = canUse,
+            visibleSummary = if (visibleFreqs.isEmpty()) null else channelSetSummary(visibleFreqs),
+            onSave = { name -> controller.saveChannelGroup(name) },
+            onUpdate = { id -> controller.saveChannelGroup(currentName(groupsState, id), replaceId = id) },
+            onApply = { id -> controller.applyChannelGroup(id) },
+            onDelete = { id -> controller.deleteChannelGroup(id) },
+            onCreateTemp = { controller.createTempGroupFromView() },
+            onDiscardTemp = { controller.discardTempGroup() },
+            onSaveTempAs = { name -> controller.saveTempGroupAs(name) },
+            onSaveTempTo = { id -> controller.saveTempGroupTo(id) },
+            onDismiss = { showGroups = false }
+        )
     }
 }
+
+/** 覆盖保存时沿用原分组名（弹层没有单独的改名输入）。 */
+private fun currentName(state: SdrController.ChannelGroupsState, id: String): String =
+    state.groups.firstOrNull { it.id == id }?.name ?: "分组"
 
 @Composable
 private fun VfoChip(
