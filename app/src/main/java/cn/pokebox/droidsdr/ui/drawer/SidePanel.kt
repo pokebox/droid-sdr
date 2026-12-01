@@ -405,6 +405,21 @@ fun ControlSidePanel(
             }
         }
         SectionDivider()
+        PanelSection("命令行") {
+            // 只监听回环：外部要连必须经 adb forward，权限边界交给 USB 调试授权
+            ToggleLine(
+                title = "adb 命令行控制",
+                subtitle = if (state.cliEnabled) "127.0.0.1:27183 已监听" else "未监听",
+                checked = state.cliEnabled
+            ) { controller.setCliEnabled(it) }
+            Text(
+                "adb forward tcp:27183 tcp:27183 后连 127.0.0.1:27183；" +
+                    "或直接跑 tools/dsdrctl.py。命令见 docs/CLI.md。",
+                style = t.hint,
+                color = c.textHint
+            )
+        }
+        SectionDivider()
         BandPlanSection(onBandsReload)
         SectionDivider()
 

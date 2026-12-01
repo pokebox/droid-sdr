@@ -918,6 +918,8 @@ data class SdrUiState(
      * 否则会出现"界面上没了、后台还在发"的窗口期。
      */
     val txEnabled: Boolean = false,
+    /** 本机命令行服务是否开启（持久化在 Settings.cliEnabled）。 */
+    val cliEnabled: Boolean = false,
     /** 通道音频录制（与上面的 IQ 录制并存，互不影响）。 */
     val channelRec: ChannelRecording = ChannelRecording(),
     /**

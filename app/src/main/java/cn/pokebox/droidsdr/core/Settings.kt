@@ -243,6 +243,14 @@ class Settings(context: Context) {
         get() = sp.getBoolean("txEnabled", false)
         set(v) = sp.edit().putBoolean("txEnabled", v).apply()
 
+    /**
+     * 本机命令行服务开关。默认开：只监听 127.0.0.1，要从电脑连必须先
+     * `adb forward`，所以"能不能连"由 USB 调试授权决定，默认开着不会多出风险。
+     */
+    var cliEnabled: Boolean
+        get() = sp.getBoolean("cliEnabled", true)
+        set(v) = sp.edit().putBoolean("cliEnabled", v).apply()
+
     var autoBandPlan: Boolean
         get() = sp.getBoolean("autoBandPlan", true)
         set(v) = sp.edit().putBoolean("autoBandPlan", v).apply()
@@ -540,6 +548,7 @@ class Settings(context: Context) {
             imperialUnits = imperialUnits,
             tuningMode = tuningMode,
             txEnabled = txEnabled,
+            cliEnabled = cliEnabled,
             bookmarks = bookmarks,
             bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },

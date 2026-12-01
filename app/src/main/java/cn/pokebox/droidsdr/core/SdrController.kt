@@ -16,6 +16,8 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import cn.pokebox.droidsdr.core.cli.CliCommands
+import cn.pokebox.droidsdr.core.cli.CliServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -383,6 +385,24 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var dragBaseHz = 0L
     private var dragAccumHz = 0.0
 
+    // ---------------------------------------------------------------- 命令行
+
+    /**
+     * 本机命令行服务（127.0.0.1:27183）。
+     *
+     * 从电脑上用：`adb forward tcp:27183 tcp:27183` 后连 127.0.0.1:27183，
+     * 命令见 [cn.pokebox.droidsdr.core.cli.CliCommands] 的 help。
+     * 命令走的是同一个控制器，界面里的约束（通道锁、ADS-B、发射总开关）照样生效。
+     */
+    // lazy：init 块里就要启动它，而属性按声明顺序初始化，直接初始化会拿到未构造完的对象
+    val cli: CliServer by lazy { CliServer { line -> CliCommands.execute(this, line) } }
+
+    fun setCliEnabled(on: Boolean) {
+        settings.cliEnabled = on
+        _uiState.value = _uiState.value.copy(cliEnabled = on)
+        if (on) cli.start() else cli.stop()
+    }
+
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
@@ -402,6 +422,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         refreshTxFiles()
         startStreaming()
         startLevelPolling()
+        // 命令行服务跟着进程走：前台服务会把进程留住，所以切后台也能继续用 adb 控制
+        if (settings.cliEnabled) cli.start()
         // 把显示窗口同步给引擎（仅用于诊断/后续显示相关功能）。
         // **不再用它门控音频**：视图只是裁剪范围，移出屏幕不等于通道没有数据。
         // distinctUntilChanged 保证拖动时也只有窗口真的变了才过 JNI。
@@ -1057,6 +1079,24 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /**
+     * 直接指定可视跨度（Hz）。
+     *
+     * 与滑块按档位算跨度不同，这里给多少就是多少（夹到本机有效采样率为止）——
+     * 命令行和自动化要的是"500k 就是 500000"，不是"约等于 499999"。
+     */
+    fun setViewSpan(spanHz: Long) {
+        if (_uiState.value.adsbMode) return
+        val st = _uiState.value
+        val span = clampSpan(spanHz, st.effectiveSampleRateHz)
+        if (span == st.view.spanHz) return
+        // 跨度变了，视图中心可能落到没有数据的区域：夹回可显示范围
+        val half = st.effectiveSampleRateHz / 2L
+        val room = (half - span / 2).coerceAtLeast(0L)
+        val center = clampHz(st.view.centerHz, st.hwCenterHz - room, st.hwCenterHz + room)
+        _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = span))
+    }
+
     /** 直接下发硬件中心频率（节流 80ms：hackrf_set_freq 是同步 USB 传输）。 */
     private fun pushCenter(hz: Long) {
         if (!SdrNative.available) return
@@ -1077,7 +1117,6 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     // ---------------------------------------------------------------- VFO
 
-    /** 新建 VFO。上限 6 条：每条都是一整套解调线程，再多手机撑不住。 */
     // ---------------------------------------------------------------- 通道分组
 
     /**
@@ -1368,6 +1407,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    /** 新建 VFO。上限 6 条：每条都是一整套解调线程，再多手机撑不住。 */
     fun addVfo() {
         // ADS-B 模式占满整个 2 MHz 带宽，新建通道只会得到一条无处安放的音频通道
         if (_uiState.value.adsbMode) return
