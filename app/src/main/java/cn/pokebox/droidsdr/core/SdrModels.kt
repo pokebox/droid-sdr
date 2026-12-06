@@ -948,6 +948,8 @@ data class SdrUiState(
      * 只影响显示，不改任何计算：数据层永远是 ADS-B 原始单位。换算集中在 [Units]。
      */
     val imperialUnits: Boolean = false,
+    /** 跟踪模式：每秒主动更新本机位置（见 [LocationTracker]）。 */
+    val trackingMode: Boolean = false,
     /** 调谐模式：跟随视图移动，或固定居中。 */
     val tuningMode: TuningMode = TuningMode.NORMAL,
     /**

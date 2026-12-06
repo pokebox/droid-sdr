@@ -216,7 +216,9 @@ fun SdrApp(controller: SdrController) {
                     onDismiss = { showAdsbMap = false },
                     coverage = coverage,
                     coverageOn = coverageOn,
-                    onToggleCoverage = { coverageOn = !coverageOn }
+                    onToggleCoverage = { coverageOn = !coverageOn },
+                    trackingOn = state.trackingMode,
+                    onSetTracking = { controller.setTrackingMode(it) }
                 )
             }
             }

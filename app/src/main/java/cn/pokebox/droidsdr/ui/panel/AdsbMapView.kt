@@ -1,9 +1,12 @@
 package cn.pokebox.droidsdr.ui.panel
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,6 +62,7 @@ import androidx.compose.ui.window.Dialog
 import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.core.LocationTracker
 import cn.pokebox.droidsdr.ui.map.MapHandle
 import cn.pokebox.droidsdr.ui.map.MapSurface
 import cn.pokebox.droidsdr.ui.map.RadarCoverage
@@ -77,6 +82,7 @@ import kotlin.math.roundToInt
  * 交互与雷达图对齐：以「我」为中心画同心距离圆；可拖动、双指缩放；底部列表与地图联动，
  * 点列表把目标挪进视野并在其上方弹数据气泡。
  */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun AdsbMapOverlay(
     adsb: AdsbState,
@@ -89,7 +95,10 @@ fun AdsbMapOverlay(
      */
     coverage: RadarCoverage,
     coverageOn: Boolean,
-    onToggleCoverage: () -> Unit
+    onToggleCoverage: () -> Unit,
+    /** 跟踪模式：每秒主动更新本机位置。 */
+    trackingOn: Boolean,
+    onSetTracking: (Boolean) -> Unit
 ) {
     BackHandler { onDismiss() }
     val c = SdrTheme.colors
@@ -112,6 +121,25 @@ fun AdsbMapOverlay(
         val lat = data.receiverLat
         val lon = data.receiverLon
         if (lat != null && lon != null) LatLon(lat, lon) else null
+    }
+
+    // 定位权限与跟踪开关
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var canLocate by remember { mutableStateOf(LocationTracker.hasPermission(ctx)) }
+    val locPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        canLocate = result.values.any { it }
+        // 用户刚把权限给了，那这次长按的意图就是"开跟踪"，直接打开，不用再按一次
+        if (canLocate) onSetTracking(true)
+    }
+    fun requestLocationPermission() {
+        locPermission.launch(
+            arrayOf(
+                android.Manifest.permission.ACCESS_FINE_LOCATION,
+                android.Manifest.permission.ACCESS_COARSE_LOCATION
+            )
+        )
     }
 
     /** 把相机移到某个经纬度；已经在视野内就不动，避免点一下列表画面乱跳。 */
@@ -149,8 +177,12 @@ fun AdsbMapOverlay(
                             buildString {
                                 append("${data.aircraft.size} 架 · 有位置 ${data.withPosition}")
                                 append(
-                                    if (me == null) " · 未授权定位，以目标分布居中"
-                                    else " · 以我为中心"
+                                    when {
+                                        me == null && !canLocate -> " · 未授权定位，以目标分布居中"
+                                        me == null -> " · 正在取我的位置"
+                                        trackingOn -> " · 跟踪中（每秒）· 以我为中心"
+                                        else -> " · 以我为中心"
+                                    }
                                 )
                                 if (coverageOn && coverage.maxKm > 0f) {
                                     append(" · 覆盖最远 ${coverage.maxKm.roundToInt()} km")
@@ -292,21 +324,48 @@ fun AdsbMapOverlay(
                             )
                         }
 
-                        if (me != null) {
-                            IconButton(
-                                // 回到我：强制搬运，不走"已在视野内就跳过"的判断
-                                onClick = {
-                                    // 回到我：强制搬运，不走"已在视野内就跳过"的判断
-                                    mapHandle?.focusOn(me.lat, me.lon, force = true)
-                                },
+                        if (me != null || canLocate) {
+                            // 长按＝跟踪模式：每秒要一次最新位置。短按仍是"回到我"。
+                            // 跟踪打开后按钮变实心并常亮，避免用户忘了它还在跑
+                            Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(c.bgSurface.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                                    .background(
+                                        if (trackingOn) c.accentPrimary.copy(alpha = 0.22f)
+                                        else c.bgSurface.copy(alpha = 0.85f),
+                                        RoundedCornerShape(18.dp)
+                                    )
+                                    .combinedClickable(
+                                        onClickLabel = "回到我的位置",
+                                        onLongClickLabel = if (trackingOn) "关闭位置跟踪" else "开启位置跟踪",
+                                        onClick = {
+                                            if (me != null) {
+                                                // 回到我：强制搬运，不走"已在视野内就跳过"的判断
+                                                mapHandle?.focusOn(me.lat, me.lon, force = true)
+                                            } else if (canLocate) {
+                                                onSetTracking(true)
+                                            } else {
+                                                requestLocationPermission()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (!canLocate) {
+                                                requestLocationPermission()
+                                            } else {
+                                                onSetTracking(!trackingOn)
+                                            }
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    Icons.Default.MyLocation,
-                                    contentDescription = "回到我的位置",
-                                    tint = c.accentPrimary,
+                                    if (trackingOn) Icons.Default.GpsFixed else Icons.Default.MyLocation,
+                                    contentDescription = if (trackingOn) {
+                                        "位置跟踪中（每秒更新），长按关闭"
+                                    } else {
+                                        "回到我的位置，长按开启位置跟踪"
+                                    },
+                                    tint = if (trackingOn || me != null) c.accentPrimary else c.textSecondary,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }

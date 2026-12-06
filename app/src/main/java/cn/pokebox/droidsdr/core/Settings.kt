@@ -252,6 +252,16 @@ class Settings(context: Context) {
         get() = sp.getBoolean("imperialUnits", false)
         set(v) = sp.edit().putBoolean("imperialUnits", v).apply()
 
+    /**
+     * 跟踪模式：每秒主动取一次本机位置。
+     *
+     * 默认关——静态使用没有意义，只费电。打开后静止/移动都能拿到新鲜坐标，
+     * 本地 CPR 的参考点才跟得上设备。
+     */
+    var trackingMode: Boolean
+        get() = sp.getBoolean("trackingMode", false)
+        set(v) = sp.edit().putBoolean("trackingMode", v).apply()
+
     /** 调谐模式。默认 Normal。 */
     var tuningMode: TuningMode
         get() = if (sp.getString("tuningMode", "normal") == "center") TuningMode.CENTER else TuningMode.NORMAL
@@ -538,6 +548,7 @@ class Settings(context: Context) {
             ),
             autoBandPlan = autoBandPlan,
             imperialUnits = imperialUnits,
+            trackingMode = trackingMode,
             tuningMode = tuningMode,
             txEnabled = txEnabled,
             bookmarks = bookmarks,

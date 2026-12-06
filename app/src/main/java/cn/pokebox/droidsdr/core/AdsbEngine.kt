@@ -41,6 +41,10 @@ class AdsbEngine {
     @Volatile
     private var receiverLon: Double? = null
 
+    /** 参考点的时间戳（单调时钟）。没有它会犯"把一小时前的位置当成现在的"这种错。 */
+    @Volatile
+    private var receiverAtMs: Long = 0L
+
     private var job: Job? = null
     private var totalFrames = 0L
     private var framesThisSecond = 0
@@ -51,8 +55,35 @@ class AdsbEngine {
         /** 多久没消息就认为飞机已经离开覆盖范围。dump1090 也用 60 s，界面按 FADE_END_MS 淡出。 */
         private const val EXPIRE_MS = FADE_END_MS
 
-        /** 本地解码的最大可信距离：超过它多半解出了镜像点。 */
-        private const val LOCAL_MAX_KM = 500.0
+        /**
+         * 参考点的有效期。超过它就不再用于本地解码。
+         *
+         * 取值要盖住"被动刷新"的间隔（见 SdrController 的 30 s 缓存刷新）：静置的使用者
+         * 不打开跟踪模式时，参考点最多也就 30 s 旧；一旦设备在移动而刷新停了，
+         * 45 s 后本地解码自动退出，改走不需要参考点的全局解码。
+         */
+        internal const val RECEIVER_TTL_MS = 45_000L
+
+        /**
+         * 局部解与"这条航迹上一位置"的允许偏差。
+         *
+         * 飞机在 0.5 s 内最多移动几百米，超过几公里就说明这帧解到了别的分区——
+         * 这比"按参考点算距离"可靠得多：参考点本身错了的时候，按它算距离永远是对的。
+         */
+        internal const val LOCAL_GATE_KM = 8.0
+
+        /**
+         * 局部解能不能采纳：参考点要新鲜，解出来的点还要接得上已有航迹。
+         *
+         * 抽成纯函数是为了能单测——这条规则决定了"设备在移动时会不会把飞机画到
+         * 几百公里外"，不该只靠肉眼在真机上验。
+         */
+        fun localFixAcceptable(prev: LatLon?, p: LatLon, refAgeMs: Long): Boolean {
+            // 没有上一位置就等于没有航迹可续：首次定位一律等全局解，别拿可能过期的参考去赌分区
+            if (prev == null) return false
+            if (refAgeMs > RECEIVER_TTL_MS) return false
+            return AdsbDecoder.distanceKm(prev.lat, prev.lon, p.lat, p.lon) <= LOCAL_GATE_KM
+        }
 
         private const val POLL_MS = 100L
 
@@ -117,6 +148,8 @@ class AdsbEngine {
     fun setReceiver(lat: Double?, lon: Double?, accuracyM: Float? = null) {
         receiverLat = lat
         receiverLon = lon
+        // 时间戳只在这里记：参考点"有多新"直接决定本地解码还能不能用
+        receiverAtMs = SystemClock.elapsedRealtime()
         _state.value = _state.value.copy(
             receiverLat = lat,
             receiverLon = lon,
@@ -229,9 +262,12 @@ class AdsbEngine {
             if (u.onGround) {
                 // 地面位置走 90° 网格，**不能**塞进空中的奇偶配对里 ——
                 // 混进去会把同一架飞机的纬度算到另一个半球去。
+                // 地面目标没有全局解可用，只能靠参考点：那就必须要求参考点是新的，
+                // 否则机场边的车一动，停机坪上的目标就整体搬到几十公里外
                 val rLat = receiverLat
                 val rLon = receiverLon
-                if (rLat != null && rLon != null) {
+                val fresh = SystemClock.elapsedRealtime() - receiverAtMs <= RECEIVER_TTL_MS
+                if (rLat != null && rLon != null && fresh) {
                     val p = AdsbDecoder.decodeSurfaceCpr(cpr, rLat, rLon)
                     if (p != null) {
                         // 位置是否采纳由 TrailBuilder 统一裁决（跳点不挪当前位置），
@@ -251,23 +287,34 @@ class AdsbEngine {
     }
 
     /**
-     * 解位置：有接收机坐标时优先本地解码（单帧即可），否则等奇偶配对做全局解码。
+     * 解位置：**全局优先**，局部只作兜底。
      *
-     * 本地解码必须先做合理性检查 —— 没有参考点时它一定会解出某个点，
-     * 包括几千公里外的镜像点。超过 [LOCAL_MAX_KM] 就当解失败，退回全局解码。
+     * 全局解码（奇偶帧配对）不需要任何参考点，因此是唯一"设备在移动也不会算错"的路径；
+     * 局部解码（单帧 + 参考点）快，但参考点一旦过期或设备在动，就会按错的分区解出
+     * 几百公里外的坐标。所以：
+     *
+     * 1. 奇偶帧能配上就只用全局解，局部解连试都不试；
+     * 2. 配不上对时才用局部解，且必须同时满足 [localFixAcceptable]：参考点足够新、
+     *    解出来的点能接上这条航迹的上一位置。宁可这一帧没有位置，也不要让飞机在地图上
+     *    跳到一个错的分区去。
      */
     private fun resolvePosition(icao: String, cpr: CprFrame): LatLon? {
-        val rLat = receiverLat
-        val rLon = receiverLon
-        if (rLat != null && rLon != null) {
-            val p = AdsbDecoder.decodeLocalCpr(cpr, rLat, rLon)
-            if (p != null && AdsbDecoder.distanceKm(rLat, rLon, p.lat, p.lon) <= LOCAL_MAX_KM) {
-                return p
-            }
+        val even = cprEven[icao]
+        val odd = cprOdd[icao]
+        if (even != null && odd != null) {
+            AdsbDecoder.decodeGlobalCpr(even, odd, cpr.odd)?.let { return it }
         }
-        val even = cprEven[icao] ?: return null
-        val odd = cprOdd[icao] ?: return null
-        return AdsbDecoder.decodeGlobalCpr(even, odd, cpr.odd)
+
+        val rLat = receiverLat ?: return null
+        val rLon = receiverLon ?: return null
+        val p = AdsbDecoder.decodeLocalCpr(cpr, rLat, rLon) ?: return null
+        val prev = aircraft[icao]?.let { a ->
+            val la = a.lat
+            val lo = a.lon
+            if (la != null && lo != null) LatLon(la, lo) else null
+        }
+        val age = SystemClock.elapsedRealtime() - receiverAtMs
+        return if (localFixAcceptable(prev, p, age)) p else null
     }
 
     private fun prune(nowMs: Long) {

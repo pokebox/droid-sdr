@@ -383,6 +383,48 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var dragBaseHz = 0L
     private var dragAccumHz = 0.0
 
+    /**
+     * 主动定位。跟踪模式打开时每秒一个点，直接喂给 ADS-B 引擎当参考点。
+     *
+     * lazy：init 里就要用它，而 [adsb] 声明在文件靠后的位置，直接初始化会拿到空引用。
+     */
+    private val locationTracker by lazy {
+        LocationTracker(app) { lat, lon, acc -> adsb.setReceiver(lat, lon, acc) }
+    }
+
+    /**
+     * 跟踪模式：每秒向系统要一次本机位置。
+     *
+     * 关掉 = 只用系统缓存定位，且靠 30 s 一次的被动刷新兜着；打开 = 主动订阅 GPS/网络。
+     * 状态进 [SdrUiState] 是为了让界面上的定位按钮能显示"正在跟踪"。
+     */
+    fun setTrackingMode(on: Boolean) {
+        settings.trackingMode = on
+        _uiState.value = _uiState.value.copy(trackingMode = on)
+        if (on) {
+            // 没权限（或两个 provider 都被关掉）时 start() 返回 false：这时别让界面显示
+            // "正在跟踪"——那会让人以为位置在刷新，其实一个点都没来。交给界面去要权限。
+            if (!locationTracker.start()) {
+                settings.trackingMode = false
+                _uiState.value = _uiState.value.copy(trackingMode = false)
+            }
+        } else {
+            locationTracker.stop()
+        }
+    }
+
+    /**
+     * 把系统缓存的定位推给引擎，作为本地 CPR 解码的参考点。
+     *
+     * 只在 ADS-B 开启时才有意义；缓存过期（见 [LocationTracker.CACHED_STALE_MS]）就什么都不做，
+     * 让引擎走不需要参考点的全局解码。
+     */
+    fun pushCachedLocation() {
+        val loc = LocationTracker.bestCachedFix(app) ?: return
+        val acc = if (loc.hasAccuracy() && loc.accuracy > 0f) loc.accuracy else null
+        adsb.setReceiver(loc.latitude, loc.longitude, acc)
+    }
+
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
@@ -410,6 +452,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 .map { it.view.startHz to it.view.endHz }
                 .distinctUntilChanged()
                 .collect { (s, e) -> if (SdrNative.available) SdrNative.setViewWindow(s, e) }
+        }
+
+        // 跟踪模式跟着进程活着：上次开着就继续开，不必每次进应用再长按一次
+        if (_uiState.value.trackingMode) setTrackingMode(true)
+
+        // 没开跟踪时，参考点靠这条 30 s 的被动刷新保持新鲜：只读系统缓存，不点亮 GPS，
+        // 静置的使用者不会为此多耗电。ADS-B 没开时不用管。
+        viewModelScope.launch(Dispatchers.Default) {
+            while (true) {
+                delay(30_000L)
+                if (!_uiState.value.trackingMode) pushCachedLocation()
+            }
         }
     }
 
