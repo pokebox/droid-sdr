@@ -397,15 +397,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * 关掉 = 只用系统缓存定位，且靠 30 s 一次的被动刷新兜着；打开 = 主动订阅 GPS/网络。
      * 状态进 [SdrUiState] 是为了让界面上的定位按钮能显示"正在跟踪"。
+     *
+     * **刻意不持久化**：每次进应用都是关的，要用就由用户自己按一下。这是持续订阅
+     * GPS 的开关，跟着上次的意图自动打开会让人在不知情的情况下被持续定位。
      */
     fun setTrackingMode(on: Boolean) {
-        settings.trackingMode = on
         _uiState.value = _uiState.value.copy(trackingMode = on)
         if (on) {
             // 没权限（或两个 provider 都被关掉）时 start() 返回 false：这时别让界面显示
             // "正在跟踪"——那会让人以为位置在刷新，其实一个点都没来。交给界面去要权限。
             if (!locationTracker.start()) {
-                settings.trackingMode = false
                 _uiState.value = _uiState.value.copy(trackingMode = false)
             }
         } else {
@@ -454,8 +455,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 .collect { (s, e) -> if (SdrNative.available) SdrNative.setViewWindow(s, e) }
         }
 
-        // 跟踪模式跟着进程活着：上次开着就继续开，不必每次进应用再长按一次
-        if (_uiState.value.trackingMode) setTrackingMode(true)
+        // 跟踪模式在这里**没有恢复动作**：它是持续订阅 GPS 的开关，不持久化，
+        // 每次进应用都由用户自己按。相关联动的初始化也不能写在这个 init 块里——
+        // 位置回调要写 adsb，而 adsb 声明在文件末尾，此时尚未赋值。
 
         // 没开跟踪时，参考点靠这条 30 s 的被动刷新保持新鲜：只读系统缓存，不点亮 GPS，
         // 静置的使用者不会为此多耗电。ADS-B 没开时不用管。
