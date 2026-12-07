@@ -51,8 +51,8 @@ class InputDispatcher(
     private var ticker: Job? = null
     private var nowPlayingJob: Job? = null
 
-    /** 媒体卡片上显示的"现在在听什么"。 */
-    private class NowPlaying(val playing: Boolean, val title: String, val subtitle: String)
+    /** 媒体卡片上显示的"现在在听什么"。[audible] 为 false 时会话整个收起来。 */
+    private class NowPlaying(val audible: Boolean, val title: String, val subtitle: String)
 
     /**
      * 面板打开期间置 true：按键只上报用于高亮，**不执行任何动作**。
@@ -165,7 +165,8 @@ class InputDispatcher(
                     MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
                         MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS
                 )
-                isActive = true
+                // 刻意不在这里 isActive = true：激活与否交给 [publishNowPlayingLoop]
+                // 按"当前有没有声音输出"决定。否则未连接时也会先闪一下空的媒体卡片。
             }
         }
         applyFocusPolicy()
@@ -199,7 +200,10 @@ class InputDispatcher(
             .map { s ->
                 val v = s.vfos.firstOrNull { it.id == s.selectedVfoId }
                 NowPlaying(
-                    playing = s.connection == ConnectionState.Connected,
+                    // 只有"真的在往扬声器送声音"才让系统显示媒体卡片：
+                    // 连着设备且不是 ADS-B 模式。ADS-B 占满整个带宽、根本不出声，
+                    // 断开/拔线之后更没得播 —— 这两种情况都不该在状态栏留媒体窗。
+                    audible = s.connection == ConnectionState.Connected && !s.adsbMode,
                     title = when {
                         s.adsbMode -> "ADS-B · 1090 MHz"
                         v != null -> "${FreqFormat.compact(v.freqHz, 3)} ${v.mode.label}"
@@ -215,6 +219,12 @@ class InputDispatcher(
     private fun pushNowPlaying(np: NowPlaying) {
         val s = session ?: return
         runCatching {
+            if (!np.audible) {
+                deactivateSession(s)
+                return@runCatching
+            }
+            // 断开期间会话是失活的，重新有声音时再激活
+            if (!s.isActive) s.isActive = true
             s.setMetadata(
                 MediaMetadata.Builder()
                     .putString(MediaMetadata.METADATA_KEY_TITLE, np.title)
@@ -222,17 +232,37 @@ class InputDispatcher(
                     .build()
             )
             // 不声明任何 action：卡片上没有播放/暂停按钮，就不会出现"按了没反应"。
-            // 状态照实报（连着就是 PLAYING），系统据此把音频当成"正在播放的媒体"。
             s.setPlaybackState(
                 PlaybackState.Builder()
                     .setState(
-                        if (np.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                        PlaybackState.STATE_PLAYING,
                         PlaybackState.PLAYBACK_POSITION_UNKNOWN,
                         1f
                     )
                     .build()
             )
         }
+    }
+
+    /**
+     * 没有音频输出时把会话彻底收起来。
+     *
+     * 三件事缺一不可：清 metadata（卡片上的标题/封面）、置 STOPPED（不是 PAUSED——
+     * 暂停态在系统看来仍是"一个媒体会话"，灵动岛和媒体卡片照样留着）、
+     * 最后置 `isActive = false`，系统才会把它从媒体列表中移除。
+     */
+    private fun deactivateSession(s: MediaSession) {
+        s.setMetadata(null)
+        s.setPlaybackState(
+            PlaybackState.Builder()
+                .setState(
+                    PlaybackState.STATE_STOPPED,
+                    PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                    0f
+                )
+                .build()
+        )
+        s.isActive = false
     }
 
     /** 只停轮询，保留 MediaSession（退到后台时用）。 */

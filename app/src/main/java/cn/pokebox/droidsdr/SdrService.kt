@@ -56,10 +56,16 @@ class SdrService : Service() {
             runCatching { ctx.startService(i) }
         }
 
+        /**
+         * 停止并移除常驻通知。
+         *
+         * 用 [Context.stopService] 而不是发一个 ACTION_STOP 让服务自己退出：后者是
+         * `startService`，在应用处于后台时（息屏、拔线那一刻）会被系统拒绝
+         * （background start not allowed），异常一吞，服务就永远停不下来，
+         * 通知栏一直挂着"正在接收"。stopService 没有这个限制。
+         */
         fun stop(ctx: Context) {
-            runCatching {
-                ctx.startService(Intent(ctx, SdrService::class.java).apply { action = ACTION_STOP })
-            }
+            runCatching { ctx.stopService(Intent(ctx, SdrService::class.java)) }
         }
     }
 
@@ -85,6 +91,14 @@ class SdrService : Service() {
 
     override fun onDestroy() {
         releaseWakeLock()
+        // 无论是走 ACTION_STOP 还是被 stopService 直接销毁，都要显式撤掉前台状态：
+        // 只依赖系统自动清理的话，个别 ROM 会把通知留到进程下次启动。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { stopForeground(true) }
+        }
         super.onDestroy()
     }
 

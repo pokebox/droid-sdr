@@ -3142,6 +3142,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             adsbMode = true
         )
         persist()
+        // 通知栏改成"ADS-B · 航空器监视"：这一刻起不再有音频，也不再是某个频率的守听
+        refreshRxNotification()
         if (SdrNative.available) {
             viewModelScope.launch(Dispatchers.IO) {
                 // 顺序同 connect()：先采样率再抽取，最后才搬中心频率。
@@ -3168,6 +3170,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                             )
                         }
                         reportError(ConnectionError.SourceStartFailed)
+                        // 已经退回普通接收，通知文字也要跟着退回去
+                        refreshRxNotification()
                     }
                     return@launch
                 }
@@ -3219,6 +3223,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             // 退出 ADS-B 立刻把恢复后的射频参数落盘：enterAdsbMode 已经写过一次盘，
             // 不覆盖就会留下"2 MS/s + 1090 MHz"的配置。
             persist()
+            // 回到普通接收，通知栏换回"频率 · 后台持续接收"
+            refreshRxNotification()
             if (SdrNative.available) {
                 // 恢复采样率同样是"停流→重写寄存器→重起流"，RSP1 上要几百毫秒，
                 // 不能放在主线程；失败同样意味着设备失联，要把句柄丢掉。
@@ -4125,19 +4131,40 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     /** 启动/刷新接收前台服务。断开时由 [disconnect] 停掉。 */
     private fun startRxService() {
-        val st = _uiState.value
-        val vfo = st.selectedVfo
-        val text = if (vfo == null) {
-            "正在接收"
-        } else {
-            "${FreqFormat.compact(vfo.freqHz, 3)} ${vfo.mode.label} · 后台持续接收"
-        }
         runCatching {
             cn.pokebox.droidsdr.SdrService.start(
                 getApplication(),
                 getApplication<Application>().getString(cn.pokebox.droidsdr.R.string.app_name),
-                text
+                rxNotificationText(_uiState.value)
             )
+        }
+    }
+
+    /** 服务已经在前台跑着时只换文字，不重复走一遍 startForegroundService。 */
+    private fun refreshRxNotification() {
+        runCatching {
+            cn.pokebox.droidsdr.SdrService.update(
+                getApplication(),
+                getApplication<Application>().getString(cn.pokebox.droidsdr.R.string.app_name),
+                rxNotificationText(_uiState.value)
+            )
+        }
+    }
+
+    /**
+     * 通知栏文字。
+     *
+     * ADS-B 模式不能沿用"某频率 · 后台持续接收"：那段时间整段带宽都在收 1090 MHz，
+     * 没有"当前通道"可言，也根本不出音频。照实写清在做什么，用户扫一眼就知道
+     * 现在不是在守听。
+     */
+    private fun rxNotificationText(st: SdrUiState): String {
+        if (st.adsbMode) return "ADS-B · 1090 MHz · 航空器监视"
+        val vfo = st.selectedVfo
+        return if (vfo == null) {
+            "正在接收"
+        } else {
+            "${FreqFormat.compact(vfo.freqHz, 3)} ${vfo.mode.label} · 后台持续接收"
         }
     }
 
