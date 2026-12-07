@@ -8,6 +8,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
@@ -55,6 +58,41 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private val usb = UsbAccess(app)
     private val audio = AudioPlayer()
     private val settings = Settings(app)
+
+    /**
+     * 音频输出设备变化（插拔耳机、蓝牙连上、ColorOS 的"双耳机音频共享"）。
+     *
+     * droidSDR 的 AudioTrack 是**长生命周期**的：连上设备时建一次，之后一直往里写。
+     * 音乐 App 每首歌都重建 track，所以"连第二副耳机 → 共享音频"立刻生效；
+     * 我们如果不重建，系统重算路由时这条旧 track 很可能还挂在第一副耳机上，
+     * 表现就是"别人家能双耳机，droidSDR 只有一边响"。
+     * 这里在输出设备集合变化后重建一次（约 0.1 s 静音），让新路由真正生效。
+     */
+    private val audioRouteCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (addedDevices.any { it.isSink }) scheduleAudioRebuild("output added")
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (removedDevices.any { it.isSink }) scheduleAudioRebuild("output removed")
+        }
+    }
+
+    private var audioRebuildJob: Job? = null
+
+    private fun scheduleAudioRebuild(reason: String) {
+        if (!audio.isRunning) return
+        audioRebuildJob?.cancel()
+        audioRebuildJob = viewModelScope.launch {
+            // 一次连接往往连着来两三个回调（A2DP 连上 → 路由切换 → 音量同步），
+            // 等它们落定再重建，免得连着打断三次
+            delay(500)
+            if (!audio.isRunning) return@launch
+            Log.i("SdrController", "audio route changed ($reason) → rebuild track")
+            audio.stop()
+            audio.start()
+        }
+    }
 
     /**
      * 每通道一个音频录制器（WAV / OGG）。
@@ -438,6 +476,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 app.registerReceiver(detachReceiver, filter)
             }
+        }
+        // 输出设备变化就重建音频输出：蓝牙换设备、插拔耳机、开启"双耳机音频共享"都走这里
+        runCatching {
+            val am = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.registerAudioDeviceCallback(audioRouteCallback, null)
         }
         // 发射录音列表扫的是本地目录，与设备连没连无关。
         // 不在这里扫一次的话，未连接时打开录制页会看到「还没有 IQ 录音」，

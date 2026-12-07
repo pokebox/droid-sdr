@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -11,6 +12,8 @@ import android.util.Log
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import cn.pokebox.droidsdr.core.ConnectionState
+import cn.pokebox.droidsdr.core.FreqFormat
 import cn.pokebox.droidsdr.core.SdrController
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,6 +22,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -44,6 +49,10 @@ class InputDispatcher(
     private var session: MediaSession? = null
     private var focusRequest: AudioFocusRequest? = null
     private var ticker: Job? = null
+    private var nowPlayingJob: Job? = null
+
+    /** 媒体卡片上显示的"现在在听什么"。 */
+    private class NowPlaying(val playing: Boolean, val title: String, val subtitle: String)
 
     /**
      * 面板打开期间置 true：按键只上报用于高亮，**不执行任何动作**。
@@ -160,6 +169,11 @@ class InputDispatcher(
             }
         }
         applyFocusPolicy()
+        // 媒体卡片 / 控制中心的"正在播放"卡片：ColorOS 16 的双耳机音频共享入口就挂在那张卡片上，
+        // 没有 metadata + PlaybackState 的会话在系统看来只是"一个后台服务"，卡片不会出现。
+        if (nowPlayingJob == null) {
+            nowPlayingJob = scope.launch { publishNowPlayingLoop() }
+        }
         if (ticker == null) {
             ticker = scope.launch {
                 var last = System.nanoTime()
@@ -171,6 +185,53 @@ class InputDispatcher(
                     tick(dtMs)
                 }
             }
+        }
+    }
+
+    /**
+     * 跟着控制器状态更新"正在播放"。
+     *
+     * 只订阅选中通道/连接状态/ADS-B 这几个会改变卡片文案的量，并 distinctUntilChanged：
+     * uiState 里还有 5 Hz 的电平，直接收会把 metadata 每 200 ms 重设一次。
+     */
+    private suspend fun publishNowPlayingLoop() {
+        controller.uiState
+            .map { s ->
+                val v = s.vfos.firstOrNull { it.id == s.selectedVfoId }
+                NowPlaying(
+                    playing = s.connection == ConnectionState.Connected,
+                    title = when {
+                        s.adsbMode -> "ADS-B · 1090 MHz"
+                        v != null -> "${FreqFormat.compact(v.freqHz, 3)} ${v.mode.label}"
+                        else -> "droidSDR"
+                    },
+                    subtitle = if (s.adsbMode) "航空器监视" else "droidSDR 接收机"
+                )
+            }
+            .distinctUntilChanged()
+            .collect { pushNowPlaying(it) }
+    }
+
+    private fun pushNowPlaying(np: NowPlaying) {
+        val s = session ?: return
+        runCatching {
+            s.setMetadata(
+                MediaMetadata.Builder()
+                    .putString(MediaMetadata.METADATA_KEY_TITLE, np.title)
+                    .putString(MediaMetadata.METADATA_KEY_ARTIST, np.subtitle)
+                    .build()
+            )
+            // 不声明任何 action：卡片上没有播放/暂停按钮，就不会出现"按了没反应"。
+            // 状态照实报（连着就是 PLAYING），系统据此把音频当成"正在播放的媒体"。
+            s.setPlaybackState(
+                PlaybackState.Builder()
+                    .setState(
+                        if (np.playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
+                        PlaybackState.PLAYBACK_POSITION_UNKNOWN,
+                        1f
+                    )
+                    .build()
+            )
         }
     }
 
@@ -186,6 +247,8 @@ class InputDispatcher(
     fun stop() {
         ticker?.cancel()
         ticker = null
+        nowPlayingJob?.cancel()
+        nowPlayingJob = null
         session?.isActive = false
         session?.release()
         session = null
