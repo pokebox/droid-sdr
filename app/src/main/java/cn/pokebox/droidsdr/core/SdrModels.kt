@@ -950,6 +950,12 @@ data class SdrUiState(
     val imperialUnits: Boolean = false,
     /** 跟踪模式：每秒主动更新本机位置（见 [LocationTracker]）。 */
     val trackingMode: Boolean = false,
+    /**
+     * 卫星联动（rigctld 服务）是否在监听。
+     *
+     * 不持久化：开启等于允许局域网内的跟踪软件改接收频率，每次由用户自己打开。
+     */
+    val rigServerOn: Boolean = false,
     /** 调谐模式：跟随视图移动，或固定居中。 */
     val tuningMode: TuningMode = TuningMode.NORMAL,
     /**

@@ -405,6 +405,29 @@ fun ControlSidePanel(
             }
         }
         SectionDivider()
+        // 卫星联动：Look4Sat 的「Radio → Network」按 rigctld 协议往 4532 端口写
+        // `F <频率>`，默认每秒一次做多普勒补偿。这里只开接收侧控制。
+        PanelSection("卫星联动") {
+            ToggleLine(
+                title = "rigctld 服务",
+                subtitle = when {
+                    state.adsbMode -> "ADS-B 模式下不可用（整段带宽归解码器）"
+                    state.rigServerOn -> {
+                        val v = state.selectedVfo
+                        "监听 0.0.0.0:4532 · " + when {
+                            state.connection != ConnectionState.Connected -> "未接设备，暂无可调通道"
+                            v == null -> "当前无通道"
+                            else -> "控制 ${FreqFormat.compact(v.freqHz, 3)} ${v.mode.label}"
+                        }
+                    }
+                    else -> "Look4Sat 里填 127.0.0.1 : 4532，即可用多普勒联动当前通道"
+                },
+                checked = state.rigServerOn,
+                // 未连接也允许先开：跟踪软件可以一直推着，接上设备立刻生效
+                enabled = !state.adsbMode
+            ) { controller.setRigServerEnabled(it) }
+        }
+        SectionDivider()
         BandPlanSection(onBandsReload)
         SectionDivider()
 

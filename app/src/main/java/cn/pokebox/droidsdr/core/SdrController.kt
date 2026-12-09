@@ -464,6 +464,60 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         adsb.setReceiver(loc.latitude, loc.longitude, acc)
     }
 
+    // ------------------------------------------------------------ 卫星联动（rigctld）
+
+    /**
+     * rigctld 控制服务：给 Look4Sat 这类卫星跟踪软件做频率/模式联动。
+     *
+     * **刻意不持久化开关**。它是"允许局域网内其他程序改你的接收频率"的许可，
+     * 每次进应用都由用户自己打开——和持续定位同一个道理。
+     */
+    private var rigServer: cn.pokebox.droidsdr.core.rig.RigCtlServer? = null
+
+    fun setRigServerEnabled(on: Boolean) {
+        if (on == _uiState.value.rigServerOn) return
+        if (!on) {
+            rigServer?.stop()
+            rigServer = null
+            _uiState.value = _uiState.value.copy(rigServerOn = false)
+            return
+        }
+        val srv = rigServer
+            ?: cn.pokebox.droidsdr.core.rig.RigCtlServer(this, viewModelScope)
+                .also { rigServer = it }
+        val started = srv.start()
+        _uiState.value = _uiState.value.copy(rigServerOn = started.isSuccess)
+        if (started.isFailure) {
+            toast("端口 ${cn.pokebox.droidsdr.core.rig.RigCtlServer.DEFAULT_PORT} 被占用，联动未启动")
+        }
+    }
+
+    /** 联动目标：当前选中通道。未连接或 ADS-B 模式下没有可调通道。 */
+    private fun rigTargetVfo(): VfoState? {
+        val st = _uiState.value
+        if (st.adsbMode || st.connection != ConnectionState.Connected) return null
+        return st.selectedVfo
+    }
+
+    fun rigTune(hz: Long): Boolean {
+        val vfo = rigTargetVfo() ?: return false
+        return tuneVfoRemote(vfo.id, hz)
+    }
+
+    fun rigFrequency(): Long? = rigTargetVfo()?.freqHz
+
+    fun rigMode(): Pair<DemodMode, Int>? = rigTargetVfo()?.let { it.mode to it.bandwidthHz }
+
+    fun rigSetMode(mode: DemodMode, passbandHz: Int?): Boolean {
+        val vfo = rigTargetVfo() ?: return false
+        setVfoMode(vfo.id, mode, remote = true)
+        // 客户端给了通带就覆盖模式默认值；0 或空表示"用这个模式的默认带宽"
+        if (passbandHz != null && passbandHz > 0) {
+            setVfoBandwidth(vfo.id, passbandHz, remote = true)
+        }
+        return true
+    }
+
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
@@ -844,6 +898,41 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 频段表自动选模式：只在"落点"时切（拖动中切会造成反复重建链）
         refreshBandGate()
         if (autoMode && st.autoBandPlan) applyBandAuto(id, target)
+    }
+
+    /**
+     * 外部控制（卫星跟踪软件 / rigctld）落频。
+     *
+     * 与 [setVfoFreq] 的差别都是为了"别打扰用户，也别打扰磁盘"：
+     * - **不吸附步进**：多普勒补偿每秒只有几赫兹，吸附回步进等于没调；
+     * - **不按频段自动换模式**：联动期间模式由 [rigSetMode] 或用户决定，
+     *   跟踪途中被频段表抢走模式会让解调突然变成另一种；
+     * - **不写盘**：一次过境几百条 `F`，每条都 persist 会把配置写穿；
+     * - **不受通道锁限制**：锁是防频谱误触，不是防外部控制。
+     *
+     * 仍然受两条限制：ADS-B 模式下整段带宽归解码器，一律拒绝；频率钳在
+     * 设备支持的范围内。返回 false 时调用方回 `RPRT -1`。
+     */
+    fun tuneVfoRemote(id: Int, hz: Long): Boolean {
+        val st = _uiState.value
+        if (st.adsbMode) return false
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return false
+        val target = clampHz(hz, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        if (target == vfo.freqHz) return true
+
+        val placed = if (st.tuningMode == TuningMode.CENTER) {
+            placeCenterTuning(st, target)
+        } else {
+            placeNormalTuning(st, vfo, target)
+        }
+        _uiState.value = st.copy(
+            vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = target) else it },
+            hwCenterHz = placed.hwCenter,
+            view = st.view.copy(centerHz = placed.viewCenter)
+        )
+        if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
+        if (SdrNative.available) SdrNative.vfoSetFreq(id, target.toDouble())
+        return true
     }
 
     /**
@@ -1820,9 +1909,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return _uiState.value.editingVfoId == vfoId
     }
 
-    fun setVfoMode(id: Int, mode: DemodMode) {
-        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+    /**
+     * 换解调模式。
+     *
+     * [remote] 给卫星联动（rigctld）用：那边没有"频谱误触"的风险，通道锁不该把
+     * 外部控制一起锁死；同时不落盘——跟踪一颗卫星会连着换几次，写盘没有意义。
+     */
+    fun setVfoMode(id: Int, mode: DemodMode, remote: Boolean = false) {
+        if (!remote && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
+        // ADS-B 模式下一律不可改：整段带宽都归解码器，换模式会把链拆掉
+        if (remote && st.adsbMode) return
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = mode.defaultBw.coerceIn(mode.minBw, mode.maxBw)
         // 去加重按解调器默认值重置：WFM 是 50µs，其余（含 NFM）是关闭。
@@ -1853,18 +1950,19 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 if (mode.cwToneEditable) SdrNative.vfoSetCwTone(id, updated.cwToneHz.toFloat())
             }
         }
-        persist()
+        if (!remote) persist()
     }
 
-    fun setVfoBandwidth(id: Int, hz: Int) {
-        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+    fun setVfoBandwidth(id: Int, hz: Int, remote: Boolean = false) {
+        if (!remote && !canEdit(id)) return   // 通道已锁定：忽略一切参数改动
         val st = _uiState.value
+        if (remote && st.adsbMode) return
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val bw = hz.coerceIn(vfo.mode.minBw, vfo.mode.maxBw)
         if (bw == vfo.bandwidthHz) return
         _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(bandwidthHz = bw) else it })
         if (SdrNative.available) SdrNative.vfoSetBandwidth(id, bw.toDouble())
-        persist()
+        if (!remote) persist()
     }
 
     /**
@@ -3132,6 +3230,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
             SourceKind.RTLSDR -> st.source.copy(rtlGainAuto = true)
         }
+        val rigWasOn = _uiState.value.rigServerOn
         _uiState.value = st.copy(
             source = gainPreset.copy(
                 sampleRateHz = ADSB_SAMPLE_RATE,
@@ -3141,6 +3240,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
             adsbMode = true
         )
+        // ADS-B 占满整段带宽，联动不能再改频率/模式，直接关掉服务。
+        // 必须放在上面这次赋值之后：setRigServerEnabled 也要改 uiState，
+        // 先关再赋值会被 st.copy 覆盖回"开着"的状态。
+        if (rigWasOn) setRigServerEnabled(false)
         persist()
         // 通知栏改成"ADS-B · 航空器监视"：这一刻起不再有音频，也不再是某个频率的守听
         refreshRxNotification()
@@ -4187,6 +4290,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
     fun disconnect() {
         runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
+        // 断开后没有可调通道，联动一并停掉：留着只会让跟踪软件往空通道上写命令
+        if (_uiState.value.rigServerOn) setRigServerEnabled(false)
         // 解码支路挂在引擎的 worker 线程上，设备关了之后不会再喂数据；
         // 但轮询协程和状态得一起停，否则界面还在"解码中"却一条报文都不来。
         adsb.stop()
@@ -4568,6 +4673,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 界面没了就把前台服务一起撤掉：不然通知栏还挂着"正在接收"，
         // 音频也还在响，而用户已经从最近任务里划掉了，会以为没关掉。
         runCatching { cn.pokebox.droidsdr.SdrService.stop(getApplication()) }
+        // 联动端口也要放掉：ViewModel 清了还监听着，下次启动会撞端口占用
+        rigServer?.stop()
+        rigServer = null
         stopMic()
         runCatching { sstv.release() }
         runCatching { if (SdrNative.available) SdrNative.pttStop() }
