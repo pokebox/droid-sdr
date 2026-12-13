@@ -4991,7 +4991,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         const val DC_AVOID_RATIO = 0.25f
 
         /** HackRF One 的调谐范围。 */
-        const val MIN_FREQ_HZ = 1_000_000L
+        /**
+         * 调谐下限。
+         *
+         * 取 0 而不是 1 MHz：1 MHz 是 HackRF 的硬件下限，不是界面的下限——
+         * 卡在这里会让用户以为"最低只能到 1M"，而 RSP1 之类本来就收得到更低。
+         * 硬件真收不到的频点，驱动自己会拒绝，不需要界面替它把关。
+         */
+        const val MIN_FREQ_HZ = 0L
         const val MAX_FREQ_HZ = 6_000_000_000L
     }
 }

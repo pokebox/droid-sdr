@@ -25,6 +25,17 @@ object FreqFormat {
      */
     fun forDisplay(hz: Long): FrequencyParts {
         val absHz = abs(hz)
+        // 低于 1 MHz 改用 kHz：写成 "0.500 MHz" 既难读，又把前面一位浪费在 0 上。
+        // 硬件不一定能收到这么低，但界面不该在这里卡住用户。
+        if (absHz < 1_000_000L) {
+            val khz = absHz / 1_000
+            val rem = absHz % 1_000
+            return FrequencyParts(
+                major = (if (hz < 0) "-" else "") + khz.toString(),
+                minor = String.format(Locale.US, "%03d", rem),
+                unit = "kHz"
+            )
+        }
         val mhz = absHz / 1_000_000
         val remainder = absHz % 1_000_000
         val minor = String.format(Locale.US, "%06d", remainder)
@@ -37,8 +48,10 @@ object FreqFormat {
         )
     }
 
-    /** 紧凑单行形式，用于列表、书签、状态栏。例：433.920 MHz */
+    /** 紧凑单行形式，用于列表、书签、状态栏。例：433.920 MHz / 500 kHz */
     fun compact(hz: Long, decimals: Int = 3): String {
+        // 与 forDisplay 同一规则：这一段是 kHz 的地盘
+        if (abs(hz) < 1_000_000L) return trimZeros(hz / 1_000.0) + " kHz"
         val mhz = hz / 1_000_000.0
         return String.format(Locale.US, "%.${decimals}f MHz", mhz)
     }
@@ -163,12 +176,16 @@ object FreqFormat {
             stepHz >= 100_000L -> 1
             else -> 2
         }
-        // 单位可强制。自动时带 M 后缀（90.1M / 100.5M）；
-        // 强制 kHz/Hz 用于只看 kHz 的场景。
+        // 单位可强制。自动时低于 1 MHz 换 kHz（否则刻度上全是 "0.10M / 0.30M"），
+        // 再往上带 M 后缀（90.1M / 100.5M）；强制 kHz/Hz 用于只看 kHz 的场景。
         return when (unit) {
             1 -> "$hz"
             2 -> String.format(Locale.US, "%.${if (decimals == 0) 0 else 1}f", hz / 1_000.0) + "k"
-            else -> String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0) + "M"
+            else -> when {
+                hz <= 0L -> "0"
+                hz < 1_000_000L -> trimZeros(hz / 1_000.0) + "k"
+                else -> String.format(Locale.US, "%.${decimals}f", hz / 1_000_000.0) + "M"
+            }
         }
     }
 

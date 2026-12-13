@@ -242,7 +242,10 @@ let S = null, ws = null, acTimer = null, acList = [], selectedHex = null;
 const MODES = ['NFM','WFM','AM','USB','LSB','CW','DSB','RAW'];
 const DEEMPS = [['0','关闭'],['1','22 µs'],['2','50 µs'],['3','75 µs']];
 const fmtMHz = hz => (hz/1e6).toFixed(4);
-const fmtHz = hz => (hz/1e6).toFixed(4) + ' MHz';
+// 低于 1 MHz 用 kHz：0.5000 MHz 这种写法前面那一位全是 0
+const fmtHz = hz => Math.abs(hz) < 1e6
+  ? (hz/1e3).toFixed(3).replace(/\.?0+$/, '') + ' kHz'
+  : (hz/1e6).toFixed(4) + ' MHz';
 const fmtDist = km => km < 10 ? km.toFixed(1)+' km' : Math.round(km)+' km';
 
 // ---------------------------------------------------------------- 通信
