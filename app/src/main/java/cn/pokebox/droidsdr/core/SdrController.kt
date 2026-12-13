@@ -1056,7 +1056,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(
             vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = target) else it },
             hwCenterHz = placed.hwCenter,
-            view = st.view.copy(centerHz = placed.viewCenter)
+            view = st.view.copy(centerHz = clampViewCenter(placed.viewCenter, st.view.spanHz))
         )
         if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
         if (SdrNative.available) SdrNative.vfoSetFreq(id, target.toDouble())
@@ -1095,7 +1095,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(
             vfos = st.vfos.map { if (it.id == id) it.copy(freqHz = target) else it },
             hwCenterHz = placed.hwCenter,
-            view = st.view.copy(centerHz = placed.viewCenter)
+            view = st.view.copy(centerHz = clampViewCenter(placed.viewCenter, st.view.spanHz))
         )
         if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
         if (SdrNative.available) SdrNative.vfoSetFreq(id, target.toDouble())
@@ -1311,7 +1311,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val halfSpan = st.view.spanHz / 2
         val room = half - halfSpan
 
-        var viewCenter = st.view.centerHz - delta
+        // 起点不能越过 0 Hz：先夹视图，再让硬件中心跟进来
+        var viewCenter = clampViewCenter(st.view.centerHz - delta, st.view.spanHz)
         var hwCenter = st.hwCenterHz
         val lo = hwCenter - room
         val hi = hwCenter + room
@@ -1327,9 +1328,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             viewCenter = hwCenter + room
             pushCenter(hwCenter)
         }
+        // 贴着 1 MHz 下限往左推时，硬件中心也可能被拖出设备范围
+        hwCenter = clampHz(hwCenter, MIN_FREQ_HZ, MAX_FREQ_HZ)
         _uiState.value = st.copy(
             hwCenterHz = hwCenter,
-            view = st.view.copy(centerHz = viewCenter)
+            view = st.view.copy(centerHz = clampViewCenter(viewCenter, st.view.spanHz))
         )
         // 视图被搬走而通道没动：重新判定出带（出带即静音，见 refreshBandGate）
         refreshBandGate()
@@ -1371,7 +1374,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val ratio = newSpan.toDouble() / st.view.spanHz
         var center = anchorHz - (anchorOffset * ratio).toLong()
         val room = half - newSpan / 2
-        center = clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room)
+        center = clampViewCenter(clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room), newSpan)
 
         _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = newSpan))
     }
@@ -1399,7 +1402,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val ratio = newSpan.toDouble() / st.view.spanHz
         var center = anchor - (offset * ratio).toLong()
         val room = half - newSpan / 2
-        center = clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room)
+        center = clampViewCenter(clampHz(center, st.hwCenterHz - room, st.hwCenterHz + room), newSpan)
         _uiState.value = st.copy(view = st.view.copy(centerHz = center, spanHz = newSpan))
     }
 
@@ -1408,7 +1411,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         if (_uiState.value.adsbMode) return
         val st = _uiState.value
         _uiState.value = st.copy(
-            view = ViewState(centerHz = st.hwCenterHz, spanHz = st.effectiveSampleRateHz.toLong())
+            view = ViewState(
+                centerHz = clampViewCenter(st.hwCenterHz, st.effectiveSampleRateHz.toLong()),
+                spanHz = st.effectiveSampleRateHz.toLong()
+            )
         )
     }
 
@@ -1858,7 +1864,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val placed = placeCenterTuning(st, vfo.freqHz)
             _uiState.value = st.copy(
                 hwCenterHz = placed.hwCenter,
-                view = ViewState(placed.viewCenter, st.view.spanHz)
+                view = ViewState(clampViewCenter(placed.viewCenter, st.view.spanHz), st.view.spanHz)
             )
             pushCenter(placed.hwCenter)
             persist()
@@ -3613,7 +3619,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val span = if (wasFull) v.toLong() else clampSpan(st.view.spanHz.coerceAtMost(v.toLong()), v)
         _uiState.value = st.copy(
             source = st.source.copy(sampleRateHz = v),
-            view = ViewState(hwCenterFallback(st), span)
+            view = ViewState(clampViewCenter(hwCenterFallback(st), span), span)
         )
         persist()
         holdAutoRange()
@@ -3633,6 +3639,24 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun hwCenterFallback(st: SdrUiState): Long = st.hwCenterHz
+
+    /**
+     * 视图中心的合法范围：由跨度决定左右余量。
+     *
+     * 频谱轴左端是 0 Hz。中心低于 span/2 时起点变负，界面上会出现"负频率"，
+     * native 侧按起点换算 FFT 索引也会越界——表现就是频谱错乱甚至崩。
+     * 右端同理受硬件上限约束。
+     *
+     * 采样带约束（hwCenter ± sr/2）在各自的调用点处理，这里只兜绝对边界：
+     * 两个约束叠加时，跨度贴着采样率、硬件中心贴着 1 MHz 的场景最容易漏，
+     * 那种场景下 span/2 正好等于中心，起点卡在 0，再往左一步就负。
+     */
+    private fun clampViewCenter(centerHz: Long, spanHz: Long): Long {
+        val half = spanHz / 2
+        val lo = half
+        val hi = MAX_FREQ_HZ - half
+        return if (lo >= hi) centerHz else clampHz(centerHz, lo, hi)
+    }
 
     /** HackRF 专用。其它源上界面不显示这一项。 */
     fun setLnaGain(db: Int) {
@@ -3758,7 +3782,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val span = clampSpan(next.view.spanHz, effSr)
         val room = (half - span / 2).coerceAtLeast(0L)
         val center = clampHz(next.view.centerHz, next.hwCenterHz - room, next.hwCenterHz + room)
-        _uiState.value = next.copy(view = next.view.copy(centerHz = center, spanHz = span))
+        _uiState.value = next.copy(view = next.view.copy(
+            centerHz = clampViewCenter(center, span), spanHz = span
+        ))
         persist()
         Log.i("SdrController", "decimation=$applied effective=$effSr")
     }
@@ -3906,7 +3932,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 _uiState.value = st.copy(
                     tuningMode = mode,
                     hwCenterHz = placed.hwCenter,
-                    view = st.view.copy(centerHz = placed.viewCenter)
+                    view = st.view.copy(centerHz = clampViewCenter(placed.viewCenter, st.view.spanHz))
                 )
                 if (placed.hwCenter != st.hwCenterHz) pushCenter(placed.hwCenter)
                 if (SdrNative.available) SdrNative.vfoSetFreq(vfo.id, vfo.freqHz.toDouble())
@@ -4433,7 +4459,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 hwCenterHz = hwCenter,
                 // 显示窗口必须跟着**硬件中心**走：硬件中心为避开 DC 被挪了 25% 带宽，
                 // 若窗口仍对在目标频率上，窗口就会伸到采样带宽之外，曲线/瀑布/标记三者错位。
-                view = ViewState(centerHz = hwCenter, spanHz = st.effectiveSampleRateHz.toLong())
+                view = ViewState(
+                    centerHz = clampViewCenter(hwCenter, st.effectiveSampleRateHz.toLong()),
+                    spanHz = st.effectiveSampleRateHz.toLong()
+                )
             )
             vfos.forEach { applyVfoSettings(it) }
             // 连接落点不算"跨段"：预置频段记录，避免连上后第一下微调就改掉步进
