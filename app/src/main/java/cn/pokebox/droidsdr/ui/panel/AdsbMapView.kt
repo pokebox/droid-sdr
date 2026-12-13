@@ -185,7 +185,10 @@ fun AdsbMapOverlay(
                                     }
                                 )
                                 if (coverageOn && coverage.maxKm > 0f) {
-                                    append(" · 覆盖最远 ${coverage.maxKm.roundToInt()} km")
+                                    // 走 Units：英制下应该是海里，之前这里硬编码成 km，
+                                    // 切到英制后只有这一处还写着公制
+                                    append(" · 覆盖最远 ")
+                                    append(Units.distance(coverage.maxKm.toDouble(), imperial))
                                 }
                             },
                             style = t.caption,

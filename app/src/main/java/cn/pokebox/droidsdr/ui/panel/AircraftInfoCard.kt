@@ -114,7 +114,7 @@ fun AircraftInfoCard(
                 "—"
             }
         )
-        CardRow("信号", "%.0f dB".format(aircraft.rssiDb))
+        CardRow("信号", aircraft.signalLabel)
         CardRow("累计", "${aircraft.messages} 帧")
     }
 }

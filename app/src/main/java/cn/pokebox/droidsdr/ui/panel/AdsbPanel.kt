@@ -457,7 +457,7 @@ private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -
                     "—"
                 }
             )
-            DetailRow("信号", "%.0f dB".format(aircraft.rssiDb))
+            DetailRow("信号", aircraft.signalLabel)
             DetailRow("累计", "${aircraft.messages} 帧")
         }
     }

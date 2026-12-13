@@ -103,7 +103,19 @@ data class Aircraft(
     val trackDeg: Float? = null,
     val verticalRateFpm: Int? = null,
     val squawk: String? = null,
+    /**
+     * 当前信号强度（dBFS，逐帧指数滑动平均）。
+     *
+     * 不取最大值是有原因的：ADS-B 每帧取的是前导脉冲的峰值，逐帧会抖动几 dB，
+     * 裸值在列表里乱跳；而取历史最大值会把"过顶那一刻"的最强值一直记住，
+     * 目标飞远也不下降——看起来就是一个从不变化的数字。
+     *
+     * 它是**相对满量程**的 dB，不是校准过的 dBm（缺天线增益与馈线损耗），
+     * 只能看同一目标的趋势，不能跨设备/跨时刻比较。
+     */
     val rssiDb: Float = -140f,
+    /** 见过的最强一帧（dBFS）。与 [rssiDb] 一起看，才知道"现在比最强时弱多少"。 */
+    val rssiPeakDb: Float = -140f,
     val messages: Int = 0,
     val firstSeenMs: Long = 0L,
     val lastSeenMs: Long = 0L,
@@ -165,6 +177,15 @@ data class Aircraft(
         get() = EmitterCategory.kind(emitterCat)
             ?: AircraftTypes.kindOf(typeCode)
             ?: "未识别"
+
+    /**
+     * 信号强度的显示文案。
+     *
+     * 单位写 **dBFS** 而不是 "dB"：这是相对满量程的比值，写成 dB 会被当成绝对功率。
+     * 同时给出峰值——只看当前值不知道这台机最强时有多强，只看峰值又看不出正在变远。
+     */
+    val signalLabel: String
+        get() = "%.0f dBFS（峰值 %.0f）".format(rssiDb, rssiPeakDb)
 
     /**
      * 丢失信号后的不透明度：10 s 内保持 1，之后线性降到 60 s 时的 0。

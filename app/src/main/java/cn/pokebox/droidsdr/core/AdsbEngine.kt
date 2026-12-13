@@ -88,6 +88,23 @@ class AdsbEngine {
         private const val POLL_MS = 100L
 
         /**
+         * 信号强度的平滑系数：新帧只占 20%。
+         *
+         * 位置帧每秒 2 帧左右，这个系数对应的时间常数约 5 帧（2–3 秒），
+         * 既跟得上飞机掠过的变化，也不会让逐帧峰值抖动直接跳到界面上。
+         */
+        private const val RSSI_SMOOTH_KEEP = 0.8f
+
+        /**
+         * 信号强度的逐帧平滑：新样本占 20%。
+         *
+         * 抽成纯函数是为了让"当前值取平均、峰值才取最大"这条规则能被单测钉住——
+         * 之前两处都用 `maxOf`，结果就是列表里的信号强度从头到尾一个数。
+         */
+        internal fun smoothRssi(prevDb: Float, sampleDb: Float): Float =
+            prevDb * RSSI_SMOOTH_KEEP + sampleDb * (1f - RSSI_SMOOTH_KEEP)
+
+        /**
          * 每条轨迹最多保留的点数。规则与实现都在 [TrailBuilder]，这里只是
          * 给界面/模型引用一个稳定名字。
          */
@@ -215,13 +232,18 @@ class AdsbEngine {
         var a = prev?.copy(
             messages = prev.messages + 1,
             lastSeenMs = nowMs,
-            rssiDb = maxOf(prev.rssiDb, frame.rssiDb)
+            // 当前强度走指数滑动平均，峰值单独记一个最大值。
+            // 原来两件事都用 maxOf：数字只会涨不会降，目标飞远也停在过顶时的读数，
+            // 看起来就是"信号强度从来不变化"。
+            rssiDb = smoothRssi(prev.rssiDb, frame.rssiDb),
+            rssiPeakDb = maxOf(prev.rssiPeakDb, frame.rssiDb)
         ) ?: Aircraft(
             icao = frame.icao,
             messages = 1,
             firstSeenMs = nowMs,
             lastSeenMs = nowMs,
             rssiDb = frame.rssiDb,
+            rssiPeakDb = frame.rssiDb,
             // 机型只在首次出现时查一次：结果由 ICAO 地址决定，之后不会再变；
             // 查不到就一直是 null（界面画通用剪影），不会因为后续报文突然换一个型号
             typeCode = AircraftDb.lookup(frame.icao)?.code,

@@ -75,10 +75,11 @@ object Units {
     }
 
     /**
-     * 升降率的极简形式：只有箭头和数值，不带单位。
+     * 升降率的列表写法：箭头 + 数值 + 单位。
      *
-     * 列表行一行要塞高度/速度/航迹，再写 "ft/min" 就放不下了；详情卡里
-     * 用 [verticalRate] 给完整单位。箭头方向本身已经说明了含义。
+     * 与 [verticalRate] 的差别只在 0 值写成 "—"：列表里"平飞"两个字太占地方，
+     * 而详情卡需要说清楚状态。**单位必须保留**——同一行里高度写 km、速度写 km/h，
+     * 数值裸奔会被读成同一套单位（公制下尤其容易误读成 m/s）。
      */
     fun verticalRateShort(fpm: Int, imperial: Boolean): String =
         if (fpm == 0) "—" else "${arrowOf(fpm)}${absText(fpm, imperial)}"
