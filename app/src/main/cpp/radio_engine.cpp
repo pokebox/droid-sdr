@@ -23,6 +23,8 @@
 #include <dsp/multirate/rational_resampler.h>
 #include <dsp/correction/dc_blocker.h>
 #include <dsp/noise_reduction/noise_blanker.h>
+#include <dsp/noise_reduction/spectral_nr.h>
+#include <dsp/noise_reduction/rnnoise_nr.h>
 #include <dsp/sink/handler_sink.h>
 #include <dsp/taps/high_pass.h>
 #include <dsp/taps/low_pass.h>
@@ -988,6 +990,19 @@ struct Engine::Vfo {
      * 先削掉再判决，静噪才不会被单个脉冲打开。
      */
     dsp::noise_reduction::NoiseBlanker* blanker = nullptr;
+    /**
+     * AM 音频降噪，挂在重采样之后、去加重之前。其它模式为 null。
+     * 用基类指针是因为有两种实现：频谱类（SpectralNr）与 RNNoise。
+     */
+    /**
+     * 调试导出：把最终音频按 48k/16bit 立体声写成 WAV。
+     * 只在诊断时打开（adbd 可读 getExternalFilesDir 下的文件）。
+     */
+    FILE* dumpFp = nullptr;
+    int64_t dumpFrames = 0;
+    std::mutex dumpMtx;
+
+    dsp::Processor<dsp::stereo_t, dsp::stereo_t>* amnr = nullptr;
     dsp::Processor<dsp::complex_t, dsp::stereo_t>* demod = nullptr;
     // ---- RDS 支路（仅 WFM 且开启 RDS 时存在）----
     // BroadcastFM::run() 会阻塞在 rdsOut.swap() 上，所以开了 RDS 就必须有消费者，
@@ -1064,6 +1079,7 @@ struct Engine::Vfo {
 
         if (deemp) { delete deemp; deemp = nullptr; }
         if (hpf) { delete hpf; hpf = nullptr; }
+        if (amnr) { amnr->stop(); delete amnr; amnr = nullptr; }
         if (afResamp) { delete afResamp; afResamp = nullptr; }
         if (ctcss) { delete ctcss; ctcss = nullptr; }
         if (demod) { delete demod; demod = nullptr; }
@@ -1741,12 +1757,18 @@ void Engine::rebuildVfo(Vfo* v) {
         }
         case DEMOD_AM:
             // AM 的 AGC 三项都可调：载波/音频模式、攻击、释放。
-            v->demod = new dsp::demod::AM<dsp::stereo_t>(
-                    nullptr,
-                    v->p.carrierAgc ? dsp::demod::AM<dsp::stereo_t>::AGCMode::CARRIER
-                                    : dsp::demod::AM<dsp::stereo_t>::AGCMode::AUDIO,
-                    bw, v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate,
-                    100.0 / ifRate, ifRate);
+            {
+                auto* amDemod = new dsp::demod::AM<dsp::stereo_t>(
+                        nullptr,
+                        v->p.carrierAgc ? dsp::demod::AM<dsp::stereo_t>::AGCMode::CARRIER
+                                        : dsp::demod::AM<dsp::stereo_t>::AGCMode::AUDIO,
+                        bw, v->p.agcAttackMs / ifRate, v->p.agcDecayMs / ifRate,
+                        100.0 / ifRate, ifRate);
+                amDemod->setDetectModeInitial(
+                        v->p.amSync ? dsp::demod::AM<dsp::stereo_t>::SYNC
+                                    : dsp::demod::AM<dsp::stereo_t>::ENVELOPE);
+                v->demod = amDemod;
+            }
             break;
         case DEMOD_USB:
             v->demod = new dsp::demod::SSB<dsp::stereo_t>(
@@ -1813,18 +1835,35 @@ void Engine::rebuildVfo(Vfo* v) {
     v->afResamp->init(nullptr, ifRate, AUDIO_SAMPLE_RATE);
     v->afResamp->setInput(afSrc);
 
+    // AM 音频降噪：接在重采样之后（固定 48 kHz）、高通/去加重之前。
+    // 放在 48 kHz 上算是因为 STFT 的帧长按采样率定，链里只有这里是恒定速率。
+    dsp::stream<dsp::stereo_t>* afPost = &v->afResamp->out;
+    if (v->p.mode == DEMOD_AM && v->p.amNrLevel > 0.0f) {
+        if (v->p.amNrMode == 1) {
+            auto* rnn = new dsp::noise_reduction::RnnNr();
+            rnn->init(nullptr, (double)AUDIO_SAMPLE_RATE, v->p.amNrLevel);
+            v->amnr = rnn;
+        } else {
+            auto* spec = new dsp::noise_reduction::SpectralNr();
+            spec->init(nullptr, (double)AUDIO_SAMPLE_RATE, v->p.amNrLevel);
+            v->amnr = spec;
+        }
+        v->amnr->setInput(&v->afResamp->out);
+        afPost = &v->amnr->out;
+    }
+
     // 300 Hz 高通：默认关。过渡带只有 100 Hz、约 1800 抽头，
     // 对 200 Hz 以下几乎是砖墙，开着听广播只剩中高频，声音发薄。
     if (v->p.highPass) {
         v->hpfTaps = dsp::taps::highPass(300.0, 100.0, (double)AUDIO_SAMPLE_RATE);
         v->hpf = new dsp::filter::FIR<dsp::stereo_t, float>();
         v->hpf->init(nullptr, v->hpfTaps);
-        v->hpf->setInput(&v->afResamp->out);
+        v->hpf->setInput(afPost);
     }
 
     v->deemp = new dsp::filter::Deemphasis<dsp::stereo_t>();
     v->deemp->init(nullptr, deempTau(v->p.deempMode), (double)AUDIO_SAMPLE_RATE);
-    v->deemp->setInput(v->hpf ? &v->hpf->out : &v->afResamp->out);
+    v->deemp->setInput(v->hpf ? &v->hpf->out : afPost);
 
     v->sink = new dsp::sink::Handler<dsp::stereo_t>();
     v->sink->init(&v->deemp->out, sinkHandler, v);
@@ -1840,6 +1879,7 @@ void Engine::rebuildVfo(Vfo* v) {
     if (v->rdsDemod) { v->rdsDemod->start(); }
     if (v->rdsSink) { v->rdsSink->start(); }
     v->afResamp->start();
+    if (v->amnr) { v->amnr->start(); }
     if (v->hpf) { v->hpf->start(); }
     v->deemp->start();
     v->sink->start();
@@ -2066,6 +2106,81 @@ void Engine::setVfoNoiseBlanker(int id, bool on, float level) {
             // 开关改变了链的拓扑，必须重建（强度只是参数，重建也没多少钱，一并重建）
             rebuildVfo(v.get());
         }
+        return;
+    }
+}
+
+void Engine::setVfoAmNr(int id, float level, int mode) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        const float lv = std::clamp(level, 0.0f, 1.0f);
+        const int md = (mode == 1) ? 1 : 0;
+        if (std::abs(v->p.amNrLevel - lv) < 0.001f && v->p.amNrMode == md) { return; }
+        v->p.amNrLevel = lv;
+        v->p.amNrMode = md;
+        // 开关、强度、实现类型都会改变这段链，统一重建最省事
+        rebuildVfo(v.get());
+        return;
+    }
+}
+
+void Engine::setVfoAmSync(int id, bool on) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        if (v->p.amSync == on) { return; }
+        v->p.amSync = on;
+        rebuildVfo(v.get());
+        return;
+    }
+}
+
+bool Engine::startDump(int id, const char* path) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        std::lock_guard<std::mutex> dl(v->dumpMtx);
+        if (v->dumpFp) { fclose(v->dumpFp); v->dumpFp = nullptr; }
+        FILE* f = fopen(path, "wb");
+        if (!f) { return false; }
+        setvbuf(f, nullptr, _IOFBF, 256 * 1024);
+        // 44 字节 WAV 头占位，停止时回填长度
+        const uint32_t zero = 0;
+        const uint16_t one = 1, ch = 2, align = 4, bits = 16;
+        const uint32_t rate = AUDIO_SAMPLE_RATE, byteRate = AUDIO_SAMPLE_RATE * 4;
+        fwrite("RIFF", 1, 4, f); fwrite(&zero, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+        fwrite(&zero, 4, 1, f);       // fmt 块长（16）
+        fwrite(&one, 2, 1, f);        // PCM
+        fwrite(&ch, 2, 1, f);
+        fwrite(&rate, 4, 1, f);
+        fwrite(&byteRate, 4, 1, f);
+        fwrite(&align, 2, 1, f);
+        fwrite(&bits, 2, 1, f);
+        fwrite("data", 1, 4, f); fwrite(&zero, 4, 1, f);
+        const uint32_t fmtLen = 16;
+        fseek(f, 16, SEEK_SET); fwrite(&fmtLen, 4, 1, f); fseek(f, 0, SEEK_END);
+        v->dumpFp = f;
+        v->dumpFrames = 0;
+        return true;
+    }
+    return false;
+}
+
+void Engine::stopDump(int id) {
+    std::lock_guard<std::mutex> lk(_vfoMtx);
+    for (auto& v : _vfos) {
+        if (v->id != id) { continue; }
+        std::lock_guard<std::mutex> dl(v->dumpMtx);
+        if (!v->dumpFp) { return; }
+        FILE* f = v->dumpFp;
+        v->dumpFp = nullptr;
+        const uint32_t dataSize = (uint32_t)(v->dumpFrames * 4);
+        const uint32_t riffSize = 36 + dataSize;
+        fseek(f, 4, SEEK_SET); fwrite(&riffSize, 4, 1, f);
+        fseek(f, 40, SEEK_SET); fwrite(&dataSize, 4, 1, f);
+        fflush(f);
+        fclose(f);
         return;
     }
 }
@@ -2427,6 +2542,25 @@ static void sinkHandler(dsp::stereo_t* data, int count, void* ctx) {
     }
     const float rmsL = (float)sqrt(accL / (double)count);
     const float rmsR = (float)sqrt(accR / (double)count);
+    // 调试导出：抓的是最终送播放的音频（去加重之后），与耳朵听到的一致
+    if (v->dumpFp) {
+        std::lock_guard<std::mutex> dl(v->dumpMtx);
+        if (v->dumpFp) {
+            int16_t buf[512];
+            for (int i = 0; i < count; i += 256) {
+                const int n = std::min(256, count - i);
+                for (int j = 0; j < n; j++) {
+                    float l = data[i + j].l;
+                    float r = data[i + j].r;
+                    buf[j * 2] = (int16_t)(std::max(-1.0f, std::min(1.0f, l)) * 32767.0f);
+                    buf[j * 2 + 1] = (int16_t)(std::max(-1.0f, std::min(1.0f, r)) * 32767.0f);
+                }
+                fwrite(buf, sizeof(int16_t) * 2 * n, 1, v->dumpFp);
+            }
+            v->dumpFrames += count;
+        }
+    }
+
     // 合并值沿用两声道平均，静噪与首次出声判断都读它，口径不能变
     float rms = (rmsL + rmsR) * 0.5f;
     // 这个 db 是"解调出来的音频电平"（音量之前），静噪门限与首次出声判断用它；

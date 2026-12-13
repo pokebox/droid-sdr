@@ -1062,6 +1062,100 @@ fun VfoPanel(
                     onChange = { controller.setVfoNoiseBlankerLevel(vfo.id, it) }
                 )
             }
+
+            // AM 降噪：谱减针对的是解调后的稳态宽带底噪，短波广播最明显。
+            // 只对 AM 露出——FM 的噪声是限幅后的调幅噪声、SSB 是语音，
+            // 同一套噪声估计套上去只会伤信号。
+            if (vfo.mode == DemodMode.AM) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { controller.setVfoAmSync(vfo.id, !vfo.amSync) }
+                ) {
+                    Switch(
+                        checked = vfo.amSync,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("同步检波", style = t.controlLabel, color = c.textPrimary)
+                        Text(
+                            "消除包络检波的刺耳失真与忽闷忽亮；弱台锁不住时关掉",
+                            style = t.hint,
+                            color = c.textHint
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            val next = if (vfo.amNrLevel > 0f) 0f else 0.5f
+                            controller.setVfoAmNr(vfo.id, next)
+                        }
+                ) {
+                    Switch(
+                        checked = vfo.amNrLevel > 0f,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("AM 降噪", style = t.controlLabel, color = c.textPrimary)
+                        Text(
+                            "压低短波广播的稳态底噪；压太狠音乐节目会发闷",
+                            style = t.hint,
+                            color = c.textHint
+                        )
+                    }
+                }
+                if (vfo.amNrLevel > 0f) {
+                    Spacer(Modifier.height(10.dp))
+                    // 两种实现的取舍不一样，让用户自己选：
+                    // 维纳对所有节目安全；RNNoise 是"语音提取"，音乐会被削薄。
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("算法", style = t.controlLabel, color = c.textSecondary)
+                        Spacer(Modifier.width(12.dp))
+                        listOf(0 to "经典（通用）", 1 to "AI 语音").forEach { (mode, label) ->
+                            val on = vfo.amNrMode == mode
+                            Text(
+                                label,
+                                style = t.label,
+                                color = if (on) c.accentPrimary else c.textHint,
+                                modifier = Modifier
+                                    .clickable {
+                                        controller.setVfoAmNr(vfo.id, vfo.amNrLevel, mode)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        if (vfo.amNrMode == 1) "按人声模型压制非语音成分：新闻/谈话很强，音乐台会变薄"
+                        else "按噪声谱压制：对音乐与语音都安全，弱台改善约 6–8 dB",
+                        style = t.hint,
+                        color = c.textHint
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ValueSlider(
+                        title = "降噪强度",
+                        value = vfo.amNrLevel,
+                        range = 0.1f..1f,
+                        step = 0.05f,
+                        label = "${(vfo.amNrLevel * 100).toInt()}%",
+                        hint = "越高底噪越干净；AI 模式下过高会削掉人声尾音",
+                        onChange = { controller.setVfoAmNr(vfo.id, it) }
+                    )
+                }
+            }
         }
 
         PanelSection("通道颜色") {

@@ -1346,6 +1346,32 @@ Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetNoiseBlanker(
     sdr::Engine::get().setVfoNoiseBlanker(id, on == JNI_TRUE, level);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoStartDump(JNIEnv* env, jobject, jint id, jstring path) {
+    const char* cpath = env->GetStringUTFChars(path, nullptr);
+    if (!cpath) { return JNI_FALSE; }
+    const bool ok = sdr::Engine::get().startDump(id, cpath);
+    env->ReleaseStringUTFChars(path, cpath);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoStopDump(JNIEnv*, jobject, jint id) {
+    sdr::Engine::get().stopDump(id);
+}
+
+/** AM 同步检波开关。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetAmSync(JNIEnv*, jobject, jint id, jboolean on) {
+    sdr::Engine::get().setVfoAmSync(id, on == JNI_TRUE);
+}
+
+/** AM 音频降噪强度（0 = 关，0..1）。 */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetAmNr(JNIEnv*, jobject, jint id, jfloat level, jint mode) {
+    sdr::Engine::get().setVfoAmNr(id, level, mode);
+}
+
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_vfoSetAgc(
         JNIEnv*, jobject, jint id, jfloat attackMs, jfloat decayMs, jboolean carrierAgc) {

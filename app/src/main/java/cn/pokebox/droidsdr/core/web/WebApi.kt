@@ -116,6 +116,9 @@ class WebApi(private val controller: SdrController) {
                 put("rds", v.rds)
                 put("noiseBlanker", v.noiseBlanker)
                 put("noiseBlankerLevel", v.noiseBlankerLevel.toDouble())
+                put("amNrLevel", v.amNrLevel.toDouble())
+                put("amNrMode", v.amNrMode)
+                put("amSync", v.amSync)
                 put("colorIndex", v.colorIndex)
                 put("delayMs", v.delayMs)
             })
@@ -349,6 +352,18 @@ class WebApi(private val controller: SdrController) {
             "setCwTone" -> controller.setVfoCwTone(o.vfoId(), o.reqInt("hz"))
             "setRds" -> controller.setVfoRds(o.vfoId(), o.reqBool("on"))
             "setNoiseBlanker" -> controller.setVfoNoiseBlanker(o.vfoId(), o.reqBool("on"))
+            "debugDump" -> {
+                if (o.reqBool("on")) {
+                    if (!controller.startDebugDump()) throw IllegalStateException("无法开始导出")
+                } else {
+                    controller.stopDebugDump()
+                }
+            }
+            "setAmSync" -> controller.setVfoAmSync(o.vfoId(), o.reqBool("on"))
+            "setAmNr" -> controller.setVfoAmNr(
+                o.vfoId(), o.reqDouble("level").toFloat(),
+                if (o.has("mode")) o.reqInt("mode") else null
+            )
             "setNoiseBlankerLevel" ->
                 controller.setVfoNoiseBlankerLevel(o.vfoId(), o.reqDouble("level").toFloat())
             "setCtcss" -> controller.setVfoCtcssTone(o.vfoId(), o.reqInt("tone"))

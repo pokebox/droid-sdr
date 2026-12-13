@@ -314,6 +314,21 @@ data class VfoState(
      */
     val noiseBlanker: Boolean = false,
     val noiseBlankerLevel: Float = 3f,
+    /**
+     * AM 音频降噪强度（0 = 关，0..1）。谱减压的是稳态宽带底噪，
+     * 只对 AM 生效：短波广播是这个场景的主要来源。
+     */
+    val amNrLevel: Float = 0f,
+    /**
+     * AM 降噪实现：0 = 频谱类（维纳，对所有节目安全），
+     * 1 = RNNoise（语音强，音乐会变薄）。
+     */
+    val amNrMode: Int = 0,
+    /**
+     * AM 同步检波：包络检波在载波衰落时有对角线失真（刺耳）与忽闷忽亮，
+     * 相干解调不依赖载波幅度，两者都能消掉。载波太弱时锁不住，故做成开关。
+     */
+    val amSync: Boolean = false,
     /** 通道配色索引（0..5）；-1 = 跟随槽位。用来在频谱上区分多个通道。 */
     val colorIndex: Int = -1,
     val volume: Float = 0.7f,

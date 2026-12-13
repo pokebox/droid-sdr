@@ -7,7 +7,8 @@
 # 信号处理来自 sdrpp/dsp（上游 dsp 原样拷贝），VOLK 用 sdrpp/volk/volk.h 的
 # 标量桩替代，不需要 volk/fftw 的交叉编译链。
 cmake_minimum_required(VERSION 3.22)
-project(sdrhost CXX)
+# 必须同时启用 C：RNNoise 是纯 C 源码，只写 CXX 的话 .c 会被静默忽略
+project(sdrhost C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -66,7 +67,14 @@ add_library(sdrhost SHARED
         sdr_source_rtlsdr.cpp
         radio_engine.cpp
         adsb_demod.cpp
-        rds/rds.cpp)
+        rds/rds.cpp
+        # RNNoise（xiph, BSD-3）：语音降噪，480 样本一帧、48 kHz 单声道
+        rnnoise/src/denoise.c
+        rnnoise/src/rnn.c
+        rnnoise/src/pitch.c
+        rnnoise/src/kiss_fft.c
+        rnnoise/src/celt_lpc.c
+        rnnoise/src/rnn_data.c)
 
 # 头文件同样两种来源：优先用交叉编译出来的那一份（和 .so 版本严格对应），
 # 没有就用仓库自带的快照（app/src/main/cpp/third_party/include）。
@@ -90,7 +98,9 @@ target_include_directories(sdrhost PRIVATE
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/third_party/include/libusb-1.0"
         "${CMAKE_CURRENT_SOURCE_DIR}/sdrpp"
-        "${CMAKE_CURRENT_SOURCE_DIR}/rds")
+        "${CMAKE_CURRENT_SOURCE_DIR}/rds"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rnnoise/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/rnnoise/src")
 
 # 必须显式给 -O3：Gradle 的 debug 变体不传 CMAKE_BUILD_TYPE，clang 于是按 -O0 编译，
 # 解调链处理速度跟不上 2 MS/s（队列越堆越满、音频持续 underrun、界面发黏）。

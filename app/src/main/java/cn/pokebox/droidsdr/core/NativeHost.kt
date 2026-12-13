@@ -307,6 +307,19 @@ object SdrNative {
     /** 噪声抑制：开关 + 强度（1.5–8）。 */
     external fun vfoSetNoiseBlanker(id: Int, on: Boolean, level: Float)
 
+    /**
+     * AM 音频降噪。level 0..1（0 = 关），mode 0 = 频谱类、1 = RNNoise。
+     * 任一参数变化都会重建该通道的音频段。
+     */
+    external fun vfoSetAmNr(id: Int, level: Float, mode: Int)
+
+    /** AM 同步检波（锁相环恢复载波后相干解调），改这个会重建 IF+AF 链。 */
+    external fun vfoSetAmSync(id: Int, on: Boolean)
+
+    /** 调试导出：把该通道最终音频写成 WAV（48k/16bit）。 */
+    external fun vfoStartDump(id: Int, path: String): Boolean
+    external fun vfoStopDump(id: Int)
+
     /** 调谐偏移（Hz）：硬件实际频率 = 显示频率 + offset。 */
     external fun setTuningOffset(hz: Long)
     external fun vfoSetAgc(id: Int, attackMs: Float, decayMs: Float, carrierAgc: Boolean)

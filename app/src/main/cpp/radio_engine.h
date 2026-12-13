@@ -106,6 +106,26 @@ struct VfoParams {
     bool noiseBlanker = false;
     float noiseBlankerLevel = 3.0f;
 
+    /**
+     * AM 音频降噪强度（0 = 关，0..1 越大压得越狠）。
+     *
+     * 谱减针对的是短波广播那种稳态宽带底噪，只对 AM 生效：FM 的噪声是限幅后
+     * 的调幅噪声、SSB 是语音，套同一套估计反而伤信号。
+     */
+    float amNrLevel = 0.0f;
+    /**
+     * AM 同步检波（锁相环恢复载波后相干解调）。
+     *
+     * 短波上包络检波会因为载波衰落产生对角线失真（刺耳）与忽闷忽亮；
+     * 相干解调不依赖载波幅度，两者都能消掉。载波太弱时 PLL 锁不住，
+     * 这时输出会变差——所以做成开关，由用户按当前传播条件决定。
+     */
+    bool amSync = false;
+    /**
+     * 降噪实现：0 = 频谱类（对所有节目安全），1 = RNNoise（语音强、音乐会变薄）。
+     */
+    int amNrMode = 0;
+
     // ---- WFM 解调选项 ----
     /** 立体声解码（关掉＝强制单声道，弱信号时更干净）。 */
     bool stereo = true;
@@ -213,6 +233,16 @@ public:
     void setVfoDelay(int id, int ms);
     /** 噪声抑制开关与强度（1.5–8.0）。改完会重建该通道的 IF 段。 */
     void setVfoNoiseBlanker(int id, bool on, float level);
+    /** AM 音频降噪强度（0 = 关）。变强度会重建该通道的音频段。 */
+    /** mode: 0 = 频谱类（谱减/维纳），1 = RNNoise（语音） */
+    void setVfoAmNr(int id, float level, int mode);
+
+    /** AM 同步检波开关。改这个会重建整条 IF+AF 链。 */
+    void setVfoAmSync(int id, bool on);
+
+    /** 调试导出：把该通道最终音频写成 48k/16bit WAV。返回是否成功。 */
+    bool startDump(int id, const char* path);
+    void stopDump(int id);
     /** 静音：只停扬声器输出，解调与录制照常（与静噪是两回事）。 */
     void setVfoMuted(int id, bool muted);
     /** 打开/关闭该通道的音频录制抽头；rate 为录制采样率（48000 = 原样）。 */

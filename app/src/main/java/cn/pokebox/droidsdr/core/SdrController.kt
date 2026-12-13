@@ -3130,6 +3130,62 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /**
+     * AM 音频降噪强度（0 = 关）。
+     *
+     * 谱减只对 AM 有意义：短波广播的底噪是稳态宽带的，FM 的噪声是限幅后的
+     * 调幅噪声、SSB 是语音，套同一套噪声估计反而会伤信号。
+     */
+    fun setVfoAmNr(id: Int, level: Float, mode: Int? = null) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+        val v = level.coerceIn(0f, 1f)
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        val md = (mode ?: vfo.amNrMode).coerceIn(0, 1)
+        if (kotlin.math.abs(vfo.amNrLevel - v) < 0.001f && vfo.amNrMode == md) return
+        _uiState.value = st.copy(
+            vfos = st.vfos.map { if (it.id == id) it.copy(amNrLevel = v, amNrMode = md) else it }
+        )
+        if (SdrNative.available) SdrNative.vfoSetAmNr(id, v, md)
+        persist()
+    }
+
+    /**
+     * AM 同步检波开关。
+     *
+     * 短波的"刺耳"多来自包络检波的对角线失真：载波一衰，输出跟不上调制包络，
+     * 波形削顶产生高次谐波。相干解调用本地恢复的载波相乘，不经过包络，
+     * 从原理上不会出现这种失真；选择性衰落造成的忽闷忽亮也一并消失。
+     */
+    fun setVfoAmSync(id: Int, on: Boolean) {
+        if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
+        val st = _uiState.value
+        val vfo = st.vfos.firstOrNull { it.id == id } ?: return
+        if (vfo.amSync == on) return
+        _uiState.value = st.copy(vfos = st.vfos.map { if (it.id == id) it.copy(amSync = on) else it })
+        if (SdrNative.available) SdrNative.vfoSetAmSync(id, on)
+        persist()
+    }
+
+    /**
+     * 调试导出：把当前通道的最终音频录成 WAV。
+     *
+     * 落点是 `getExternalFilesDir`，安装后的路径 adbd 能直接 pull（私有 filesDir 不行）。
+     * 只给诊断用，不做清理策略——用完自己删。
+     */
+    fun startDebugDump(): Boolean {
+        val vfo = _uiState.value.selectedVfo ?: return false
+        val dir = app.getExternalFilesDir(null) ?: return false
+        if (!dir.exists()) dir.mkdirs()
+        val path = java.io.File(dir, "amdump.wav").absolutePath
+        return if (SdrNative.available) SdrNative.vfoStartDump(vfo.id, path) else false
+    }
+
+    fun stopDebugDump() {
+        val vfo = _uiState.value.selectedVfo ?: return
+        if (SdrNative.available) SdrNative.vfoStopDump(vfo.id)
+    }
+
     /** 通道配色。只影响界面，不动 native。 */
     fun setVfoColor(id: Int, index: Int) {
         if (!canEdit(id)) return   // 通道已锁定：忽略一切参数改动
@@ -3289,6 +3345,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         SdrNative.vfoSetSquelchMode(v.id, v.squelchMode, v.ctcssTone)
         // 噪声抑制必须放在模式设定之后：设模式会重建链，提前下发会被重建覆盖掉
         SdrNative.vfoSetNoiseBlanker(v.id, v.noiseBlanker, v.noiseBlankerLevel)
+        // AM 降噪同样要在模式设定之后：它挂在这段音频链上，重建会覆盖提前的设置
+        SdrNative.vfoSetAmSync(v.id, v.amSync)
+        SdrNative.vfoSetAmNr(v.id, v.amNrLevel, v.amNrMode)
         if (v.mode == DemodMode.WFM) {
             SdrNative.vfoSetStereo(v.id, v.stereo)
             SdrNative.vfoSetLowPass(v.id, v.lowPass)
