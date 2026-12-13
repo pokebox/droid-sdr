@@ -956,6 +956,14 @@ data class SdrUiState(
      * 不持久化：开启等于允许局域网内的跟踪软件改接收频率，每次由用户自己打开。
      */
     val rigServerOn: Boolean = false,
+    /** 网页控制服务是否在监听（HTTP + WebSocket 同端口）。持久化，开机自动恢复。 */
+    val webServerOn: Boolean = false,
+    /** 网页控制实际监听的端口，供界面显示访问地址。 */
+    val webPort: Int = 8090,
+    /** 网页控制是否启用了登录（用户名与密码都设置了）。 */
+    val webAuthOn: Boolean = false,
+    /** 自定义前端目录名；空串 = 用内置页面。 */
+    val webUiTreeName: String = "",
     /** 调谐模式：跟随视图移动，或固定居中。 */
     val tuningMode: TuningMode = TuningMode.NORMAL,
     /**

@@ -518,6 +518,163 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    // ------------------------------------------------------------ 网页控制
+
+    /**
+     * 局域网网页控制服务（HTTP + WebSocket 同一个端口）。
+     *
+     * 与 rigctld 一样**不持久化开关**：它能把频率、录制、ADS-B 全部交给
+     * 局域网里的另一台设备，必须由用户当场决定是否开放。
+     */
+    private var webServer: cn.pokebox.droidsdr.core.web.WebServer? = null
+
+    fun setWebServerEnabled(on: Boolean) {
+        if (on == _uiState.value.webServerOn) {
+            // 状态没变也把设置写回去：从设置里恢复"开机自动开"时会被这里挡住
+            settings.webServerEnabled = on
+            return
+        }
+        settings.webServerEnabled = on
+        if (!on) {
+            webServer?.stop()
+            webServer = null
+            _uiState.value = _uiState.value.copy(webServerOn = false)
+            return
+        }
+        val srv = webServer
+            ?: cn.pokebox.droidsdr.core.web.WebServer(
+                getApplication(), this, viewModelScope,
+                auth = { settings.webAuthUser to settings.webAuthPass },
+                uiTree = { settings.webUiTreeUri }
+            ).also { webServer = it }
+        val started = srv.start()
+        _uiState.value = _uiState.value.copy(
+            webServerOn = started.isSuccess,
+            webPort = started.getOrDefault(cn.pokebox.droidsdr.core.web.WebServer.DEFAULT_PORT),
+            webAuthOn = settings.webAuthUser.isNotEmpty() && settings.webAuthPass.isNotEmpty()
+        )
+        if (started.isFailure) {
+            toast("端口 ${cn.pokebox.droidsdr.core.web.WebServer.DEFAULT_PORT} 被占用，网页控制未启动")
+        } else if (!webAuthOn()) {
+            // 没设密码就是"同一个 Wi-Fi 下谁都能调频、开录制"，
+            // 开的时候必须让人知道，而不是等他哪天发现
+            toast("提示：未设置登录，局域网内任何设备都能控制这台接收机")
+        }
+    }
+
+    /**
+     * 设置网页控制的登录凭据。传空串 = 关闭鉴权。
+     *
+     * 立即生效：服务端每次请求都现取这对值，不用重启监听。
+     */
+    fun setWebAuth(user: String, pass: String) {
+        settings.webAuthUser = user.trim()
+        // 密码不 trim：前后空格也是密码的一部分，只是用户名按习惯去掉首尾空白
+        settings.webAuthPass = pass
+        _uiState.value = _uiState.value.copy(
+            webAuthOn = settings.webAuthUser.isNotEmpty() && settings.webAuthPass.isNotEmpty()
+        )
+    }
+
+    /** 当前网页控制用户名，供设置对话框回填。 */
+    fun webAuthUser(): String = settings.webAuthUser
+
+    /**
+     * 鉴权是否生效。直接读设置而不是 uiState 里那份副本：
+     * 启动时几个协程会同时写 uiState，副本可能被旧快照覆盖，
+     * 显示"未设置"而实际仍在要求密码（或者反过来）。
+     */
+    fun webAuthOn(): Boolean =
+        settings.webAuthUser.isNotEmpty() && settings.webAuthPass.isNotEmpty()
+
+    /**
+     * 当前网页控制密码，供设置页回填。
+     *
+     * 设置页**明文回显**是刻意的：这是设备本地的局域网口令，用户忘了密码时
+     * 打开设置就能看到；能看到这个页面的人已经解锁了设备。
+     */
+    fun webAuthPass(): String = settings.webAuthPass
+
+    // ------------------------------------------------------------ 自定义前端
+
+    /**
+     * 选定自定义前端目录（SAF 树 URI）。
+     *
+     * 只记下 URI 并持久化授权：网页服务每次请求都现读该目录，
+     * 用户改完 index.html 刷新页面就能看到，不用重连或重启服务。
+     */
+    fun setWebUiTree(uri: android.net.Uri, label: String? = null) {
+        val flags = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+            android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { app.contentResolver.takePersistableUriPermission(uri, flags) }
+        val name = label ?: runCatching {
+            androidx.documentfile.provider.DocumentFile.fromTreeUri(app, uri)?.name
+        }.getOrNull().orEmpty()
+        settings.webUiTreeUri = uri.toString()
+        settings.webUiTreeLabel = name
+        _uiState.value = _uiState.value.copy(webUiTreeName = name)
+    }
+
+    /** 恢复使用内置页面。 */
+    fun clearWebUiTree() {
+        val old = settings.webUiTreeUri
+        if (old.isNotEmpty()) {
+            runCatching {
+                app.contentResolver.releasePersistableUriPermission(
+                    android.net.Uri.parse(old),
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            }
+        }
+        settings.webUiTreeUri = ""
+        settings.webUiTreeLabel = ""
+        _uiState.value = _uiState.value.copy(webUiTreeName = "")
+    }
+
+    /**
+     * 把内置前端导出到指定目录，供用户参照修改。返回写入的文件数。
+     *
+     * `index.html` 导出成 **index.template.html**：直接写同名文件会立刻顶掉内置页面，
+     * 用户还没动手改就发现"页面变成我刚导出的原样"，分不清有没有生效。
+     * 改好之后把模板另存为 index.html 即可接管。
+     */
+    fun exportWebTemplate(tree: android.net.Uri? = null): Int {
+        val uri = tree
+            ?: settings.webUiTreeUri.takeIf { it.isNotEmpty() }?.let { android.net.Uri.parse(it) }
+            ?: return 0
+        val dir = runCatching {
+            androidx.documentfile.provider.DocumentFile.fromTreeUri(app, uri)
+        }.getOrNull() ?: return 0
+
+        val plan = listOf(
+            Triple("index.html", "index.template.html", "text/html"),
+            Triple("leaflet.js", "leaflet.js", "text/javascript"),
+            Triple("leaflet.css", "leaflet.css", "text/css")
+        )
+        var written = 0
+        for ((assetName, outName, mime) in plan) {
+            val bytes = runCatching { app.assets.open("web/$assetName").use { it.readBytes() } }
+                .getOrNull() ?: continue
+            val target = runCatching { dir.findFile(outName) ?: dir.createFile(mime, outName) }
+                .getOrNull() ?: continue
+            val ok = runCatching {
+                app.contentResolver.openOutputStream(target.uri, "wt")?.use { it.write(bytes) }
+            }.isSuccess
+            if (ok) written++
+        }
+        return written
+    }
+
+    /** 本机局域网 IPv4，用来告诉用户浏览器该输什么地址。没有 Wi-Fi 时返回 null。 */
+    fun localIpv4(): String? = runCatching {
+        java.net.NetworkInterface.getNetworkInterfaces().toList().asSequence()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList().asSequence() }
+            .filterIsInstance<java.net.Inet4Address>()
+            .firstOrNull { !it.isLoopbackAddress }?.hostAddress
+    }.getOrNull()
+
     init {
         // 上次的设备参数/频率/显示设置直接还原，用户不用每次重选
         _uiState.value = settings.toInitialState()
@@ -551,6 +708,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 .distinctUntilChanged()
                 .collect { (s, e) -> if (SdrNative.available) SdrNative.setViewWindow(s, e) }
         }
+
+        // 网页控制：用户开过就自动恢复监听。当服务器用时不能每次手动点开关。
+        // 用协程延后一次：init 里排在后面的属性（adsb/webServer 等）还没赋值，
+        // 监听一旦立刻收请求就会读到 null。
+        if (settings.webServerEnabled) {
+            viewModelScope.launch { setWebServerEnabled(true) }
+        }
+        // 启动就枚举一次设备：网页一打开就要能看到插着哪几台、档位对不对，
+        // 不能等到用户手动点"刷新"。
+        viewModelScope.launch(Dispatchers.IO) { refreshDevices() }
 
         // 跟踪模式在这里**没有恢复动作**：它是持续订阅 GPS 的开关，不持久化，
         // 每次进应用都由用户自己按。相关联动的初始化也不能写在这个 init 块里——
@@ -3376,17 +3543,62 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun refreshDevices() {
         val list = runCatching { usb.findDevices() }.getOrDefault(emptyList())
         val st = _uiState.value
-        // 选中的设备拔掉了就退回第一台，别让界面上停在一个不存在的选项
-        val keep = st.selectedDeviceKey?.takeIf { key -> list.any { it.key == key } }
-        _uiState.value = st.copy(
-            devices = list,
-            selectedDeviceKey = keep ?: list.firstOrNull()?.key
-        )
+        // 选中的设备拔掉了就退回上次用过的那台，再退回第一台：
+        // 界面上不能停在一个不存在的选项，也不能每次启动都跳到列表头一个。
+        val keep = (st.selectedDeviceKey ?: settings.lastDeviceKey)
+            .takeIf { key -> key.isNotEmpty() && list.any { it.key == key } }
+        val sel = keep ?: list.firstOrNull()?.key
+        _uiState.value = st.copy(devices = list, selectedDeviceKey = sel)
+        list.firstOrNull { it.key == sel }?.let { dev ->
+            // 兜底选中也要同步能力表，否则网页上的档位还是上一台硬件的
+            if (sel != st.selectedDeviceKey) _uiState.value = applyDeviceCaps(_uiState.value, dev)
+        }
         Log.i("SdrController", "devices: " + list.joinToString { "${it.kind.id}@${it.deviceName}" })
     }
 
+    /** 把某台设备的能力（kind/采样率/带宽）落到状态里，不动连接与数据流。 */
+    private fun applyDeviceCaps(st: SdrUiState, dev: UsbSourceDevice): SdrUiState {
+        val kind = dev.kind
+        val sr = if (st.source.sampleRateHz in kind.sampleRates) {
+            st.source.sampleRateHz
+        } else {
+            kind.defaultSampleRate
+        }
+        val bw = when {
+            kind.basebandBws.isEmpty() -> 0
+            st.source.basebandBwHz in kind.basebandBws -> st.source.basebandBwHz
+            else -> kind.basebandBws.last()
+        }
+        return st.copy(
+            selectedDeviceKey = dev.key,
+            source = st.source.copy(kind = kind, sampleRateHz = sr, basebandBwHz = bw)
+        )
+    }
+
     fun selectDevice(key: String) {
-        _uiState.value = _uiState.value.copy(selectedDeviceKey = key)
+        val st = _uiState.value
+        val dev = st.devices.firstOrNull { it.key == key }
+        if (dev == null) {
+            _uiState.value = st.copy(selectedDeviceKey = key)
+            return
+        }
+        // 一选中就切到这台硬件的能力表：采样率/带宽还留着上一台的档位时，
+        // setSampleRate 会拿旧设备的表校验，选 1.024M 会被悄悄替换成 2M。
+        _uiState.value = applyDeviceCaps(st, dev)
+        settings.lastDeviceKey = key
+        persist()
+
+        // 已连接时换设备必须**真的换**：只改状态不改数据流的话，音频还是旧设备的，
+        // 频谱按新采样率重画、瀑布却还在收旧带宽的样本，画面直接错位。
+        // connect() 会 join disconnect() 留下的 releaseJob，所以"先断后连"是安全的。
+        val live = st.connection == ConnectionState.Connected || st.connection == ConnectionState.Connecting
+        val switched = st.selectedDeviceKey != null && st.selectedDeviceKey != key
+        if (live && switched) {
+            viewModelScope.launch {
+                disconnect()
+                connect()
+            }
+        }
     }
 
     fun setSampleRate(hz: Int) {
@@ -3394,7 +3606,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 档位是硬件决定的：RSP1 没有 20M，RTL-SDR 没有 4M。不在表里就用默认档，
         // 否则驱动会自己夹到一个用户没选的速率，界面与硬件悄悄不一致。
         val v = if (hz in st.source.kind.sampleRates) hz else st.source.kind.defaultSampleRate
-        val span = clampSpan(st.view.spanHz.coerceAtMost(v.toLong()), v)
+        // 视野本来就停在"全带宽"时，速率变化跟着变：用户把采样率提到 20M，
+        // 期待看到的就是 20M 的频谱。手动缩放过则只收窄不放大，别把人家
+        // 精心对准的信号位置冲掉。
+        val wasFull = kotlin.math.abs(st.view.spanHz - st.effectiveSampleRateHz) <= 2_000L
+        val span = if (wasFull) v.toLong() else clampSpan(st.view.spanHz.coerceAtMost(v.toLong()), v)
         _uiState.value = st.copy(
             source = st.source.copy(sampleRateHz = v),
             view = ViewState(hwCenterFallback(st), span)
@@ -4676,6 +4892,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 联动端口也要放掉：ViewModel 清了还监听着，下次启动会撞端口占用
         rigServer?.stop()
         rigServer = null
+        webServer?.stop()
+        webServer = null
         stopMic()
         runCatching { sstv.release() }
         runCatching { if (SdrNative.available) SdrNative.pttStop() }

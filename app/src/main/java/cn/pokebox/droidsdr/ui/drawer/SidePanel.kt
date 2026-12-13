@@ -22,9 +22,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -426,6 +428,85 @@ fun ControlSidePanel(
                 // 未连接也允许先开：跟踪软件可以一直推着，接上设备立刻生效
                 enabled = !state.adsbMode
             ) { controller.setRigServerEnabled(it) }
+        }
+        SectionDivider()
+        // 网页控制：一个端口同时跑 HTTP（页面/API）与 WebSocket（实时推送 + 命令）。
+        // 手机开热点时另一台设备直接用 IP 访问，不需要装 ADB、不需要装 App。
+        PanelSection("网页控制") {
+            val ip = remember(state.webServerOn) { if (state.webServerOn) controller.localIpv4() else null }
+            var showAuth by remember { mutableStateOf(false) }
+            ToggleLine(
+                title = "局域网网页控制",
+                subtitle = when {
+                    !state.webServerOn -> "开启后用浏览器控制全部功能，重启应用会自动恢复"
+                    ip == null -> "监听 0.0.0.0:${state.webPort} · 当前没有局域网地址（开热点或连 Wi-Fi）"
+                    else -> "http://$ip:${state.webPort}" +
+                        (if (controller.webAuthOn()) " · 需要登录" else "") +
+                        " · 飞机数据 /data/aircraft.json"
+                },
+                checked = state.webServerOn
+            ) { controller.setWebServerEnabled(it) }
+            TextButton(
+                onClick = { showAuth = true },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    if (controller.webAuthOn()) "登录鉴权：已启用（点此查看/修改）" else "登录鉴权：未设置，当前不加密",
+                    style = t.label,
+                    color = if (controller.webAuthOn()) c.accentPrimary else c.textSecondary
+                )
+            }
+            if (showAuth) {
+                WebAuthDialog(
+                    initialUser = controller.webAuthUser(),
+                    initialPass = controller.webAuthPass(),
+                    onSave = { u, p ->
+                        controller.setWebAuth(u, p)
+                        showAuth = false
+                    },
+                    onDismiss = { showAuth = false }
+                )
+            }
+
+            // 自定义前端：选一个文件夹，页面优先从那里读，改完刷新即可生效。
+            val pickDir = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocumentTree()
+            ) { uri ->
+                if (uri != null) {
+                    controller.setWebUiTree(uri)
+                    controller.toast("自定义前端目录已设置，刷新网页生效")
+                }
+            }
+            TextButton(
+                onClick = { pickDir.launch(null) },
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "自定义前端：" + state.webUiTreeName.ifEmpty { "未选择（用内置页面）" },
+                    style = t.label,
+                    color = if (state.webUiTreeName.isEmpty()) c.textSecondary else c.accentPrimary
+                )
+            }
+            if (state.webUiTreeName.isNotEmpty()) {
+                TextButton(
+                    onClick = {
+                        val n = controller.exportWebTemplate()
+                        controller.toast(
+                            if (n > 0) "已导出 $n 个文件，模板为 index.template.html"
+                            else "导出失败：检查该目录的写入权限"
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                ) {
+                    Text("导出默认模板（index.template.html）", style = t.label, color = c.accentPrimary)
+                }
+                TextButton(
+                    onClick = { controller.clearWebUiTree() },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                ) {
+                    Text("恢复内置页面", style = t.label, color = c.textSecondary)
+                }
+            }
         }
         SectionDivider()
         BandPlanSection(onBandsReload)
@@ -935,4 +1016,73 @@ internal fun ToggleLine(
 @Composable
 private fun DrawerFooter() {
     TextButton(onClick = {}) { Text("") }
+}
+
+/**
+ * 网页控制的登录鉴权设置。
+ *
+ * 密码**明文显示**：这是设备本地的局域网口令，忘了密码时打开这一页就能看到；
+ * 能看到设置页的人已经解锁了设备，遮成圆点只剩"自己也看不见"的坏处。
+ *
+ * 用户名与密码都填才启用；任一留空 = 不加密（对话框里会直说"未加密"）。
+ */
+@Composable
+private fun WebAuthDialog(
+    initialUser: String,
+    initialPass: String,
+    onSave: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    var user by remember { mutableStateOf(initialUser) }
+    var pass by remember { mutableStateOf(initialPass) }
+    val secured = initialUser.isNotEmpty() && initialPass.isNotEmpty()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("登录鉴权设置") },
+        text = {
+            Column {
+                Text(
+                    if (secured) "当前已启用登录。密码以明文保存在本机，下面可以直接查看。"
+                    else "当前未加密：同一局域网内任何人都能打开网页并控制这台设备，建议设置用户名和密码。",
+                    style = t.hint,
+                    color = if (secured) c.textHint else c.accentPrimary
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = user,
+                    onValueChange = { user = it.replace("\n", "").replace("\r", "").take(32) },
+                    singleLine = true,
+                    label = { Text("用户名") }
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pass,
+                    onValueChange = { pass = it.replace("\n", "").replace("\r", "").take(64) },
+                    singleLine = true,
+                    label = { Text("密码（明文显示，留空 = 不加密）") }
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "两个都填才会要求登录。清空任意一项并保存即关闭鉴权。",
+                    style = t.caption,
+                    color = c.textTertiary
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(user.trim(), pass) }) {
+                Text("保存", color = c.accentPrimary)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                user = ""
+                pass = ""
+                onSave("", "")
+            }) { Text("关闭鉴权", color = c.textSecondary) }
+        }
+    )
 }

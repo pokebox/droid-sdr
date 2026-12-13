@@ -257,6 +257,55 @@ class Settings(context: Context) {
         get() = if (sp.getString("tuningMode", "normal") == "center") TuningMode.CENTER else TuningMode.NORMAL
         set(v) = sp.edit().putString("tuningMode", if (v == TuningMode.CENTER) "center" else "normal").apply()
 
+    /**
+     * 网页控制开关。
+     *
+     * 与卫星联动不同，这一项**持久化**：把它当服务器用时，不希望每次开机都去点一次。
+     * 端口固定 8090，未连接设备也能访问（服务本身不依赖 SDR 流）。
+     */
+    var webServerEnabled: Boolean
+        get() = sp.getBoolean("webServerEnabled", false)
+        set(v) = sp.edit().putBoolean("webServerEnabled", v).apply()
+
+    /**
+     * 网页控制的登录凭据。用户名与密码**同时非空**才启用鉴权；任一为空则免认证。
+     *
+     * 明文存在 SharedPreferences 里：这是局域网内的接收机控制口令，不是账号体系，
+     * 加密存储的收益（要做成 EncryptedSharedPreferences + 迁移）与它不匹配。
+     */
+    var webAuthUser: String
+        get() = sp.getString("webAuthUser", "").orEmpty()
+        set(v) = sp.edit().putString("webAuthUser", v).apply()
+
+    var webAuthPass: String
+        get() = sp.getString("webAuthPass", "").orEmpty()
+        set(v) = sp.edit().putString("webAuthPass", v).apply()
+
+    /**
+     * 上次选中的设备（`vendorId:productId@节点名`）。
+     *
+     * 插着多台时用它把选择钉住：重启后设备枚举回来的顺序不一定稳定，
+     * 不记住的话网页与 App 的下拉会指到"第一台"，而不是用户实际在用的那台。
+     */
+    var lastDeviceKey: String
+        get() = sp.getString("lastDeviceKey", "").orEmpty()
+        set(v) = sp.edit().putString("lastDeviceKey", v).apply()
+
+    /**
+     * 自定义网页前端所在的文件夹（SAF 树 URI）。
+     *
+     * 非空时网页服务优先从这个目录读 `index.html`，方便用户直接改页面；
+     * 空串表示用内置页面。
+     */
+    var webUiTreeUri: String
+        get() = sp.getString("webUiTreeUri", "").orEmpty()
+        set(v) = sp.edit().putString("webUiTreeUri", v).apply()
+
+    /** 自定义前端目录的显示名，仅用于界面提示。 */
+    var webUiTreeLabel: String
+        get() = sp.getString("webUiTreeLabel", "").orEmpty()
+        set(v) = sp.edit().putString("webUiTreeLabel", v).apply()
+
     /** 录音保存目录（SAF 树 URI）。空串表示用 app 私有目录。 */
     var recordTreeUri: String
         get() = sp.getString("recordTreeUri", "").orEmpty()
@@ -540,6 +589,7 @@ class Settings(context: Context) {
             imperialUnits = imperialUnits,
             tuningMode = tuningMode,
             txEnabled = txEnabled,
+            webUiTreeName = webUiTreeLabel,
             bookmarks = bookmarks,
             bookmarkFolders = bookmarkFolders,
             recordTreeUri = recordTreeUri.ifEmpty { null },

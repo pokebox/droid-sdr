@@ -164,6 +164,8 @@ dependencies {
     if (amapEnabled) implementation(files("libs/amap3dmap-11.3.100.jar"))
 
     implementation("androidx.core:core-ktx:1.15.0")
+    // 自定义前端目录走 SAF：DocumentFile 负责在树 URI 上按文件名找/建文件
+    implementation("androidx.documentfile:documentfile:1.0.1")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
