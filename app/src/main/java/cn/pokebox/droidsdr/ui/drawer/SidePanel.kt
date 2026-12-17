@@ -44,10 +44,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
 import cn.pokebox.droidsdr.core.DECIMATIONS
@@ -65,6 +65,7 @@ import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.TuningMode
 import cn.pokebox.droidsdr.core.UsbSourceDevice
 import cn.pokebox.droidsdr.core.basebandBwLabel
+import cn.pokebox.droidsdr.ui.LicenseScreen
 import cn.pokebox.droidsdr.ui.panel.PanelSection
 import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
@@ -105,6 +106,7 @@ fun ControlSidePanel(
 ) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
+    var showLicense by remember { mutableStateOf(false) }
     Column(
         modifier = modifier
             .background(c.bgBase)
@@ -512,17 +514,33 @@ fun ControlSidePanel(
         BandPlanSection(onBandsReload)
         SectionDivider()
 
-        // 署名只留一行：App 名已在标题栏，这里不重复。
-        Text(
-            "by PokeBox",
-            style = t.caption,
-            color = c.textTertiary,
+        // 菜单底部：版本信息与许可证入口。
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 10.dp, bottom = 4.dp),
-            textAlign = TextAlign.Center
-        )
-        // native 加载失败是硬错误，不能因为"只留署名"就吞掉
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = t.caption,
+                color = c.textTertiary
+            )
+            Text("  ·  ", style = t.caption, color = c.textTertiary)
+            Text(
+                "LICENSE",
+                style = t.caption.copy(fontWeight = FontWeight.SemiBold),
+                color = c.accentPrimary,
+                modifier = Modifier
+                    .clickable(onClickLabel = "打开许可证页面") { showLicense = true }
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            )
+        }
+        if (showLicense) {
+            LicenseScreen(onDismiss = { showLicense = false })
+        }
+        // native 加载失败是硬错误，不能因为底部只放版本与许可证入口就吞掉
         if (!SdrNative.available) {
             Text(
                 "native 库加载失败：${SdrNative.loadError ?: "unknown"}",
