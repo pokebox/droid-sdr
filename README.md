@@ -3,7 +3,7 @@
 Android 平台的原生软件无线电客户端：通过 USB OTG 直接驱动 HackRF、RSP1 与 RTL-SDR，提供频谱瀑布、多通道解调、录音与回放发射、ADS-B、POCSAG、SSTV 解码，以及局域网网页控制。
 
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%7C%20arm64--v8a-lightgrey)
-![Version](https://img.shields.io/badge/version-1.2.5%20(119)-blue)
+![Version](https://img.shields.io/badge/version-1.2.6%20(120)-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)
 ![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
