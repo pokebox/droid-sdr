@@ -42,7 +42,7 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 /**
  * 应用内许可证页面。
  *
- * 内容分三层：本应用许可（GPL-3.0-or-later）、第三方组件清单、各许可全文。
+ * 内容分三层：本应用许可（GPL-3.0）、第三方组件清单、各许可全文。
  * 全文取自 assets/licenses/，与仓库根目录的 LICENSE 保持一致。
  */
 @Composable
@@ -118,8 +118,8 @@ private val THIRD_PARTY = listOf(
         "ADS-B 解调与解码派生（adsb_demod.cpp、AdsbDecoder.kt）", DOC_BSD3
     ),
     ThirdParty(
-        "SDR++ DSP", "GPL-3.0",
-        "DSP 链路；VOLK 内核以标量实现替代", DOC_GPL3
+        "SDR++ DSP / RDS", "GPL-3.0",
+        "派生自 SDR++，部分文件有修改；VOLK 内核以标量实现替代", DOC_GPL3
     ),
     ThirdParty(
         "libhackrf", "GPL-2.0-or-later",
@@ -142,8 +142,8 @@ private val THIRD_PARTY = listOf(
         "内置网页控制台地图", DOC_BSD2
     ),
     ThirdParty(
-        "高德 3D 地图 SDK", "专有许可",
-        "地图底图；构建时获取，不随源码分发", null
+        "高德 3D 地图 SDK", "专有许可（非 GPL）",
+        "不在本仓库中；由使用者自行获取，遵循高德开发者许可", null
     ),
     ThirdParty(
         "tar1090-db", "数据来源",
@@ -153,8 +153,8 @@ private val THIRD_PARTY = listOf(
 
 private const val APP_NOTICE =
     "This program is free software: you can redistribute it and/or modify it under the terms of the " +
-        "GNU General Public License as published by the Free Software Foundation, either version 3 of the " +
-        "License, or (at your option) any later version.\n\n" +
+        "GNU General Public License as published by the Free Software Foundation, version 3 of the " +
+        "License.\n\n" +
         "This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; " +
         "without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. " +
         "See the GNU General Public License for more details."
@@ -211,7 +211,7 @@ private fun AppLicenseCard(onOpen: () -> Unit) {
             )
             Spacer(Modifier.height(10.dp))
             Text(
-                "GNU General Public License v3.0 or later",
+                "GNU General Public License v3.0",
                 style = t.bodyMedium,
                 color = c.accentPrimary
             )

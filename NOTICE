@@ -59,10 +59,30 @@ consumed over JNI instead of stdout/SBS/TCP, and only DF11/17/18 are
 reported to the application layer.
 
 
-Other components
-----------------
-SDR++ DSP (`app/src/main/cpp/sdrpp/`) — see the upstream project for its
-license. VOLK kernels are replaced by scalar stubs in `sdrpp/volk/volk.h`.
+SDR++ DSP and RDS decoder
+-------------------------
+The files under `app/src/main/cpp/sdrpp/` and `app/src/main/cpp/rds/` are
+derived from SDR++ (https://github.com/AlexandreRouma/SDRPlusPlus), Copyright
+the SDR++ authors and contributors, licensed under the GNU General Public
+License v3.0.
+
+Files under `app/src/main/cpp/sdrpp/` come from SDR++'s `core/src/dsp/`; the
+following files were modified for this project:
+    dsp/channel/rx_vfo.h
+    dsp/filter/fir.h
+    dsp/loop/fast_agc.h
+    dsp/multirate/polyphase_resampler.h
+    dsp/multirate/power_decimator.h
+    dsp/multirate/rational_resampler.h
+    dsp/stream.h
+`sdrpp/volk/volk.h` is a project-local replacement that provides scalar stubs
+for the VOLK kernels used upstream.
+
+Files under `app/src/main/cpp/rds/` come from SDR++'s radio module; the three
+decoder files match upstream and `rds/utils/flog.h` is a project-local
+logging stub. Adaptations and modifications were made in 2026 for the
+Android build. These files remain under GPL-3.0; the full license text is in
+`LICENSE` and `app/src/main/assets/licenses/GPL-3.0.txt`.
 
 
 HackRF host library and libusb
@@ -107,6 +127,24 @@ applied at build time; revisions are pinned in `tools/build_radio_libs.sh`
 
 Source for the patched trees: the URLs above at the pinned revisions, plus
 the two patch files in this repository.
+
+
+Leaflet (web console map)
+-------------------------
+`app/src/main/assets/web/leaflet.js` and `leaflet.css` are Leaflet 1.9.4
+(https://leafletjs.com), Copyright (c) 2010-2023 Vladimir Agafonkin and
+CloudMade. License: BSD-2-Clause (see
+`app/src/main/assets/licenses/BSD-2-Clause.txt`).
+
+
+AMap 3D Map SDK (not included in this repository)
+-------------------------------------------------
+The optional `amap` build variant uses the proprietary AMap (高德) 3D Map SDK,
+which is NOT part of this repository and is NOT licensed under GPL-3.0.
+`tools/fetch_amap_sdk.sh` only downloads it from Amap's servers at build time;
+use and distribution of the SDK binaries are governed by Amap's developer
+terms. Open-source builds distributed under GPL-3.0 use the `grid` map
+backend, which has no proprietary dependencies.
 
 
 SSTV (slow-scan television)

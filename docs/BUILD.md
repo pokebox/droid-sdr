@@ -40,7 +40,7 @@ app/src/main/jniLibs/arm64-v8a/libAMapSDK_MAP_v11_3_100.so   34 MB
 app/src/main/jniLibs/arm64-v8a/libapssdk.so                  0.9 MB
 ```
 
-高德 SDK 为专有软件，不入库。**不装也能构建**：会走自绘网格版地图（见 §6）。
+高德 SDK 为专有软件，不入库，也不在本仓库中，不适用本项目的 GPL-3.0 许可；自行获取与使用须遵守高德开发者许可。**不装也能构建**：会走自绘网格版地图（见 §6）。
 
 ### 2.3 签名文件（项目根目录，可选）
 
