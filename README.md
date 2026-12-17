@@ -24,12 +24,12 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - **8 种解调模式**：NFM、WFM、AM、DSB、USB、LSB、CW、RAW；最多 50 路并行 VFO，各自拥有独立的频率、模式、带宽、静噪与音量。
 - **扩展解码**：ADS-B（1090 MHz 航空器报文与地图）、POCSAG 寻呼（含铁路列车接近预警解析）、SSTV（14 种模式收发）与区间扫描。
 - **录放与发射**：IQ 原始带宽录制、通道音频录制（WAV / OGG Opus）、调音台与混音内录；HackRF 支持按住说话、SSTV 电台发送与 IQ 文件回放发射。
-- **远程控制**：单端口局域网网页控制（HTTP + WebSocket，端口 8090）与 rigctld 服务（端口 4532，供卫星跟踪软件联动）。
+- **远程控制**：单端口局域网网页控制（HTTP + WebSocket，端口 8090）与 rigctld 服务（端口 4532，供 [Look4Sat](https://github.com/rt-bishop/Look4Sat) 等卫星跟踪软件联动）。
 - **接收优先**：发射默认关闭，需开启总开关并确认应用内安全须知；仅带发射链路的 HackRF 显示发射入口。发射功能仅供测试和学习使用，且仅限已取得合法授权的频率与场景，详见[发射功能与免责声明](#发射功能与免责声明)。
 
 ## 下载与安装
 
-仓库未托管预编译发布包，APK 由源码构建产出。`tools/build_release.sh` 一次生成四个变体：
+预编译 APK 发布在 [GitHub Releases](https://github.com/pokebox/droid-sdr/releases) 页面，按版本下载对应资产即可；也可由源码构建，`tools/build_release.sh` 一次生成四个变体：
 
 | 变体 | 底图 | 依赖 | 适用 |
 |---|---|---|---|
@@ -64,7 +64,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 说明：
 
 - 仅支持 USB OTG 直连，不包含 rtl_tcp、SpyServer、SDR++ server、SoapySDR 等网络信号源。
-- RSP1 使用开源 libmirisdr 驱动而非 SDRplay 官方 API，因此兼容官方白名单之外的复刻版硬件；USB 传输 BULK 优先，单个 URB 为 128 KB。
+- RSP1 使用开源 [libmirisdr](https://github.com/f4exb/libmirisdr-4) 驱动而非 SDRplay 官方 API，因此兼容官方白名单之外的复刻版硬件；USB 传输 BULK 优先，单个 URB 为 128 KB。
 - 「断开设备」不释放 USB 句柄，仅重新停流；退出应用或切换设备时才真正关闭。应用运行期间该设备由 droidSDR 持有，其它 SDR 软件无法打开，详见 [docs/BUILD.md](docs/BUILD.md) 第 5.1 节。
 - 三种设备的采样率档位来自硬件能力表，界面与网页 `/api/state` 的 `source.caps` 使用同一份数据。
 
@@ -93,7 +93,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 ### ADS-B（1090 MHz）
 
 - 采样率必须为 2 MS/s，开启后占用全带宽并切至 1090 MHz，音频通道暂停。
-- 解调与解码派生自 dump1090，处理 DF11 / 17 / 18 报文；支持 ICAO 地址、呼号、高度、位置（CPR 全局与局部解码）、地速、航迹、垂直速率、应答机编码与信号强度。
+- 解调与解码派生自 [dump1090](https://github.com/antirez/dump1090)，处理 DF11 / 17 / 18 报文；支持 ICAO 地址、呼号、高度、位置（CPR 全局与局部解码）、地速、航迹、垂直速率、应答机编码与信号强度。
 - 目标列表显示航司、机型、注册号、类别、信号强度（逐帧平滑与峰值）与累计帧数；离线航司库与机型库随应用分发。
 - 飞机地图支持高德 3D 底图或自绘经纬网格、航迹按高度渐变着色、三维垂距抽稀、天线覆盖范围图层、公制 / 英制切换、北向上 / 跟随手机切换。
 - 定位权限仅用于计算目标相对本机的方位与距离，以及单帧 CPR 的本地解码；未授权时 ADS-B 照常工作，仅不显示距离与方位。
@@ -128,7 +128,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - **书签与频道分组**：书签支持文件夹、名称与备注，应用时一并恢复模式与带宽；支持 JSON 导入导出，删除与移动提供 5 秒撤销。频道分组保存通道集合、可视范围与硬件中心，也可从当前可视范围建立临时组。
 - **网页控制**：HTTP API 与 WebSocket 同端口（8090）；内置控制台覆盖通道、设备、显示、录制、扫描、分组与飞机地图（Leaflet，可选高德或 OpenStreetMap 在线瓦片）；支持自定义前端目录与 `index.template.html` 模板导出；鉴权可选（HTTP Basic、`X-Api-Key: base64(user:pass)` 或 `?api_key=`）。服务开关持久化，重启应用自动恢复；明确禁止任何发射命令。
   脚本示例：`curl "http://<手机IP>:8090/api/cmd?action=setFreq&hz=145800000"`。
-- **rigctld 卫星联动**：在 `0.0.0.0:4532` 提供 rigctld 服务，Look4Sat 等跟踪软件可联动当前通道的频率与模式；需手动开启，ADS-B 模式下不可用。
+- **rigctld 卫星联动**：在 `0.0.0.0:4532` 提供 rigctld 服务，[Look4Sat](https://github.com/rt-bishop/Look4Sat) 等跟踪软件可联动当前通道的频率与模式；需手动开启，ADS-B 模式下不可用。
 - **外部输入映射**：键盘、手柄与蓝牙输入按动作绑定（调谐、视图、通道、音频、录制、模式），支持短按 / 长按比例、步进值、摇杆死区与最大速率、扳机通道裁决，以及蓝牙接管策略。
 - **外观与保活**：深色 / 浅色主题；接收期间通过前台服务（`mediaPlayback`）与 `PARTIAL_WAKE_LOCK` 保持运行。
 - **完整性校验**：启动时比对签名证书 SHA-256，阻止重签或改包运行。
@@ -211,7 +211,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 
 - [dump1090](https://github.com/antirez/dump1090)（Salvatore Sanfilippo）：ADS-B 解调与解码基础。
 - [AlexandreRouma/hackrf](https://github.com/AlexandreRouma/hackrf)、[libusb](https://github.com/libusb/libusb)、[f4exb/libmirisdr-4](https://github.com/f4exb/libmirisdr-4)、[osmocom/rtl-sdr](https://gitea.osmocom.org/sdr/rtl-sdr)：USB 设备驱动。
-- Olga Miller（SSTVEncoder2）、Ahmet Inan（robot36）、J. L. Barber：SSTV 模式参数与实现参考。
+- [Olga Miller（SSTVEncoder2）](https://github.com/olgamiller/SSTVEncoder2)、[Ahmet Inan（robot36）](https://github.com/xdsopl/robot36)、[J. L. Barber](http://www.barberdsp.com/downloads/Dayton%20Paper.pdf)：SSTV 模式参数与实现参考。
 - [Leaflet](https://leafletjs.com)：网页地图渲染。
 - [wiedehopf/tar1090-db](https://github.com/wiedehopf/tar1090-db)：离线机型库与航司库数据。
 
