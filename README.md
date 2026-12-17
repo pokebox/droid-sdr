@@ -214,3 +214,9 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 - Olga Miller（SSTVEncoder2）、Ahmet Inan（robot36）、J. L. Barber：SSTV 模式参数与实现参考。
 - [Leaflet](https://leafletjs.com)：网页地图渲染。
 - [wiedehopf/tar1090-db](https://github.com/wiedehopf/tar1090-db)：离线机型库与航司库数据。
+
+## 赞赏
+
+如果本项目对你有帮助，欢迎扫码赞赏。
+
+![PokeBox 的赞赏码](docs/img/appreciation-qr.png)
