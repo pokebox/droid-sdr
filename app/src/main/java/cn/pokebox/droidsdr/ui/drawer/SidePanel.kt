@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr.ui.drawer
 
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -39,11 +42,19 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -931,6 +942,7 @@ internal fun <T> ChipScrollRow(
  *
  * 判断放在组件内部而不是让每个调用点传 flag：少一个出错点，调用点也不会各写一套。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun <T> ChipRow(
     options: List<T>,
@@ -941,7 +953,12 @@ internal fun <T> ChipRow(
 ) {
     val fill = options.size >= 4 && options.maxOf { labelOf(it).length } <= 5
     Column {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+        // FlowRow：长语言（德/俄/泰…）下选项总宽超过屏幕时自动折行，
+        // 而不是被 Row 直接裁掉导致后半截无法阅读。
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             options.forEach { o ->
                 Chip(
                     label = labelOf(o),
@@ -1167,32 +1184,113 @@ private fun LanguagePickerDialog(
         containerColor = c.bgSurface,
         title = { Text(tr("语言"), style = t.title, color = c.textPrimary) },
         text = {
-            Column(
+            val scroll = rememberScrollState()
+            var viewportPx by remember { mutableIntStateOf(0) }
+            var selectedTop by remember { mutableStateOf(-1f) }
+            var selectedHeight by remember { mutableStateOf(0) }
+            // 弹窗打开后把当前语言滚动到可视区域中央；只在首次布局/数据就绪时执行一次
+            LaunchedEffect(scroll.maxValue, selectedTop, viewportPx) {
+                val top = selectedTop
+                if (scroll.maxValue <= 0 || top < 0f || viewportPx <= 0) return@LaunchedEffect
+                val target = ((top + selectedHeight / 2f) - viewportPx / 2f)
+                    .toInt()
+                    .coerceIn(0, scroll.maxValue)
+                scroll.scrollTo(target)
+            }
+            Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .heightIn(max = 420.dp)
-                    .verticalScroll(rememberScrollState())
+                    .onSizeChanged { viewportPx = it.height }
             ) {
-                AppLanguage.entries.forEach { lang ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPick(lang) }
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(
-                            selected = lang == current,
-                            onClick = { onPick(lang) },
-                            colors = RadioButtonDefaults.colors(
-                                selectedColor = c.accentPrimary,
-                                unselectedColor = c.textTertiary
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(scroll)
+                        .padding(end = 12.dp)
+                ) {
+                    AppLanguage.entries.forEach { lang ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    if (lang == current) {
+                                        selectedTop = coords.positionInParent().y
+                                        selectedHeight = coords.size.height
+                                    }
+                                }
+                                .clickable { onPick(lang) }
+                                .padding(vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(
+                                selected = lang == current,
+                                onClick = { onPick(lang) },
+                                colors = RadioButtonDefaults.colors(
+                                    selectedColor = c.accentPrimary,
+                                    unselectedColor = c.textTertiary
+                                )
                             )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                lang.displayLabel,
+                                style = t.body,
+                                color = if (lang == current) c.accentPrimary else c.textPrimary
+                            )
+                        }
+                    }
+                }
+                // 上下渐隐：还有内容的一侧露出渐隐带，提示可继续滚动
+                if (scroll.value > 0) {
+                    Box(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(c.bgSurface, c.bgSurface.copy(alpha = 0f))
+                                )
+                            )
+                    )
+                }
+                if (scroll.value < scroll.maxValue) {
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(22.dp)
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(c.bgSurface.copy(alpha = 0f), c.bgSurface)
+                                )
+                            )
+                    )
+                }
+                // 常显滚动条：轨道 + 按比例定位的滑块，让用户一眼看出还有更多语言
+                if (scroll.maxValue > 0) {
+                    Canvas(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .padding(horizontal = 3.dp, vertical = 2.dp)
+                    ) {
+                        val trackW = 3.dp.toPx()
+                        val thumbW = 4.dp.toPx()
+                        val viewport = size.height
+                        val total = viewport + scroll.maxValue
+                        val thumbH = (viewport * viewport / total).coerceAtLeast(28.dp.toPx())
+                        drawRoundRect(
+                            color = c.borderSubtle.copy(alpha = 0.55f),
+                            topLeft = Offset(size.width - trackW, 0f),
+                            size = Size(trackW, viewport),
+                            cornerRadius = CornerRadius(trackW / 2f)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            lang.displayLabel,
-                            style = t.body,
-                            color = if (lang == current) c.accentPrimary else c.textPrimary
+                        val frac = (scroll.value.toFloat() / scroll.maxValue).coerceIn(0f, 1f)
+                        drawRoundRect(
+                            color = c.textTertiary.copy(alpha = 0.8f),
+                            topLeft = Offset(size.width - thumbW, (viewport - thumbH) * frac),
+                            size = Size(thumbW, thumbH),
+                            cornerRadius = CornerRadius(thumbW / 2f)
                         )
                     }
                 }

@@ -27,6 +27,7 @@ Inspired by the desktop SDR application [SDR++](https://github.com/AlexandreRoum
 - **Extended decoding**: ADS-B (1090 MHz aircraft messages and map), POCSAG paging (including railway train-approach warning parsing), SSTV (14 modes, RX/TX) and band-limited scanning.
 - **Recording, playback and transmit**: raw IQ recording, channel audio recording (WAV / OGG Opus), mixer and internal mix recording; HackRF supports push-to-talk, SSTV over the air and IQ file playback transmission.
 - **Remote control**: single-port LAN web console (HTTP + WebSocket on port 8090) and a rigctld service (port 4532, for Doppler tracking from [Look4Sat](https://github.com/rt-bishop/Look4Sat) and similar satellite trackers).
+- **Multilingual UI**: 14 interface languages built in (简体中文, English, 日本語, Deutsch, Español, Português, Русский, Français, 한국어, Italiano, Polski, ไทย, Türkçe, Bahasa Indonesia); follows the system language by default and switches instantly from the drawer without interrupting reception — see [Interface Languages](#interface-languages).
 - **Receive-first**: transmit is off by default and requires enabling the master switch and accepting the in-app safety notice; only HackRF (which has a transmit chain) shows transmit entry points. Transmit is for testing and learning only, and only where legally authorized — see [Transmit Features and Disclaimer](#transmit-features-and-disclaimer).
 
 ## Download and Installation

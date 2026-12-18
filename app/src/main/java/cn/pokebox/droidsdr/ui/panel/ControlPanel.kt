@@ -1214,7 +1214,9 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
             // （textTertiary 在 bgSurfaceRaised 上 4.24:1，读不清）。
             style = SdrTheme.type.caption,
             color = c.textHint,
-            modifier = Modifier.width(56.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 56.dp).padding(end = 6.dp)
         )
         Box(
             modifier = Modifier

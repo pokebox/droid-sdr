@@ -212,7 +212,16 @@ fun AdsbMapOverlay(
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text(tr("双指缩放 · 拖动平移"), style = t.caption, color = c.textHint, fontSize = 9.sp)
+                    // 提示语占剩余宽度并允许省略：长语言下不把左侧标题挤没
+                    Text(
+                        tr("双指缩放 · 拖动平移"),
+                        style = t.caption,
+                        color = c.textHint,
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(0.8f)
+                    )
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, contentDescription = tr("关闭地图"), tint = c.textSecondary)
                     }

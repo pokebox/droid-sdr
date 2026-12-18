@@ -86,7 +86,8 @@ enum class DeempMode(val id: Int, val labelKey: String, val hintKey: String) {
     US50(2, "50 µs", "50 µs（欧洲/中国 FM 标准）"),
     US75(3, "75 µs", "75 µs（美洲 FM 标准）");
 
-    val label: String get() = trn(labelKey, "off")
+    // 只有「关闭」需要 off 变体（避免和其它「关闭」译法冲突）；其余档位直接取原文
+    val label: String get() = if (this == NONE) trn(labelKey, "off") else tr(labelKey)
     val hint: String get() = tr(hintKey)
 
     companion object {

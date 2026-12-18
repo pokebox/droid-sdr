@@ -133,9 +133,16 @@ object I18n {
         return if (args.isEmpty()) template else format(template, args)
     }
 
-    /** 带语境变体的翻译：各表按 `"原文#variant"` 查找，中文仍显示原文。 */
+    /**
+     * 带语境变体的翻译：各表按 `"原文#variant"` 查找，中文仍显示原文。
+     * 变体缺失时回退到不带变体的原文翻译，绝不把 `#variant` 后缀暴露到界面上。
+     */
     fun tn(zh: String, variant: String, vararg args: Pair<String, Any?>): String {
-        val template = if (lang == "zh") zh else lookup("$zh#$variant")
+        val key = "$zh#$variant"
+        val template = if (lang == "zh") zh else {
+            val v = lookup(key)
+            if (v == key) lookup(zh) else v
+        }
         return if (args.isEmpty()) template else format(template, args)
     }
 

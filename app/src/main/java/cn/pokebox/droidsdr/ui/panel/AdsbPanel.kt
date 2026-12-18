@@ -17,6 +17,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -473,12 +476,20 @@ private fun DetailRow(label: String, value: String) {
             .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = t.caption, color = c.textHint, modifier = Modifier.width(76.dp))
+        Text(
+            label,
+            style = t.caption,
+            color = c.textHint,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 76.dp).padding(end = 8.dp)
+        )
         Text(
             value,
             style = t.body,
             color = c.textPrimary,
-            fontFamily = NumericFontFamily
+            fontFamily = NumericFontFamily,
+            modifier = Modifier.weight(1f)
         )
     }
 }
@@ -679,10 +690,12 @@ private fun RadarView(
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AltitudeLegend(imperial = imperial, modifier = Modifier.weight(1f, fill = false))
+            // 图例占满剩余宽度并允许换行：长语言（德/俄/泰…）下不再把 "7.6 km" 挤成两行，
+            // 也不会反过来把单位开关顶出屏幕。
+            AltitudeLegend(imperial = imperial, modifier = Modifier.weight(1f))
             // 单位开关从这里往右挪了一格：原来紧贴 ADS-B 开关，拇指很容易点到旁边去
             UnitToggle(imperial = imperial, onChange = onUnitChange)
         }
@@ -745,24 +758,43 @@ private val RadarUnknownDot = Color(0xFFE53935)
  * 用户不知道这三个颜色指的是**飞机高度**，也不知道颜色出现在哪儿。
  * 现在前面加"高度"两个字，圆点直接用 [altitudeColor] 的真实颜色画出来。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AltitudeLegend(imperial: Boolean, modifier: Modifier = Modifier) {
     val c = SdrTheme.colors
     val bands = Units.altitudeBands(imperial)
-    Row(
+    // 用 FlowRow：放不下时整项折到下一行，单个标签（如 "7.6 km"）永远不会被挤断。
+    FlowRow(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(tr("高度"), style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
+        Text(
+            tr("高度"),
+            style = SdrTheme.type.caption,
+            color = c.textHint,
+            fontSize = 10.sp,
+            maxLines = 1,
+            softWrap = false
+        )
         bands.forEach { (label, altFt) ->
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Box(
                     modifier = Modifier
                         .size(6.dp)
                         .background(altitudeColor(altFt), RoundedCornerShape(3.dp))
                 )
-                Text(label, style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
+                Text(
+                    label,
+                    style = SdrTheme.type.caption,
+                    color = c.textHint,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -797,6 +829,8 @@ private fun UnitSegment(text: String, active: Boolean) {
         text = text,
         style = SdrTheme.type.hint,
         color = if (active) c.textOnAccent else c.textSecondary,
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(if (active) c.accentPrimary else Color.Transparent)

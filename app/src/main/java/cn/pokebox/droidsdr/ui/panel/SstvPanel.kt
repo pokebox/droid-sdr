@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +45,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -238,7 +242,14 @@ fun SstvPanel(
         if (s.txRoute == SstvRoute.SOUND) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("音量"), style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
+                Text(
+                    tr("音量"),
+                    style = t.caption,
+                    color = c.textHint,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = 32.dp).padding(end = 6.dp)
+                )
                 VolumeSlider(
                     value = s.spkGain,
                     enabled = !s.txRunning,
@@ -309,7 +320,14 @@ fun SstvPanel(
             if (s.rxRunning) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(tr("电平"), style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
+                    Text(
+                        tr("电平"),
+                        style = t.caption,
+                        color = c.textHint,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.widthIn(min = 32.dp).padding(end = 6.dp)
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -493,20 +511,25 @@ private fun ActionChip(
     ) {
         Box(
             modifier = Modifier
-                .height(36.dp)
+                // 最小 36dp 而非固定：长翻译折成两行时按钮跟着长高，不被裁掉。
+                .heightIn(min = 36.dp)
                 .background(bg, RoundedCornerShape(6.dp))
                 .border(
                     1.dp,
                     if (enabled) c.borderSubtle else c.borderSubtle.copy(alpha = 0.5f),
                     RoundedCornerShape(6.dp)
                 )
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text,
                 color = fg,
                 fontSize = 12.sp,
+                lineHeight = 14.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
                 fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal
             )
         }
@@ -519,14 +542,20 @@ private fun SmallChip(text: String, enabled: Boolean = true, onClick: () -> Unit
     val c = SdrTheme.colors
     Box(
         modifier = Modifier
-            .height(28.dp)
+            .heightIn(min = 28.dp)
             .background(c.bgSurfaceRaised, RoundedCornerShape(5.dp))
             .border(1.dp, c.borderSubtle, RoundedCornerShape(5.dp))
             .clickable(enabled = enabled) { onClick() }
-            .padding(horizontal = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(text, fontSize = 11.sp, color = if (enabled) c.textSecondary else c.textDisabled)
+        Text(
+            text,
+            fontSize = 11.sp,
+            color = if (enabled) c.textSecondary else c.textDisabled,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 

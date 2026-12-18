@@ -676,6 +676,7 @@ internal object EnglishStrings {
         "电平测量取通道带宽 × 该比例" to "Level is measured over channel bandwidth × this ratio",
         "画面内没有通道" to "No channels in view",
         "界面仍显示真实频率" to "UI still shows the true frequency",
+        "界面语言" to "Interface language",
         "留空则清除标题，列表以频率为标题" to "Leave blank to clear the title; the list then uses the frequency",
         "登录鉴权设置" to "Login authentication",
         "登录鉴权：已启用（点此查看/修改）" to "Login auth: enabled (tap to view/edit)",

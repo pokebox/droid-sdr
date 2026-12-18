@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -133,7 +134,9 @@ private fun CardRow(label: String, value: String) {
             style = t.caption,
             color = c.textHint,
             fontSize = 11.sp,
-            modifier = Modifier.width(52.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 52.dp).padding(end = 6.dp)
         )
         Text(
             text = value,
@@ -141,7 +144,8 @@ private fun CardRow(label: String, value: String) {
             color = c.textPrimary,
             fontSize = 11.sp,
             maxLines = 3,
-            overflow = TextOverflow.Ellipsis
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
     }
 }

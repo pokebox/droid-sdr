@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -159,12 +160,15 @@ private fun ConsumerRow(label: String, detail: String, active: Boolean) {
             label,
             style = t.label,
             color = if (active) c.textPrimary else c.textTertiary,
-            modifier = Modifier.width(96.dp)
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.widthIn(min = 96.dp).padding(end = 8.dp)
         )
         Text(
             detail,
             style = t.hint,
-            color = if (active) c.textSecondary else c.textHint
+            color = if (active) c.textSecondary else c.textHint,
+            modifier = Modifier.weight(1f)
         )
     }
 }
