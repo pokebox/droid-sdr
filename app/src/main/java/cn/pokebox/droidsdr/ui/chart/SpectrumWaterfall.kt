@@ -63,6 +63,7 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 频谱 + 瀑布。
@@ -854,7 +855,7 @@ private fun DrawScope.drawEmptyLabel(
     height: Float,
     color: Color
 ) {
-    val layout = textMeasurer.measure("未连接设备", TextStyle(fontSize = 13.sp, color = color))
+    val layout = textMeasurer.measure(tr("未连接设备"), TextStyle(fontSize = 13.sp, color = color))
     drawText(
         layout,
         topLeft = Offset(w / 2f - layout.size.width / 2f, top + height / 2f - layout.size.height / 2f)
@@ -942,7 +943,7 @@ private fun DrawScope.drawBandPlan(
         drawLine(Color(0xFF000000).copy(alpha = 0.5f), Offset(x0, top), Offset(x0, top + height), 1f)
 
         val layout = textMeasurer.measure(
-            text = b.name,
+            text = b.displayName,
             style = style,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,

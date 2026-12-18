@@ -86,6 +86,7 @@ import cn.pokebox.droidsdr.ui.theme.disabledButtonNeedsBorder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /** "未分类"在折叠表里的键（它没有 folder id）。 */
 private const val UNCATEGORIZED = ""
@@ -175,7 +176,7 @@ fun BookmarkPanel(
     val inFolder = groups.byFolder
 
     fun folderNameOf(id: String?): String =
-        if (id == null) "未分类" else folders.firstOrNull { it.id == id }?.name ?: "未分类"
+        if (id == null) tr("未分类") else folders.firstOrNull { it.id == id }?.name ?: tr("未分类")
 
     fun toggleGroup(key: String, folderId: String?) {
         val isCollapsed = key in collapsed.value
@@ -208,11 +209,11 @@ fun BookmarkPanel(
         runCatching {
             context.contentResolver.openOutputStream(uri)?.use {
                 it.write(controller.exportBookmarksJson().toByteArray(Charsets.UTF_8))
-            } ?: error("无法写入所选文件")
+            } ?: error(tr("无法写入所选文件"))
         }.onSuccess {
-            snack.show("已导出 $n 条书签")
+            snack.show(tr("已导出 {n} 条书签", "n" to n))
         }.onFailure {
-            snack.show("导出失败：${it.message ?: "未知错误"}")
+            snack.show(tr("导出失败：{err}", "err" to (it.message ?: tr("未知错误"))))
         }
     }
     val importLauncher = rememberLauncherForActivityResult(
@@ -223,14 +224,14 @@ fun BookmarkPanel(
             context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
         }.getOrNull()
         if (text == null) {
-            snack.show("读取失败，请更换文件")
+            snack.show(tr("读取失败，请更换文件"))
         } else {
             val (added, skipped) = controller.importBookmarksJson(text)
             snack.show(
                 when {
-                    added > 0 && skipped > 0 -> "已导入 $added 条，跳过 $skipped 条"
-                    added > 0 -> "已导入 $added 条"
-                    else -> "无可导入书签（跳过 $skipped 条）"
+                    added > 0 && skipped > 0 -> tr("已导入 {added} 条，跳过 {skipped} 条", "added" to added, "skipped" to skipped)
+                    added > 0 -> tr("已导入 {added} 条", "added" to added)
+                    else -> tr("无可导入书签（跳过 {skipped} 条）", "skipped" to skipped)
                 }
             )
         }
@@ -244,12 +245,12 @@ fun BookmarkPanel(
                     val target = activeFolder.takeIf { it.isEmpty() || it in knownIds }?.ifEmpty { null }
                     val created = controller.addBookmark(target)
                     if (created == null) {
-                        snack.show("没有选中通道，无法保存")
+                        snack.show(tr("没有选中通道，无法保存"))
                     } else {
                         flash(setOf(created.id))
                         // 落点组可能是收起的：保存完要能看见，否则"点了按钮什么也没发生"
                         collapsed.value = collapsed.value - (target ?: UNCATEGORIZED)
-                        snack.show("已保存到「${folderNameOf(target)}」", actionLabel = "加备注") {
+                        snack.show(tr("已保存到「{folder}」", "folder" to folderNameOf(target)), actionLabel = tr("加备注")) {
                             noteOf = created
                         }
                     }
@@ -265,7 +266,7 @@ fun BookmarkPanel(
             if (vfo == null) {
                 // 规范 D.4 规则 3：禁用态不能只靠颜色——必须有一句话说明为什么点不动
                 Text(
-                    "未连接，无法保存",
+                    tr("未连接，无法保存"),
                     style = t.caption,
                     color = c.textHint,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
@@ -274,10 +275,10 @@ fun BookmarkPanel(
 
             if (state.bookmarks.isEmpty() && folders.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(24.dp)) {
-                    Text("暂无书签", style = t.body, color = c.textSecondary)
+                    Text(tr("暂无书签"), style = t.body, color = c.textSecondary)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "收到目标频率后点「保存当前频率」",
+                        tr("收到目标频率后点「保存当前频率」"),
                         style = t.hint,
                         color = c.textHint
                     )
@@ -287,7 +288,7 @@ fun BookmarkPanel(
             // ---- 未分类（固定第一；为空时整组隐藏）----
             if (uncategorized.isNotEmpty()) {
                 GroupHeader(
-                    title = "未分类",
+                    title = tr("未分类"),
                     count = "${uncategorized.size}",
                     expanded = UNCATEGORIZED !in collapsed.value,
                     onToggle = { toggleGroup(UNCATEGORIZED, null) },
@@ -333,7 +334,7 @@ fun BookmarkPanel(
                             ) {
                                 Icon(
                                     Icons.Default.MoreVert,
-                                    contentDescription = "更多操作，${f.name}",
+                                    contentDescription = tr("更多操作，{name}", "name" to f.name),
                                     tint = c.textTertiary,
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -343,12 +344,12 @@ fun BookmarkPanel(
                                 onDismissRequest = { folderMenuFor = null },
                                 modifier = Modifier.width(200.dp).background(c.bgOverlay)
                             ) {
-                                PanelMenuItem("重命名文件夹", Icons.Default.Edit) {
+                                PanelMenuItem(tr("重命名文件夹"), Icons.Default.Edit) {
                                     folderMenuFor = null
                                     renameFolderOf = f
                                 }
                                 HorizontalDivider(color = c.borderSubtle)
-                                PanelMenuItem("删除文件夹", Icons.Default.Delete, c.danger) {
+                                PanelMenuItem(tr("删除文件夹"), Icons.Default.Delete, c.danger) {
                                     folderMenuFor = null
                                     deleteFolderOf = f
                                 }
@@ -360,7 +361,7 @@ fun BookmarkPanel(
                     val rows = inFolder[f.id].orEmpty()
                     if (rows.isEmpty()) {
                         Text(
-                            "该文件夹为空",
+                            tr("该文件夹为空"),
                             style = t.hint,
                             color = c.textHint,
                             modifier = Modifier.padding(start = 34.dp, top = 8.dp, bottom = 12.dp)
@@ -401,7 +402,7 @@ fun BookmarkPanel(
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(8.dp))
-                Text("新建文件夹", style = t.controlLabel, color = c.textSecondary)
+                Text(tr("新建文件夹"), style = t.controlLabel, color = c.textSecondary)
             }
             Spacer(Modifier.height(24.dp))
         }
@@ -432,7 +433,7 @@ fun BookmarkPanel(
                 renameOf = null
                 flash(setOf(b.id))
                 focusReturnId = b.id
-                snack.show(if (name.isEmpty()) "已清空标题" else "已重命名为「$name」")
+                snack.show(if (name.isEmpty()) tr("已清空标题") else tr("已重命名为「{name}」", "name" to name))
             }
         )
     }
@@ -449,7 +450,7 @@ fun BookmarkPanel(
                 flash(setOf(b.id))
                 focusReturnId = b.id
                 if (target != null) collapsed.value = collapsed.value - target
-                snack.show("已移到「${folderNameOf(target)}」", actionLabel = "撤销") {
+                snack.show(tr("已移到「{folder}」", "folder" to folderNameOf(target)), actionLabel = tr("撤销")) {
                     controller.moveBookmark(b.id, b.folderId)
                 }
             },
@@ -469,7 +470,7 @@ fun BookmarkPanel(
                 val f = controller.createBookmarkFolder(name)
                 if (f == null) {
                     // 校验已挡住，走到这里只可能是并发重名——把错误留在输入框上
-                    snack.show("新建失败：已存在同名文件夹")
+                    snack.show(tr("新建失败：已存在同名文件夹"))
                 } else {
                     showNewFolder = false
                     newFolderForMove = null
@@ -481,7 +482,7 @@ fun BookmarkPanel(
                         flash(setOf(forMove.id))
                         moveOf = forMove.copy(folderId = f.id)
                     } else {
-                        snack.show("已新建「${f.name}」")
+                        snack.show(tr("已新建「{name}」", "name" to f.name))
                     }
                 }
             }
@@ -504,10 +505,10 @@ fun BookmarkPanel(
         val members = inFolder[f.id].orEmpty()
         AlertDialog(
             onDismissRequest = { deleteFolderOf = null },
-            title = { Text("删除文件夹") },
+            title = { Text(tr("删除文件夹")) },
             text = {
                 Text(
-                    "「${f.name}」内 ${members.size} 个书签移至「未分类」，不删除。",
+                    tr("「{name}」内 {n} 个书签移至「未分类」，不删除。", "name" to f.name, "n" to members.size),
                     style = t.body
                 )
             },
@@ -520,23 +521,23 @@ fun BookmarkPanel(
                     flash(members.map { it.id }.toSet())
                     scope.launch { scroll.animateScrollTo(0) }
                     snack.show(
-                        "已删除文件夹，${members.size} 个书签移至未分类",
-                        actionLabel = "撤销"
+                        tr("已删除文件夹，{n} 个书签移至未分类", "n" to members.size),
+                        actionLabel = tr("撤销")
                     ) {
                         val re = controller.createBookmarkFolder(f.name)
                         if (re == null) {
-                            snack.show("恢复失败：已有同名文件夹")
+                            snack.show(tr("恢复失败：已有同名文件夹"))
                         } else {
                             members.forEach { controller.moveBookmark(it.id, re.id) }
                             collapsed.value = collapsed.value - re.id
                             flash(members.map { it.id }.toSet(), back = true)
                         }
                     }
-                }) { Text("删除文件夹", color = c.danger) }
+                }) { Text(tr("删除文件夹"), color = c.danger) }
             },
             dismissButton = {
                 TextButton(onClick = { deleteFolderOf = null }) {
-                    Text("取消", color = c.textSecondary)
+                    Text(tr("取消"), color = c.textSecondary)
                 }
             }
         )
@@ -600,10 +601,10 @@ private fun bookmarkActions(
 ): BookmarkActions = BookmarkActions(
     onRecall = { b ->
         if (!controller.recallBookmark(b)) {
-            snack.show("未连接设备，无法跳转")
+            snack.show(tr("未连接设备，无法跳转"))
         } else {
-            snack.show("已跳转至 ${FreqFormat.withUnit(b.frequencyHz)} · ${b.mode.label}", actionLabel = "撤销") {
-                if (!controller.undoRecall()) snack.show("已无法撤销")
+            snack.show(tr("已跳转至 {freq} · {mode}", "freq" to FreqFormat.withUnit(b.frequencyHz), "mode" to b.mode.label), actionLabel = tr("撤销")) {
+                if (!controller.undoRecall()) snack.show(tr("已无法撤销"))
             }
         }
     },
@@ -611,12 +612,12 @@ private fun bookmarkActions(
         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("frequency", FreqFormat.withUnit(b.frequencyHz)))
         afterMenu(b.id)
-        snack.show("已复制")
+        snack.show(tr("已复制"))
     },
     onDelete = { b ->
         controller.removeBookmark(b.id)
         afterMenu(b.id)
-        snack.show("已删除 ${bookmarkLabel(b)}", actionLabel = "撤销") {
+        snack.show(tr("已删除 {name}", "name" to bookmarkLabel(b)), actionLabel = tr("撤销")) {
             controller.restoreBookmark(b)
             // 插回也属于"迁入"：不闪一下的话，用户不知道它回到了哪一行
             onRestored(b)
@@ -823,7 +824,7 @@ private fun BookmarkRow(
                 ) {
                     Icon(
                         Icons.Default.MoreVert,
-                        contentDescription = "更多操作，$label",
+                        contentDescription = tr("更多操作，{name}", "name" to label),
                         tint = c.textSecondary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -833,12 +834,12 @@ private fun BookmarkRow(
                     onDismissRequest = onCloseMenu,
                     modifier = Modifier.width(200.dp).background(c.bgOverlay)
                 ) {
-                    PanelMenuItem("重命名", Icons.Default.Edit, null, onRename)
-                    PanelMenuItem("编辑备注", Icons.AutoMirrored.Filled.Notes, null, onEditNote)
-                    PanelMenuItem("移动到文件夹", Icons.AutoMirrored.Filled.DriveFileMove, null, onMove)
-                    PanelMenuItem("复制频率", Icons.Default.ContentCopy, null, onCopy)
+                    PanelMenuItem(tr("重命名"), Icons.Default.Edit, null, onRename)
+                    PanelMenuItem(tr("编辑备注"), Icons.AutoMirrored.Filled.Notes, null, onEditNote)
+                    PanelMenuItem(tr("移动到文件夹"), Icons.AutoMirrored.Filled.DriveFileMove, null, onMove)
+                    PanelMenuItem(tr("复制频率"), Icons.Default.ContentCopy, null, onCopy)
                     HorizontalDivider(color = c.borderSubtle)
-                    PanelMenuItem("删除", Icons.Default.Delete, c.danger, onDelete)
+                    PanelMenuItem(tr("删除"), Icons.Default.Delete, c.danger, onDelete)
                 }
             }
         }
@@ -890,7 +891,7 @@ private fun SaveBookmarkBar(enabled: Boolean, onClick: () -> Unit) {
         )
         Spacer(Modifier.width(6.dp))
         Text(
-            "保存当前频率",
+            tr("保存当前频率"),
             fontSize = 13.sp,
             lineHeight = 18.sp,
             fontWeight = FontWeight.Medium,
@@ -964,14 +965,14 @@ private fun NoteSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (text.isNotEmpty()) {
                     TextButton(onClick = { onSave("") }) {
-                        Text("清空", style = t.label, color = c.textSecondary)
+                        Text(tr("清空"), style = t.label, color = c.textSecondary)
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 // 明确的成对出口：只有"保存"时，用户改完想放弃只能点遮罩或按返回，
                 // 而遮罩点击与"内容没变"分不清，容易以为已经保存了
                 TextButton(onClick = onDismiss) {
-                    Text("取消", style = t.label, color = c.textSecondary)
+                    Text(tr("取消"), style = t.label, color = c.textSecondary)
                 }
                 Spacer(Modifier.width(4.dp))
                 TextButton(
@@ -979,7 +980,7 @@ private fun NoteSheet(
                     onClick = { onSave(text.trim()) }
                 ) {
                     Text(
-                        "确定",
+                        tr("确定"),
                         style = t.label,
                         color = if (text.isNotBlank()) c.accentPrimary else c.textDisabled
                     )
@@ -987,7 +988,7 @@ private fun NoteSheet(
             }
         }
     ) {
-        Text("编辑备注", style = t.title, color = c.textPrimary)
+        Text(tr("编辑备注"), style = t.title, color = c.textPrimary)
         Spacer(Modifier.height(4.dp))
         Text(
             FreqFormat.withUnit(bookmark.frequencyHz) + " · " + bookmark.mode.label,
@@ -1001,7 +1002,7 @@ private fun NoteSheet(
             modifier = Modifier.fillMaxWidth(),
             minLines = 3,
             maxLines = 5,
-            placeholder = { Text("例：小区中继，上行 5 MHz", style = t.caption) }
+            placeholder = { Text(tr("例：小区中继，上行 5 MHz"), style = t.caption) }
         )
         Text(
             "${text.length}/$NOTE_MAX",
@@ -1028,11 +1029,11 @@ private fun RenameBookmarkDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("重命名") },
+        title = { Text(tr("重命名")) },
         text = {
             Column {
                 Text(
-                    "留空则清除标题，列表以频率为标题",
+                    tr("留空则清除标题，列表以频率为标题"),
                     style = t.hint,
                     color = c.textHint
                 )
@@ -1042,7 +1043,7 @@ private fun RenameBookmarkDialog(
                     // 单行输入还要显式挡换行：粘贴进来的多行文本会带 \n
                     onValueChange = { text = it.replace("\n", "").replace("\r", "").take(NAME_MAX) },
                     singleLine = true,
-                    label = { Text("标题（最多 $NAME_MAX 字）") }
+                    label = { Text(tr("标题（最多 {n} 字）", "n" to NAME_MAX)) }
                 )
                 Text(
                     "${text.length}/$NAME_MAX",
@@ -1055,11 +1056,11 @@ private fun RenameBookmarkDialog(
         },
         confirmButton = {
             TextButton(onClick = { onConfirm(text.trim()) }) {
-                Text("确定", color = c.accentPrimary)
+                Text(tr("确定"), color = c.accentPrimary)
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = c.textSecondary) }
+            TextButton(onClick = onDismiss) { Text(tr("取消"), color = c.textSecondary) }
         }
     )
 }
@@ -1080,7 +1081,7 @@ private fun MoveSheet(
     val t = SdrTheme.type
 
     BottomSheet(onDismiss = onDismiss) {
-        Text("移动到文件夹", style = t.title, color = c.textPrimary)
+        Text(tr("移动到文件夹"), style = t.title, color = c.textPrimary)
         Spacer(Modifier.height(4.dp))
         Text(bookmarkLabel(bookmark), style = t.caption, color = c.textTertiary)
         Spacer(Modifier.height(8.dp))
@@ -1092,7 +1093,7 @@ private fun MoveSheet(
                 .verticalScroll(rememberScrollState())
         ) {
             MoveRow(
-                title = "未分类",
+                title = tr("未分类"),
                 count = null,
                 selected = bookmark.folderId == null,
                 onClick = { onPick(null) }
@@ -1122,10 +1123,10 @@ private fun MoveSheet(
                 modifier = Modifier.size(16.dp)
             )
             Spacer(Modifier.width(8.dp))
-            Text("新建文件夹…", style = t.controlLabel, color = c.accentPrimary)
+            Text(tr("新建文件夹…"), style = t.controlLabel, color = c.accentPrimary)
         }
         TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-            Text("取消", style = t.label, color = c.textSecondary)
+            Text(tr("取消"), style = t.label, color = c.textSecondary)
         }
     }
 }
@@ -1169,7 +1170,7 @@ private fun MoveRow(title: String, count: Int?, selected: Boolean, onClick: () -
         if (selected) {
             Icon(
                 Icons.Default.Check,
-                contentDescription = "当前所属",
+                contentDescription = tr("当前所属"),
                 tint = c.accentPrimary,
                 modifier = Modifier.size(16.dp)
             )
@@ -1195,7 +1196,7 @@ private fun NewFolderSheet(
     var err by remember { mutableStateOf<String?>(null) }
 
     BottomSheet(onDismiss = onDismiss, imeAware = true) {
-        Text("新建文件夹", style = t.title, color = c.textPrimary)
+        Text(tr("新建文件夹"), style = t.title, color = c.textPrimary)
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = text,
@@ -1205,7 +1206,7 @@ private fun NewFolderSheet(
             },
             singleLine = true,
             isError = err != null,
-            label = { Text("文件夹名") },
+            label = { Text(tr("文件夹名")) },
             modifier = Modifier.fillMaxWidth()
         )
         err?.let {
@@ -1216,7 +1217,7 @@ private fun NewFolderSheet(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onDismiss) {
-                Text("取消", style = t.label, color = c.textSecondary)
+                Text(tr("取消"), style = t.label, color = c.textSecondary)
             }
             val canCreate = text.isNotBlank()
             TextButton(
@@ -1227,7 +1228,7 @@ private fun NewFolderSheet(
                 }
             ) {
                 Text(
-                    "创建",
+                    tr("创建"),
                     style = t.label,
                     color = if (canCreate) c.accentPrimary else c.textDisabled
                 )
@@ -1251,7 +1252,7 @@ private fun RenameFolderSheet(
     var err by remember { mutableStateOf<String?>(null) }
 
     BottomSheet(onDismiss = onDismiss, imeAware = true) {
-        Text("重命名文件夹", style = t.title, color = c.textPrimary)
+        Text(tr("重命名文件夹"), style = t.title, color = c.textPrimary)
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(
             value = text,
@@ -1261,7 +1262,7 @@ private fun RenameFolderSheet(
             },
             singleLine = true,
             isError = err != null,
-            label = { Text("文件夹名") },
+            label = { Text(tr("文件夹名")) },
             modifier = Modifier.fillMaxWidth()
         )
         err?.let {
@@ -1272,7 +1273,7 @@ private fun RenameFolderSheet(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Spacer(Modifier.weight(1f))
             TextButton(onClick = onDismiss) {
-                Text("取消", style = t.label, color = c.textSecondary)
+                Text(tr("取消"), style = t.label, color = c.textSecondary)
             }
             val canSave = text.isNotBlank()
             TextButton(
@@ -1283,7 +1284,7 @@ private fun RenameFolderSheet(
                 }
             ) {
                 Text(
-                    "保存",
+                    tr("保存"),
                     style = t.label,
                     color = if (canSave) c.accentPrimary else c.textDisabled
                 )
@@ -1309,12 +1310,12 @@ private fun BookmarkIoBar(onExport: () -> Unit, onImport: () -> Unit) {
         TextButton(onClick = onImport) {
             Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("导入", style = SdrTheme.type.caption)
+            Text(tr("导入"), style = SdrTheme.type.caption)
         }
         TextButton(onClick = onExport) {
             Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(4.dp))
-            Text("导出", style = SdrTheme.type.caption)
+            Text(tr("导出"), style = SdrTheme.type.caption)
         }
     }
 }

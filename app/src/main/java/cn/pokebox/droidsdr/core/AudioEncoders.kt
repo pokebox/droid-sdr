@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
@@ -69,7 +71,7 @@ object AudioEncoders {
     /** 给 UI 的说明，格式不可用时显示原因。 */
     fun unavailableReason(f: Format): String = when {
         f == Format.WAV -> ""
-        !oggMuxerSupported -> "系统版本低于 Android 10，无 OGG 混流器"
-        else -> "本机没有 Opus 编码器"
+        !oggMuxerSupported -> tr("系统版本低于 Android 10，无 OGG 混流器")
+        else -> tr("本机没有 Opus 编码器")
     }
 }

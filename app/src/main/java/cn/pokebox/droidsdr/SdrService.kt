@@ -135,7 +135,7 @@ class SdrService : Service() {
             nm.createNotificationChannel(
                 NotificationChannel(
                     CHANNEL_ID,
-                    getString(R.string.notif_channel_rx),
+                    cn.pokebox.droidsdr.core.i18n.tr("接收状态"),
                     // LOW：不出声、不弹横幅。它只是"我在跑"的常驻提示，
                     // 用 DEFAULT 会在每次连接时"叮"一下，纯噪音。
                     NotificationManager.IMPORTANCE_LOW

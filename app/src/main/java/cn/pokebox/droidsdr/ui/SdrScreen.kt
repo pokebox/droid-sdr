@@ -95,6 +95,7 @@ import cn.pokebox.droidsdr.ui.theme.ColormapStyle
 import cn.pokebox.droidsdr.ui.theme.Motion
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import cn.pokebox.droidsdr.ui.theme.useWideLayout
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 应用根。
@@ -484,7 +485,7 @@ private fun WideLayout(
                         ) {
                             Icon(
                                 Icons.Default.Tune,
-                                contentDescription = "调音台",
+                                contentDescription = tr("调音台"),
                                 tint = SdrTheme.colors.textSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -497,7 +498,7 @@ private fun WideLayout(
                         ) {
                             Icon(
                                 androidx.compose.material.icons.Icons.Default.Menu,
-                                contentDescription = "菜单",
+                                contentDescription = tr("菜单"),
                                 tint = if (panelOpen) SdrTheme.colors.accentPrimary else SdrTheme.colors.textSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -544,7 +545,7 @@ private fun SdrTabRow(tab: Int, onTabChange: (Int) -> Unit) {
 
     // 六个功能模块。用 ScrollableTabRow：360dp 的屏上六个等分只剩 60dp 一格，
     // "ADS-B" 会被截成 "ADS…"，滚动式至少能完整显示当前项。
-    val tabs = listOf("解调", "录制", "SSTV", "POCSAG", "书签", "ADS-B", "FFT", "扫描", "链路")
+    val tabs = listOf(tr("解调"), tr("录制"), "SSTV", "POCSAG", tr("书签"), "ADS-B", "FFT", tr("扫描"), tr("链路"))
 
     ScrollableTabRow(
         selectedTabIndex = tab,
@@ -647,13 +648,13 @@ private fun TopBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Default.CheckCircle,
-                    contentDescription = "已自动保存",
+                    contentDescription = tr("已自动保存"),
                     tint = c.success,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    text = "已自动保存 ${recordingElapsed(state.recording.elapsedMs)}",
+                    text = tr("已自动保存 {t}", "t" to recordingElapsed(state.recording.elapsedMs)),
                     style = t.caption,
                     color = c.success
                 )
@@ -663,7 +664,7 @@ private fun TopBar(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     Icons.Default.FiberManualRecord,
-                    contentDescription = "录制中",
+                    contentDescription = tr("录制中"),
                     tint = c.danger,
                     modifier = Modifier.size(14.dp)
                 )
@@ -681,7 +682,7 @@ private fun TopBar(
             IconButton(onClick = onMixerClick) {
                 Icon(
                     Icons.Default.Tune,
-                    contentDescription = "调音台",
+                    contentDescription = tr("调音台"),
                     tint = c.textSecondary,
                     modifier = Modifier.size(21.dp)
                 )
@@ -692,7 +693,7 @@ private fun TopBar(
             IconButton(onClick = onMenuClick) {
                 Icon(
                     Icons.Default.Menu,
-                    contentDescription = if (menuOpen) "关闭菜单" else "打开菜单",
+                    contentDescription = if (menuOpen) tr("关闭菜单") else tr("打开菜单"),
                     tint = if (menuOpen) c.accentPrimary else c.textSecondary,
                     modifier = Modifier.size(22.dp)
                 )

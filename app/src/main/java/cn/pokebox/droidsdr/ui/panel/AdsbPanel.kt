@@ -92,6 +92,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * ADS-B 飞机列表。
@@ -146,17 +147,16 @@ fun AdsbPanel(
             Spacer(Modifier.width(8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (adsb.enabled) "ADS-B 解码中 · 1090 MHz" else "ADS-B 未启用",
+                    text = if (adsb.enabled) tr("ADS-B 解码中 · 1090 MHz") else tr("ADS-B 未启用"),
                     style = t.body,
                     fontWeight = FontWeight.Medium,
                     color = if (adsb.enabled) c.textPrimary else c.textSecondary
                 )
                 Text(
                     text = if (adsb.enabled) {
-                        "${adsb.aircraft.size} 架 · ${adsb.framesPerSec} 帧/秒 · " +
-                            "候选 ${adsb.candidatesPerSec}/秒 · 有位置 ${adsb.withPosition}"
+                        tr("{n} 架 · {fps} 帧/秒 · 候选 {cand}/秒 · 有位置 {pos}", "n" to adsb.aircraft.size, "fps" to adsb.framesPerSec, "cand" to adsb.candidatesPerSec, "pos" to adsb.withPosition)
                     } else {
-                        "开启后切换至 1090 MHz · 2 MSPS"
+                        tr("开启后切换至 1090 MHz · 2 MSPS")
                     },
                     style = t.caption,
                     color = c.textHint,
@@ -171,7 +171,7 @@ fun AdsbPanel(
                     if (on && state.connection != ConnectionState.Connected &&
                         !BuildConfig.DEBUG
                     ) {
-                        controller.toast("请先连接 SDR 设备")
+                        controller.toast(tr("请先连接 SDR 设备"))
                     } else {
                         controller.setAdsbEnabled(on)
                     }
@@ -183,7 +183,7 @@ fun AdsbPanel(
         // 不明确提示的话，用户会一直去调天线和增益。
         if (adsb.enabled && !adsb.stats.rateOk) {
             Text(
-                text = "采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。",
+                text = tr("采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。"),
                 style = t.caption,
                 color = c.warning,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
@@ -236,12 +236,12 @@ fun AdsbPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClickLabel = "打开地图", onClick = openAdsbMap)
+                    .clickable(onClickLabel = tr("打开地图"), onClick = openAdsbMap)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "授予定位权限后可显示方位与距离",
+                    tr("授予定位权限后可显示方位与距离"),
                     style = t.caption,
                     color = c.textHint,
                     modifier = Modifier.weight(1f)
@@ -256,7 +256,7 @@ fun AdsbPanel(
                 }) {
                     Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("定位", style = t.label)
+                    Text(tr("定位"), style = t.label)
                 }
             }
         }
@@ -265,7 +265,7 @@ fun AdsbPanel(
         if (adsb.aircraft.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    text = "还没有解出报文。\n检查天线是否接在 1090 MHz 端口，并适当提高 LNA/VGA 增益。",
+                    text = tr("还没有解出报文。\n检查天线是否接在 1090 MHz 端口，并适当提高 LNA/VGA 增益。"),
                     style = t.caption,
                     color = c.textHint
                 )
@@ -310,14 +310,14 @@ private fun EmptyHint(
         verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text = "ADS-B：航空器每秒广播的公开数据，含航班号、高度、位置、速度。",
+            text = tr("ADS-B：航空器每秒广播的公开数据，含航班号、高度、位置、速度。"),
             style = t.caption,
             color = c.textHint
         )
         Spacer(Modifier.height(16.dp))
         OutlinedButton(onClick = onStart, enabled = connection == ConnectionState.Connected) {
             Text(
-                if (connection == ConnectionState.Connected) "开启 ADS-B 解码" else "请先连接设备",
+                if (connection == ConnectionState.Connected) tr("开启 ADS-B 解码") else tr("请先连接设备"),
                 style = t.label
             )
         }
@@ -393,13 +393,13 @@ private fun AircraftRow(
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = aircraft.distanceKm?.let { Units.distance(it, imperial) }
-                    ?: if (aircraft.hasPosition) "有位置" else "—",
+                    ?: if (aircraft.hasPosition) tr("有位置") else "—",
                 style = t.label,
                 color = if (aircraft.hasPosition) c.accentPrimary else c.textTertiary
             )
             Text(
                 text = aircraft.bearingDeg?.let { "${it.roundToInt()}°" }
-                    ?: "${aircraft.messages} 帧",
+                    ?: tr("{n} 帧", "n" to aircraft.messages),
                 style = t.caption,
                 color = c.textHint
             )
@@ -429,7 +429,7 @@ private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -
                 text = listOfNotNull(
                     "ICAO ${aircraft.icao}",
                     aircraft.category,
-                    if (aircraft.onGround) "地面" else null
+                    if (aircraft.onGround) tr("地面") else null
                 ).joinToString(" · "),
                 style = t.caption,
                 color = c.textHint
@@ -438,27 +438,27 @@ private fun AircraftSheet(aircraft: Aircraft, imperial: Boolean, onDismiss: () -
             Spacer(Modifier.height(16.dp))
             // 和地图上的信息卡保持一致：航司、机型这两项 ADS-B 报文里没有，
             // 是靠呼号前缀 + 离线机型库查出来的，主界面同样需要它们才知道"这是谁在飞"。
-            DetailRow("航空公司", AircraftTypes.airlineLabel(aircraft))
-            DetailRow("机型", AircraftTypes.typeLabel(aircraft))
-            aircraft.registration?.let { DetailRow("注册号", it) }
-            DetailRow("类别", aircraft.kindLabel)
-            DetailRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
-            DetailRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
-            DetailRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
-            DetailRow("垂直速率", Units.verticalRate(aircraft.verticalRateFpm, imperial))
-            DetailRow("距离", Units.distance(aircraft.distanceKm, imperial))
-            DetailRow("方位", aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
-            DetailRow("应答机", aircraft.squawk ?: "—")
+            DetailRow(tr("航空公司"), AircraftTypes.airlineLabel(aircraft))
+            DetailRow(tr("机型"), AircraftTypes.typeLabel(aircraft))
+            aircraft.registration?.let { DetailRow(tr("注册号"), it) }
+            DetailRow(tr("类别"), aircraft.kindLabel)
+            DetailRow(tr("高度"), Units.altitudeDetail(aircraft.altitudeFt, imperial))
+            DetailRow(tr("地速"), Units.speed(aircraft.groundSpeedKt, imperial))
+            DetailRow(tr("航迹"), aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
+            DetailRow(tr("垂直速率"), Units.verticalRate(aircraft.verticalRateFpm, imperial))
+            DetailRow(tr("距离"), Units.distance(aircraft.distanceKm, imperial))
+            DetailRow(tr("方位"), aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
+            DetailRow(tr("应答机"), aircraft.squawk ?: "—")
             DetailRow(
-                "位置",
+                tr("位置"),
                 if (aircraft.lat != null && aircraft.lon != null) {
                     "%.4f, %.4f".format(aircraft.lat, aircraft.lon)
                 } else {
                     "—"
                 }
             )
-            DetailRow("信号", aircraft.signalLabel)
-            DetailRow("累计", "${aircraft.messages} 帧")
+            DetailRow(tr("信号"), aircraft.signalLabel)
+            DetailRow(tr("累计"), tr("{n} 帧", "n" to aircraft.messages))
         }
     }
 }
@@ -533,7 +533,7 @@ private fun RadarView(
                 // 高度交给外层（调用处按宽度给了正方形）。原来写死 112dp，
                 // 平板上一块 1000px 宽的屏只分到 112，圆圈缩成一个小点。
                 .weight(1f)
-                .clickable(onClickLabel = "打开地图", onClick = onClick)
+                .clickable(onClickLabel = tr("打开地图"), onClick = onClick)
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 // 在 draw 里读 heading：传感器 16 Hz 更新时只触发重绘，不会重组整个面板
@@ -647,7 +647,7 @@ private fun RadarView(
             ) {
                 Icon(
                     Icons.Default.Explore,
-                    contentDescription = if (followDevice) "切换到北向上" else "切换到跟随手机",
+                    contentDescription = if (followDevice) tr("切换到北向上") else tr("切换到跟随手机"),
                     tint = when {
                         headingState.value == null -> c.textDisabled
                         followDevice -> c.accentPrimary
@@ -665,12 +665,12 @@ private fun RadarView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("半径 " + Units.ringLabel(maxKm, imperial), style = t.caption, color = c.textHint)
+            Text(tr("半径 ") + Units.ringLabel(maxKm, imperial), style = t.caption, color = c.textHint)
             Text(
                 text = when {
-                    headingState.value == null -> "无姿态传感器 · 北向上"
-                    followDevice -> "跟随手机"
-                    else -> "北向上"
+                    headingState.value == null -> tr("无姿态传感器 · 北向上")
+                    followDevice -> tr("跟随手机")
+                    else -> tr("北向上")
                 },
                 style = t.caption,
                 color = if (followDevice && headingState.value != null) c.accentPrimary else c.textHint
@@ -754,7 +754,7 @@ private fun AltitudeLegend(imperial: Boolean, modifier: Modifier = Modifier) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text("高度", style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
+        Text(tr("高度"), style = SdrTheme.type.caption, color = c.textHint, fontSize = 10.sp)
         bands.forEach { (label, altFt) ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Box(
@@ -785,8 +785,8 @@ private fun UnitToggle(imperial: Boolean, onChange: (Boolean) -> Unit) {
             .padding(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        UnitSegment("公制", !imperial)
-        UnitSegment("英制", imperial)
+        UnitSegment(tr("公制"), !imperial)
+        UnitSegment(tr("英制"), imperial)
     }
 }
 

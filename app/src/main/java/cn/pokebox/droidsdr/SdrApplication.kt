@@ -1,9 +1,11 @@
 package cn.pokebox.droidsdr
 
 import android.app.Application
+import android.content.res.Configuration
 import cn.pokebox.droidsdr.core.AircraftDb
 import cn.pokebox.droidsdr.core.AircraftSprites
 import cn.pokebox.droidsdr.core.AirlineDb
+import cn.pokebox.droidsdr.core.i18n.I18n
 
 /**
  * 应用级初始化。
@@ -17,6 +19,8 @@ class SdrApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 语言必须在任何界面/通知创建之前初始化
+        I18n.init(this)
         // 地图后端由源码集决定（amap / grid），各自的初始化写在自己的 MapRuntime 里
         runCatching { MapRuntime.init(this) }
         // 离线机型库（assets/aircraft.bin，由 tools/build_aircraft_db.py 生成）。
@@ -35,5 +39,11 @@ class SdrApplication : Application() {
             runCatching { AircraftSprites.init(this) }
             android.util.Log.i("AircraftSprites", "loaded=${AircraftSprites.available}")
         }.apply { isDaemon = true; name = "aircraft-db" }.start()
+    }
+
+    /** 系统语言切换时，若处于"跟随系统"模式则立即更新界面语言。 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        I18n.onConfigurationChanged(newConfig)
     }
 }

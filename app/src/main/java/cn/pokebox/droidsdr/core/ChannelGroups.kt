@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import kotlin.math.abs
 
 /**
@@ -126,13 +128,13 @@ fun restoredView(
  * 否则同一个数字在弹层里会出现两种写法。
  */
 fun channelSetSummary(freqs: List<Long>): String {
-    if (freqs.isEmpty()) return "空分组"
+    if (freqs.isEmpty()) return tr("空分组")
     val lo = freqs.min()
     val hi = freqs.max()
     val a = FreqFormat.compact(lo, 3).removeSuffix(" MHz")
     return if (freqs.size <= 1) "$a MHz" else {
         val b = FreqFormat.compact(hi, 3).removeSuffix(" MHz")
-        "${freqs.size} 通道 · $a–$b MHz"
+        tr("{n} 通道 · {a}–{b} MHz", "n" to freqs.size, "a" to a, "b" to b)
     }
 }
 
@@ -172,7 +174,7 @@ object ChannelGroupsCodec {
             val p = line.split(FIELD)
             if (p.size < 4) return@mapNotNull null
             val id = p[0].ifBlank { return@mapNotNull null }
-            val name = p[1].ifBlank { "未命名" }
+            val name = p[1].ifBlank { tr("未命名") }
             val idx = p[2].toIntOrNull() ?: 0
             val vfos = decodeVfos(p[3].replace(NL, '\n'))
             ChannelGroup(

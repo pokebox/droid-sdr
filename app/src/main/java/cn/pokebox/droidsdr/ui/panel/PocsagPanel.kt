@@ -44,6 +44,7 @@ import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * POCSAG 寻呼解码页（标签页）。
@@ -82,7 +83,7 @@ fun PocsagPanel(
                     .padding(horizontal = 12.dp, vertical = 6.dp)
             ) {
                 Text(
-                    if (st.running) "停止" else "开始解码",
+                    if (st.running) tr("停止") else tr("开始解码"),
                     style = t.label,
                     color = if (st.running) c.danger else c.accentPrimary
                 )
@@ -99,7 +100,7 @@ fun PocsagPanel(
                     .padding(horizontal = 10.dp, vertical = 6.dp)
             ) {
                 Text(
-                    "铁路",
+                    tr("铁路"),
                     style = t.caption,
                     color = if (st.railway) c.warning else c.textHint,
                     fontWeight = if (st.railway) FontWeight.SemiBold else FontWeight.Normal
@@ -112,7 +113,7 @@ fun PocsagPanel(
             ) {
                 Icon(
                     Icons.Default.DeleteSweep,
-                    contentDescription = "清空记录",
+                    contentDescription = tr("清空记录"),
                     tint = c.textSecondary,
                     modifier = Modifier.size(19.dp)
                 )
@@ -122,9 +123,9 @@ fun PocsagPanel(
         // 状态一行说清：在解哪个通道、速率、已解条数
         val status = when {
             st.running && st.lastBaud > 0 ->
-                "${vfoLabel(vfo)} · 监听中 ${st.lastBaud} bps · 已解 ${st.total} 条"
-            st.running -> "${vfoLabel(vfo)} · 监听中 · 已解 ${st.total} 条"
-            else -> "选中一个通道后开始 · 建议 NFM 12.5k、关去加重"
+                tr("{vfo} · 监听中 {baud} bps · 已解 {n} 条", "vfo" to vfoLabel(vfo), "baud" to st.lastBaud, "n" to st.total)
+            st.running -> tr("{vfo} · 监听中 · 已解 {n} 条", "vfo" to vfoLabel(vfo), "n" to st.total)
+            else -> tr("选中一个通道后开始 · 建议 NFM 12.5k、关去加重")
         }
         Text(
             status,
@@ -140,7 +141,7 @@ fun PocsagPanel(
         if (st.messages.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    if (st.running) "等待信号…" else "还没有解出消息",
+                    if (st.running) tr("等待信号…") else tr("还没有解出消息"),
                     style = t.body,
                     color = c.textHint
                 )
@@ -164,7 +165,7 @@ fun PocsagPanel(
 }
 
 private fun vfoLabel(vfo: VfoState?): String =
-    if (vfo == null) "无通道" else "通道 ${vfo.slot + 1} ${FreqFormat.withUnit(vfo.freqHz)}"
+    if (vfo == null) tr("无通道") else tr("通道 {n} {freq}", "n" to (vfo.slot + 1), "freq" to FreqFormat.withUnit(vfo.freqHz))
 
 @Composable
 private fun MessageCard(m: PocsagMessage) {
@@ -196,7 +197,7 @@ private fun MessageCard(m: PocsagMessage) {
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "${m.baud} bps" + if (m.numeric) " · 数字" else " · 文字",
+                "${m.baud} bps" + if (m.numeric) tr(" · 数字") else tr(" · 文字"),
                 style = t.caption,
                 color = c.textHint
             )

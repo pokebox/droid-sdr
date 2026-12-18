@@ -44,6 +44,7 @@ import androidx.compose.ui.window.Dialog
 import cn.pokebox.droidsdr.core.ChannelGroup
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 通道分组面板。
@@ -86,13 +87,13 @@ fun ChannelGroupDialog(
             modifier = Modifier.widthIn(max = 460.dp)
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
-                Text("通道分组", style = t.title, color = c.textPrimary)
+                Text(tr("通道分组"), style = t.title, color = c.textPrimary)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (temp != null) {
-                        "当前：临时分组 · ${temp.group.summary()}（未保存）"
+                        tr("当前：临时分组 · {summary}（未保存）", "summary" to temp.group.summary())
                     } else {
-                        "当前：$currentSummary"
+                        tr("当前：{summary}", "summary" to currentSummary)
                     },
                     style = t.caption,
                     color = if (temp != null) c.accentPrimary else c.textHint
@@ -115,9 +116,9 @@ fun ChannelGroupDialog(
                         value = name,
                         onValueChange = { if (it.length <= 16) name = it },
                         singleLine = true,
-                        label = { Text("分组名", style = t.caption) },
+                        label = { Text(tr("分组名"), style = t.caption) },
                         placeholder = {
-                            Text(if (temp != null) "给这组临时通道起个名" else "如 FM组 / 对讲机组", style = t.caption)
+                            Text(if (temp != null) tr("给这组临时通道起个名") else tr("如 FM组 / 对讲机组"), style = t.caption)
                         },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                         textStyle = t.body,
@@ -131,7 +132,7 @@ fun ChannelGroupDialog(
                             if (temp != null) onSaveTempAs(name.trim()) else onSave(name.trim())
                             name = ""
                         }
-                    ) { Text(if (temp != null) "另存为" else "保存当前", fontSize = 13.sp) }
+                    ) { Text(if (temp != null) tr("另存为") else tr("保存当前"), fontSize = 13.sp) }
                 }
 
                 // 没有临时组时，这里给出"从画面里快速拼一组"的入口
@@ -142,13 +143,13 @@ fun ChannelGroupDialog(
                         onClick = onCreateTemp
                     ) {
                         Text(
-                            if (visibleSummary == null) "画面内没有通道"
-                            else "从可视范围建临时组 · $visibleSummary",
+                            if (visibleSummary == null) tr("画面内没有通道")
+                            else tr("从可视范围建临时组 · {summary}", "summary" to visibleSummary),
                             fontSize = 13.sp
                         )
                     }
                     Text(
-                        "只保留频谱当前显示范围内的通道，画面外的通道先移出；建完可以另存为分组或覆盖已有分组。",
+                        tr("只保留频谱当前显示范围内的通道，画面外的通道先移出；建完可以另存为分组或覆盖已有分组。"),
                         style = t.caption,
                         color = c.textHint,
                         fontSize = 10.sp
@@ -162,8 +163,8 @@ fun ChannelGroupDialog(
 
                 if (state.groups.isEmpty()) {
                     Text(
-                        "还没有分组。调好一组通道（频段、解调、静噪都设好）后，\n" +
-                            "在上面起个名字点「保存当前」。",
+                        tr("还没有分组。调好一组通道（频段、解调、静噪都设好）后，\n") +
+                            tr("在上面起个名字点「保存当前」。"),
                         style = t.caption,
                         color = c.textHint,
                         modifier = Modifier.padding(vertical = 12.dp)
@@ -191,7 +192,7 @@ fun ChannelGroupDialog(
                     modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                     horizontalArrangement = Arrangement.End
                 ) {
-                    TextButton(onClick = onDismiss) { Text("关闭") }
+                    TextButton(onClick = onDismiss) { Text(tr("关闭")) }
                 }
             }
         }
@@ -222,17 +223,17 @@ private fun TempGroupCard(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "${temp.group.vfos.size} 条通道 · 画面外的已移出",
+                tr("{n} 条通道 · 画面外的已移出", "n" to temp.group.vfos.size),
                 style = t.caption,
                 color = c.textSecondary,
                 modifier = Modifier.weight(1f)
             )
             TextButton(enabled = enabled, onClick = onDiscard) {
-                Text("放弃并还原", fontSize = 12.sp)
+                Text(tr("放弃并还原"), fontSize = 12.sp)
             }
         }
         if (groups.isNotEmpty()) {
-            Text("覆盖到已有分组（点一下即覆盖）：", style = t.caption, color = c.textHint, fontSize = 10.sp)
+            Text(tr("覆盖到已有分组（点一下即覆盖）："), style = t.caption, color = c.textHint, fontSize = 10.sp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -243,7 +244,7 @@ private fun TempGroupCard(
                     Box(
                         modifier = Modifier
                             .background(c.bgSurfaceRaised, RoundedCornerShape(6.dp))
-                            .clickable(enabled = enabled, onClickLabel = "覆盖分组 ${g.name}") { onSaveTo(g.id) }
+                            .clickable(enabled = enabled, onClickLabel = tr("覆盖分组 {name}", "name" to g.name)) { onSaveTo(g.id) }
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(g.name, style = t.caption, color = c.textSecondary, maxLines = 1)
@@ -273,7 +274,7 @@ private fun GroupRow(
                 if (active) c.accentPrimary.copy(alpha = 0.10f) else Color.Transparent,
                 RoundedCornerShape(8.dp)
             )
-            .clickable(enabled = enabled, onClickLabel = "切换到 ${group.name}", onClick = onApply)
+            .clickable(enabled = enabled, onClickLabel = tr("切换到 {name}", "name" to group.name), onClick = onApply)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -293,7 +294,7 @@ private fun GroupRow(
                             .background(c.accentPrimary.copy(alpha = 0.18f), RoundedCornerShape(4.dp))
                             .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
-                        Text("当前", style = t.caption, color = c.accentPrimary, fontSize = 9.sp)
+                        Text(tr("当前"), style = t.caption, color = c.accentPrimary, fontSize = 9.sp)
                     }
                 }
             }
@@ -305,7 +306,7 @@ private fun GroupRow(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        TextButton(enabled = enabled, onClick = onUpdate) { Text("更新", fontSize = 12.sp) }
+        TextButton(enabled = enabled, onClick = onUpdate) { Text(tr("更新"), fontSize = 12.sp) }
         IconButton(
             enabled = enabled,
             onClick = onDelete,
@@ -313,7 +314,7 @@ private fun GroupRow(
         ) {
             Icon(
                 Icons.Default.Delete,
-                contentDescription = "删除分组 ${group.name}",
+                contentDescription = tr("删除分组 {name}", "name" to group.name),
                 tint = if (enabled) c.textSecondary else c.textDisabled,
                 modifier = Modifier.size(16.dp)
             )

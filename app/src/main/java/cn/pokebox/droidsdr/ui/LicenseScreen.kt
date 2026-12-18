@@ -38,6 +38,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 应用内许可证页面。
@@ -71,7 +72,7 @@ fun LicenseScreen(onDismiss: () -> Unit) {
                         IconButton(onClick = { reading = null }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = "返回",
+                                contentDescription = tr("返回"),
                                 tint = c.textSecondary
                             )
                         }
@@ -79,13 +80,13 @@ fun LicenseScreen(onDismiss: () -> Unit) {
                         Spacer(Modifier.width(12.dp))
                     }
                     Text(
-                        text = doc?.let { if (it.note.isEmpty()) it.title else "${it.title} · ${it.note}" } ?: "许可证",
+                        text = doc?.let { if (it.note.isEmpty()) it.title else "${it.title} · ${it.note}" } ?: tr("许可证"),
                         style = t.title,
                         color = c.textPrimary,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭", tint = c.textSecondary)
+                        Icon(Icons.Default.Close, contentDescription = tr("关闭"), tint = c.textSecondary)
                     }
                 }
                 if (doc != null) {
@@ -106,48 +107,48 @@ private val DOC_GPL2 = LicenseDoc("gpl2", "GNU GPL v2.0", "licenses/GPL-2.0.txt"
 private val DOC_LGPL21 = LicenseDoc("lgpl21", "GNU LGPL v2.1", "licenses/LGPL-2.1.txt", "libusb")
 private val DOC_BSD3 = LicenseDoc("bsd3", "BSD 3-Clause", "licenses/BSD-3-Clause.txt", "dump1090")
 private val DOC_BSD2 = LicenseDoc("bsd2", "BSD 2-Clause", "licenses/BSD-2-Clause.txt", "Leaflet")
-private val DOC_APACHE = LicenseDoc("apache2", "Apache License 2.0", "licenses/Apache-2.0.txt", "SSTVEncoder2（参考资料）")
+private val DOC_APACHE get() = LicenseDoc("apache2", "Apache License 2.0", "licenses/Apache-2.0.txt", tr("SSTVEncoder2（参考资料）"))
 
-private val LICENSE_DOCS = listOf(DOC_GPL3, DOC_GPL2, DOC_LGPL21, DOC_BSD3, DOC_BSD2, DOC_APACHE)
+private val LICENSE_DOCS: List<LicenseDoc> get() = listOf(DOC_GPL3, DOC_GPL2, DOC_LGPL21, DOC_BSD3, DOC_BSD2, DOC_APACHE)
 
 private data class ThirdParty(val name: String, val license: String, val note: String, val doc: LicenseDoc?)
 
-private val THIRD_PARTY = listOf(
+private val THIRD_PARTY: List<ThirdParty> get() = listOf(
     ThirdParty(
         "dump1090", "BSD-3-Clause",
-        "ADS-B 解调与解码派生（adsb_demod.cpp、AdsbDecoder.kt）", DOC_BSD3
+        tr("ADS-B 解调与解码派生（adsb_demod.cpp、AdsbDecoder.kt）"), DOC_BSD3
     ),
     ThirdParty(
         "SDR++ DSP / RDS", "GPL-3.0",
-        "派生自 SDR++，部分文件有修改；VOLK 内核以标量实现替代", DOC_GPL3
+        tr("派生自 SDR++，部分文件有修改；VOLK 内核以标量实现替代"), DOC_GPL3
     ),
     ThirdParty(
         "libhackrf", "GPL-2.0-or-later",
-        "HackRF 驱动（AlexandreRouma/hackrf 分支，含 hackrf_open_by_fd）", DOC_GPL2
+        tr("HackRF 驱动（AlexandreRouma/hackrf 分支，含 hackrf_open_by_fd）"), DOC_GPL2
     ),
     ThirdParty(
         "libusb 1.0.27", "LGPL-2.1-or-later",
-        "USB 设备访问", DOC_LGPL21
+        tr("USB 设备访问"), DOC_LGPL21
     ),
     ThirdParty(
         "libmirisdr-4", "GPL-2.0-or-later",
-        "RSP1 / MSi2500 驱动（含 mirisdr_open_fd）", DOC_GPL2
+        tr("RSP1 / MSi2500 驱动（含 mirisdr_open_fd）"), DOC_GPL2
     ),
     ThirdParty(
         "rtl-sdr 2.0.2", "GPL-2.0-or-later",
-        "RTL-SDR 驱动（含 rtlsdr_open_fd）", DOC_GPL2
+        tr("RTL-SDR 驱动（含 rtlsdr_open_fd）"), DOC_GPL2
     ),
     ThirdParty(
         "Leaflet 1.9.4", "BSD-2-Clause",
-        "内置网页控制台地图", DOC_BSD2
+        tr("内置网页控制台地图"), DOC_BSD2
     ),
     ThirdParty(
-        "高德 3D 地图 SDK", "专有许可（非 GPL）",
-        "不在本仓库中；由使用者自行获取，遵循高德开发者许可", null
+        tr("高德 3D 地图 SDK"), tr("专有许可（非 GPL）"),
+        tr("不在本仓库中；由使用者自行获取，遵循高德开发者许可"), null
     ),
     ThirdParty(
-        "tar1090-db", "数据来源",
-        "离线机型库与航司库", null
+        "tar1090-db", tr("数据来源"),
+        tr("离线机型库与航司库"), null
     ),
 )
 
@@ -169,7 +170,7 @@ private fun LicenseList(onOpen: (LicenseDoc) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item { AppLicenseCard(onOpen = { onOpen(DOC_APP) }) }
-        item { SectionLabel("第三方组件") }
+        item { SectionLabel(tr("第三方组件")) }
         items(THIRD_PARTY) { comp ->
             LicenseRow(
                 title = comp.name,
@@ -179,12 +180,12 @@ private fun LicenseList(onOpen: (LicenseDoc) -> Unit) {
                 onClick = { comp.doc?.let(onOpen) }
             )
         }
-        item { SectionLabel("许可全文") }
+        item { SectionLabel(tr("许可全文")) }
         items(LICENSE_DOCS) { doc ->
             LicenseRow(
                 title = doc.title,
                 subtitle = doc.note,
-                badge = "查看",
+                badge = tr("查看"),
                 clickable = true,
                 onClick = { onOpen(doc) }
             )
@@ -205,7 +206,7 @@ private fun AppLicenseCard(onOpen: () -> Unit) {
             Text("droidSDR", style = t.title, color = c.textPrimary)
             Spacer(Modifier.height(4.dp))
             Text(
-                "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                tr("版本 {ver} ({code})", "ver" to BuildConfig.VERSION_NAME, "code" to BuildConfig.VERSION_CODE),
                 style = t.label,
                 color = c.textSecondary
             )
@@ -219,11 +220,11 @@ private fun AppLicenseCard(onOpen: () -> Unit) {
             Text(APP_NOTICE, style = t.caption, color = c.textSecondary, lineHeight = 18.sp)
             Spacer(Modifier.height(4.dp))
             Text(
-                "查看 GPL-3.0 全文",
+                tr("查看 GPL-3.0 全文"),
                 style = t.label.copy(fontWeight = FontWeight.SemiBold),
                 color = c.accentPrimary,
                 modifier = Modifier
-                    .clickable(onClickLabel = "查看 GNU GPL v3.0 全文", onClick = onOpen)
+                    .clickable(onClickLabel = tr("查看 GNU GPL v3.0 全文"), onClick = onOpen)
                     .padding(vertical = 6.dp)
             )
         }
@@ -254,7 +255,7 @@ private fun LicenseRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.bgSurface, RoundedCornerShape(10.dp))
-            .clickable(enabled = clickable, onClickLabel = "查看许可全文", onClick = onClick)
+            .clickable(enabled = clickable, onClickLabel = tr("查看许可全文"), onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -305,4 +306,4 @@ private fun LicenseDocView(doc: LicenseDoc) {
 private fun readAsset(ctx: Context, path: String): String =
     runCatching {
         ctx.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
-    }.getOrElse { "无法读取许可文本（$path）：${it.message ?: it.javaClass.simpleName}" }
+    }.getOrElse { tr("无法读取许可文本（{path}）：{err}", "path" to path, "err" to (it.message ?: it.javaClass.simpleName)) }

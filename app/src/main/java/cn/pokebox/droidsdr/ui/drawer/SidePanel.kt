@@ -71,6 +71,9 @@ import cn.pokebox.droidsdr.ui.panel.ValueSlider
 import cn.pokebox.droidsdr.ui.theme.ColormapStyle
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.AppLanguage
+import cn.pokebox.droidsdr.core.i18n.I18n
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /** 纯界面偏好。与后端状态无关，所以不进 ViewModel。 */
 data class UiPrefs(
@@ -119,17 +122,17 @@ fun ControlSidePanel(
                 .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("菜单", color = c.textPrimary, style = t.title, modifier = Modifier.weight(1f))
+            Text(tr("菜单"), color = c.textPrimary, style = t.title, modifier = Modifier.weight(1f))
             if (showClose) {
                 IconButton(onClick = onClose) {
-                    Icon(Icons.Default.Close, contentDescription = "关闭", tint = c.textSecondary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Close, contentDescription = tr("关闭"), tint = c.textSecondary, modifier = Modifier.size(20.dp))
                 }
             }
         }
 
         ConnectionBlock(state, controller)
 
-        PanelSection("采样率") {
+        PanelSection(tr("采样率")) {
             // 档位跟着源走：HackRF 2–20M、RSP1 1.536–8M、RTL-SDR 1.024–3.2M。
             // 不是"隐藏掉几个选项"，而是这三套硬件根本没有同一组速率。
             RateChooser(
@@ -138,24 +141,26 @@ fun ControlSidePanel(
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setSampleRate(it) }
             Text(
-                "切换后重建数据流，频谱跨度复位至全带宽。",
+                tr("切换后重建数据流，频谱跨度复位至全带宽。"),
                 style = t.hint,
                 color = c.textHint
             )
 
             Spacer(Modifier.height(12.dp))
             // 抽取：在 IQ 前端降低采样率。放着不动时是 1（不抽）。
-            Text("抽取", style = t.controlLabel, color = c.textPrimary)
+            Text(tr("抽取"), style = t.controlLabel, color = c.textPrimary)
             ChipScrollRow(
                 options = DECIMATIONS,
                 current = state.source.decimation,
-                labelOf = { if (it == 1) "关" else "${it}×" },
+                labelOf = { if (it == 1) tr("关") else "${it}×" },
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setDecimation(it) }
             Text(
-                "抽取 ${state.source.decimation}× → 有效采样率 ${
-                    FreqFormat.sampleRate(state.effectiveSampleRateHz)
-                }",
+                tr(
+                    "抽取 {dec}× → 有效采样率 {rate}",
+                    "dec" to state.source.decimation,
+                    "rate" to FreqFormat.sampleRate(state.effectiveSampleRateHz)
+                ),
                 style = t.hint,
                 color = c.textHint
             )
@@ -164,8 +169,8 @@ fun ControlSidePanel(
             // LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显。三种源都有这个问题
             // （零中频架构的通病），所以这一项不按源隐藏。
             ToggleLine(
-                title = "IQ 校正（去直流）",
-                subtitle = "抑制 0 Hz 本振泄漏；截止约 50 Hz，近载波信号同步衰减",
+                title = tr("IQ 校正（去直流）"),
+                subtitle = tr("抑制 0 Hz 本振泄漏；截止约 50 Hz，近载波信号同步衰减"),
                 checked = state.source.iqCorrection,
                 enabled = state.connection == ConnectionState.Connected
             ) { controller.setIqCorrection(it) }
@@ -173,13 +178,13 @@ fun ControlSidePanel(
             Spacer(Modifier.height(12.dp))
             // 调谐偏移：变频器 / LNB 用户把中频换算成"真实频率"用。
             // 常用值做成 chip，不用键盘输入。
-            Text("调谐偏移", style = t.controlLabel, color = c.textPrimary)
+            Text(tr("调谐偏移"), style = t.controlLabel, color = c.textPrimary)
             ChipScrollRow(
                 options = TUNING_OFFSETS,
                 current = state.source.tuningOffsetHz,
                 labelOf = { hz ->
                     when (hz) {
-                        0L -> "关"
+                        0L -> tr("关")
                         -120_000_000L -> "-120M"
                         120_000_000L -> "+120M"
                         -9_750_000_000L -> "-9.75G"
@@ -190,10 +195,12 @@ fun ControlSidePanel(
             ) { controller.setTuningOffset(it) }
             Text(
                 if (state.source.tuningOffsetHz == 0L) {
-                    "未启用：硬件频率即显示频率。变频器/LNB 在此设本振偏移。"
+                    tr("未启用：硬件频率即显示频率。变频器/LNB 在此设本振偏移。")
                 } else {
-                    "硬件频率 ${FreqFormat.compact(state.hwCenterHz + state.source.tuningOffsetHz, 4)}；" +
-                        "界面仍显示真实频率"
+                    tr(
+                        "硬件频率 {freq}；",
+                        "freq" to FreqFormat.compact(state.hwCenterHz + state.source.tuningOffsetHz, 4)
+                    ) + tr("界面仍显示真实频率")
                 },
                 style = t.hint,
                 color = c.textHint
@@ -203,7 +210,7 @@ fun ControlSidePanel(
             // 显示一个点了没反应的控件比不显示更糟。
             if (state.source.kind.basebandBws.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                Text("模拟带宽", style = t.controlLabel, color = c.textPrimary)
+                Text(tr("模拟带宽"), style = t.controlLabel, color = c.textPrimary)
                 ChipScrollRow(
                     options = state.source.kind.basebandBws,
                     current = state.source.basebandBwHz,
@@ -212,9 +219,9 @@ fun ControlSidePanel(
                 ) { controller.setBasebandBw(it) }
                 Text(
                     if (state.source.kind == SourceKind.HACKRF) {
-                        "自动：按采样率确定；收窄抑制邻道。"
+                        tr("自动：按采样率确定；收窄抑制邻道。")
                     } else {
-                        "MSi001 八档带通；收窄抑制邻道强信号。"
+                        tr("MSi001 八档带通；收窄抑制邻道强信号。")
                     },
                     style = t.hint,
                     color = c.textHint
@@ -225,10 +232,12 @@ fun ControlSidePanel(
                 if (maxBw > 0 && state.source.sampleRateHz > maxBw) {
                     val edge = (state.source.sampleRateHz - maxBw) / 2.0 / 1_000_000.0
                     Text(
-                        "采样率 ${FreqFormat.sampleRate(state.source.sampleRateHz)} 超出 ${
-                            basebandBwLabel(maxBw)
-                        } 带宽：两侧各约 %.1f MHz 为滤波器滚降"
-                            .format(edge),
+                        tr(
+                            "采样率 {rate} 超出 {max} 带宽：两侧各约 {edge} MHz 为滤波器滚降",
+                            "rate" to FreqFormat.sampleRate(state.source.sampleRateHz),
+                            "max" to basebandBwLabel(maxBw),
+                            "edge" to "%.1f".format(edge)
+                        ),
                         style = t.hint,
                         color = c.warning
                     )
@@ -236,7 +245,7 @@ fun ControlSidePanel(
             }
         }
 
-        PanelSection("增益") {
+        PanelSection(tr("增益")) {
             when (state.source.kind) {
                 SourceKind.HACKRF -> {
                     // 三个独立增益项。没有"总增益"这种合成参数。
@@ -248,9 +257,9 @@ fun ControlSidePanel(
                         range = 0f..40f,
                         step = 8f,
                         label = "${state.source.lnaGainDb} dB",
-                        hint = "0–40 dB，步进 8 dB",
+                        hint = tr("0–40 dB，步进 8 dB"),
                         enabled = state.connection == ConnectionState.Connected,
-                        disabledHint = "连接设备后可调",
+                        disabledHint = tr("连接设备后可调"),
                         onChange = { controller.setLnaGain(it.toInt()) }
                     )
                     // 两个滑块之间 18dp，不是 8dp：ValueSlider 自带说明行（11sp），
@@ -262,15 +271,15 @@ fun ControlSidePanel(
                         range = 0f..62f,
                         step = 2f,
                         label = "${state.source.vgaGainDb} dB",
-                        hint = "0–62 dB，步进 2 dB",
+                        hint = tr("0–62 dB，步进 2 dB"),
                         enabled = state.connection == ConnectionState.Connected,
-                        disabledHint = "连接设备后可调",
+                        disabledHint = tr("连接设备后可调"),
                         onChange = { controller.setVgaGain(it.toInt()) }
                     )
                     Spacer(Modifier.height(18.dp))
                     ToggleLine(
-                        title = "RF 放大器（AMP，+14 dB）",
-                        subtitle = "抬高噪声底，弱信号时启用",
+                        title = tr("RF 放大器（AMP，+14 dB）"),
+                        subtitle = tr("抬高噪声底，弱信号时启用"),
                         checked = state.source.ampEnabled,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setAmpEnabled(it) }
@@ -280,32 +289,32 @@ fun ControlSidePanel(
                     // MSi001 的增益链是 三段串联：LNA(+24) → 混频器(+19) → 基带(0–59)。
                     // 只有基带是连续的，前两段是"通/断"式衰减，所以做成开关而不是滑块。
                     ValueSlider(
-                        title = "基带增益",
+                        title = tr("基带增益"),
                         value = state.source.rsp1BasebandGainDb.toFloat(),
                         range = 0f..59f,
                         step = 1f,
                         label = "${state.source.rsp1BasebandGainDb} dB",
-                        hint = "0–59 dB；基带级增益，决定底噪",
+                        hint = tr("0–59 dB；基带级增益，决定底噪"),
                         enabled = state.connection == ConnectionState.Connected,
-                        disabledHint = "连接设备后可调",
+                        disabledHint = tr("连接设备后可调"),
                         onChange = { controller.setRsp1Gain(basebandDb = it.toInt()) }
                     )
                     Spacer(Modifier.height(18.dp))
                     ToggleLine(
-                        title = "LNA 衰减（-24 dB）",
-                        subtitle = "射频级；过载时启用，常态关闭为最高灵敏度",
+                        title = tr("LNA 衰减（-24 dB）"),
+                        subtitle = tr("射频级；过载时启用，常态关闭为最高灵敏度"),
                         checked = state.source.rsp1LnaReduced,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRsp1Gain(lnaReduced = it) }
                     ToggleLine(
-                        title = "混频器衰减（-19 dB）",
-                        subtitle = "混频级；互调严重时启用，噪声系数变差",
+                        title = tr("混频器衰减（-19 dB）"),
+                        subtitle = tr("混频级；互调严重时启用，噪声系数变差"),
                         checked = state.source.rsp1MixerReduced,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRsp1Gain(mixerReduced = it) }
                     Text(
-                        "三级合计 0–102 dB；" +
-                            "弱信号调 LNA，过载降基带。",
+                        tr("三级合计 0–102 dB；") +
+                            tr("弱信号调 LNA，过载降基带。"),
                         style = t.hint,
                         color = c.textHint
                     )
@@ -315,21 +324,21 @@ fun ControlSidePanel(
                     // R820T 的增益是离散档（约 29 档），界面按 0.1 dB 给，
                     // 驱动会吸附到最接近且不超过的一档，返回值再覆盖回来。
                     ToggleLine(
-                        title = "自动增益（tuner AGC）",
-                        subtitle = "R820T 内置 AGC；强弱台共存时手动更可控",
+                        title = tr("自动增益（tuner AGC）"),
+                        subtitle = tr("R820T 内置 AGC；强弱台共存时手动更可控"),
                         checked = state.source.rtlGainAuto,
                         enabled = state.connection == ConnectionState.Connected
                     ) { controller.setRtlGainAuto(it) }
                     Spacer(Modifier.height(10.dp))
                     ValueSlider(
-                        title = "tuner 增益",
+                        title = tr("tuner 增益"),
                         value = state.source.rtlTunerGainTenthDb / 10f,
                         range = 0f..49.6f,
                         step = 0.1f,
                         label = "%.1f dB".format(state.source.rtlTunerGainTenthDb / 10f),
-                        hint = "0–49.6 dB；实际生效档位由驱动吸附",
+                        hint = tr("0–49.6 dB；实际生效档位由驱动吸附"),
                         enabled = state.connection == ConnectionState.Connected && !state.source.rtlGainAuto,
-                        disabledHint = if (state.source.rtlGainAuto) "自动增益下不可调" else "连接设备后可调",
+                        disabledHint = if (state.source.rtlGainAuto) tr("自动增益下不可调") else tr("连接设备后可调"),
                         onChange = { controller.setRtlTunerGain((it * 10).toInt()) }
                     )
                 }
@@ -340,25 +349,25 @@ fun ControlSidePanel(
             if (state.source.kind.hasBiasTee) {
                 Spacer(Modifier.height(18.dp))
                 ToggleLine(
-                    title = "天线供电（Bias Tee）",
-                    subtitle = "为有源天线/前置放大器供电",
+                    title = tr("天线供电（Bias Tee）"),
+                    subtitle = tr("为有源天线/前置放大器供电"),
                     checked = state.source.biasTee,
                     enabled = state.connection == ConnectionState.Connected
                 ) { controller.setBiasTee(it) }
             }
         }
 
-        PanelSection("调谐") {
+        PanelSection(tr("调谐")) {
             // 调谐模式（Center/Normal）。放侧栏而不是频率头：
             // 头部已经有步进、±、输入三组控件，再塞一个分段控件会挤到读不清频率。
             ChipRow(
                 options = TuningMode.entries.toList(),
                 current = state.tuningMode,
-                labelOf = { if (it == TuningMode.CENTER) "中心" else "普通" },
+                labelOf = { if (it == TuningMode.CENTER) tr("中心") else tr("普通") },
                 hint = if (state.tuningMode == TuningMode.CENTER)
-                    "通道固定居中；调谐即移动硬件中心频率"
+                    tr("通道固定居中；调谐即移动硬件中心频率")
                 else
-                    "通道在视图内移动；越界平移视图，仍不足则移动中心"
+                    tr("通道在视图内移动；越界平移视图，仍不足则移动中心")
             ) { controller.setTuningMode(it) }
         }
 
@@ -369,10 +378,10 @@ fun ControlSidePanel(
         // 整个分区只在"已连上、且这台设备有发射链路"时出现：没连设备时它只是一行
         // 无处可用的开关；RSP1 / RTL-SDR 根本没有发射链路，连"发射"这个概念都不该露出来。
         if (state.connection == ConnectionState.Connected && state.source.canTransmit) {
-            PanelSection("发射") {
+            PanelSection(tr("发射")) {
                 var showNotice by remember { mutableStateOf(false) }
                 ToggleLine(
-                    title = "发射功能总开关",
+                    title = tr("发射功能总开关"),
                     subtitle = "",
                     checked = state.txEnabled,
                     onChange = { on ->
@@ -382,7 +391,7 @@ fun ControlSidePanel(
                 )
                 if (state.txEnabled) {
                     Text(
-                        "仅限已取得合法授权的频率与场景使用。",
+                        tr("仅限已取得合法授权的频率与场景使用。"),
                         style = t.hint,
                         color = c.warning
                     )
@@ -399,32 +408,32 @@ fun ControlSidePanel(
             }
             SectionDivider()
         }
-        PanelSection("控制映射") {
+        PanelSection(tr("控制映射")) {
             // 蓝牙媒体键 / 键盘 / 手柄 → 动作，一台设备一份配置
             TextButton(
                 onClick = onOpenInputMapping,
                 contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
             ) {
-                Text("打开输入映射", style = t.label, color = c.accentPrimary)
+                Text(tr("打开输入映射"), style = t.label, color = c.accentPrimary)
             }
         }
         SectionDivider()
         // 卫星联动：Look4Sat 的「Radio → Network」按 rigctld 协议往 4532 端口写
         // `F <频率>`，默认每秒一次做多普勒补偿。这里只开接收侧控制。
-        PanelSection("卫星联动") {
+        PanelSection(tr("卫星联动")) {
             ToggleLine(
-                title = "rigctld 服务",
+                title = tr("rigctld 服务"),
                 subtitle = when {
-                    state.adsbMode -> "ADS-B 模式下不可用（整段带宽归解码器）"
+                    state.adsbMode -> tr("ADS-B 模式下不可用（整段带宽归解码器）")
                     state.rigServerOn -> {
                         val v = state.selectedVfo
-                        "监听 0.0.0.0:4532 · " + when {
-                            state.connection != ConnectionState.Connected -> "未接设备，暂无可调通道"
-                            v == null -> "当前无通道"
-                            else -> "控制 ${FreqFormat.compact(v.freqHz, 3)} ${v.mode.label}"
+                        tr("监听 0.0.0.0:4532 · ") + when {
+                            state.connection != ConnectionState.Connected -> tr("未接设备，暂无可调通道")
+                            v == null -> tr("当前无通道")
+                            else -> tr("控制 {freq} {mode}", "freq" to FreqFormat.compact(v.freqHz, 3), "mode" to v.mode.label)
                         }
                     }
-                    else -> "Look4Sat 里填 127.0.0.1 : 4532，即可用多普勒联动当前通道"
+                    else -> tr("Look4Sat 里填 127.0.0.1 : 4532，即可用多普勒联动当前通道")
                 },
                 checked = state.rigServerOn,
                 // 未连接也允许先开：跟踪软件可以一直推着，接上设备立刻生效
@@ -434,17 +443,17 @@ fun ControlSidePanel(
         SectionDivider()
         // 网页控制：一个端口同时跑 HTTP（页面/API）与 WebSocket（实时推送 + 命令）。
         // 手机开热点时另一台设备直接用 IP 访问，不需要装 ADB、不需要装 App。
-        PanelSection("网页控制") {
+        PanelSection(tr("网页控制")) {
             val ip = remember(state.webServerOn) { if (state.webServerOn) controller.localIpv4() else null }
             var showAuth by remember { mutableStateOf(false) }
             ToggleLine(
-                title = "局域网网页控制",
+                title = tr("局域网网页控制"),
                 subtitle = when {
-                    !state.webServerOn -> "开启后用浏览器控制全部功能，重启应用会自动恢复"
-                    ip == null -> "监听 0.0.0.0:${state.webPort} · 当前没有局域网地址（开热点或连 Wi-Fi）"
+                    !state.webServerOn -> tr("开启后用浏览器控制全部功能，重启应用会自动恢复")
+                    ip == null -> tr("监听 0.0.0.0:{port} · 当前没有局域网地址（开热点或连 Wi-Fi）", "port" to state.webPort)
                     else -> "http://$ip:${state.webPort}" +
-                        (if (controller.webAuthOn()) " · 需要登录" else "") +
-                        " · 飞机数据 /data/aircraft.json"
+                        (if (controller.webAuthOn()) tr(" · 需要登录") else "") +
+                        tr(" · 飞机数据 /data/aircraft.json")
                 },
                 checked = state.webServerOn
             ) { controller.setWebServerEnabled(it) }
@@ -453,7 +462,7 @@ fun ControlSidePanel(
                 contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
             ) {
                 Text(
-                    if (controller.webAuthOn()) "登录鉴权：已启用（点此查看/修改）" else "登录鉴权：未设置，当前不加密",
+                    if (controller.webAuthOn()) tr("登录鉴权：已启用（点此查看/修改）") else tr("登录鉴权：未设置，当前不加密"),
                     style = t.label,
                     color = if (controller.webAuthOn()) c.accentPrimary else c.textSecondary
                 )
@@ -476,7 +485,7 @@ fun ControlSidePanel(
             ) { uri ->
                 if (uri != null) {
                     controller.setWebUiTree(uri)
-                    controller.toast("自定义前端目录已设置，刷新网页生效")
+                    controller.toast(tr("自定义前端目录已设置，刷新网页生效"))
                 }
             }
             TextButton(
@@ -484,7 +493,7 @@ fun ControlSidePanel(
                 contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp)
             ) {
                 Text(
-                    "自定义前端：" + state.webUiTreeName.ifEmpty { "未选择（用内置页面）" },
+                    tr("自定义前端：") + state.webUiTreeName.ifEmpty { tr("未选择（用内置页面）") },
                     style = t.label,
                     color = if (state.webUiTreeName.isEmpty()) c.textSecondary else c.accentPrimary
                 )
@@ -494,24 +503,34 @@ fun ControlSidePanel(
                     onClick = {
                         val n = controller.exportWebTemplate()
                         controller.toast(
-                            if (n > 0) "已导出 $n 个文件，模板为 index.template.html"
-                            else "导出失败：检查该目录的写入权限"
+                            if (n > 0) tr("已导出 {n} 个文件，模板为 index.template.html", "n" to n)
+                            else tr("导出失败：检查该目录的写入权限")
                         )
                     },
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
                 ) {
-                    Text("导出默认模板（index.template.html）", style = t.label, color = c.accentPrimary)
+                    Text(tr("导出默认模板（index.template.html）"), style = t.label, color = c.accentPrimary)
                 }
                 TextButton(
                     onClick = { controller.clearWebUiTree() },
                     contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
                 ) {
-                    Text("恢复内置页面", style = t.label, color = c.textSecondary)
+                    Text(tr("恢复内置页面"), style = t.label, color = c.textSecondary)
                 }
             }
         }
         SectionDivider()
         BandPlanSection(onBandsReload)
+        SectionDivider()
+        // 语言入口：抽屉菜单底部，任何状态下都能调，不依赖硬件，也不占用功能标签页
+        PanelSection(tr("语言")) {
+            val langCtx = LocalContext.current
+            ChipScrollRow(
+                options = AppLanguage.entries.toList(),
+                current = I18n.mode,
+                labelOf = { tr(it.label) }
+            ) { I18n.setLanguage(langCtx, it) }
+        }
         SectionDivider()
 
         // 菜单底部：版本信息与许可证入口。
@@ -523,7 +542,7 @@ fun ControlSidePanel(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                tr("版本 {ver} ({code})", "ver" to BuildConfig.VERSION_NAME, "code" to BuildConfig.VERSION_CODE),
                 style = t.caption,
                 color = c.textTertiary
             )
@@ -533,7 +552,7 @@ fun ControlSidePanel(
                 style = t.caption.copy(fontWeight = FontWeight.SemiBold),
                 color = c.accentPrimary,
                 modifier = Modifier
-                    .clickable(onClickLabel = "打开许可证页面") { showLicense = true }
+                    .clickable(onClickLabel = tr("打开许可证页面")) { showLicense = true }
                     .padding(horizontal = 4.dp, vertical = 6.dp)
             )
         }
@@ -543,7 +562,7 @@ fun ControlSidePanel(
         // native 加载失败是硬错误，不能因为底部只放版本与许可证入口就吞掉
         if (!SdrNative.available) {
             Text(
-                "native 库加载失败：${SdrNative.loadError ?: "unknown"}",
+                tr("native 库加载失败：{err}", "err" to (SdrNative.loadError ?: "unknown")),
                 style = t.caption,
                 color = c.danger,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
@@ -573,7 +592,7 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
     val c = SdrTheme.colors
     val t = SdrTheme.type
     val ctx = LocalContext.current
-    var label by remember { mutableStateOf(BandChart.sourceLabel(ctx)) }
+    var label by remember(I18n.lang) { mutableStateOf(BandChart.sourceLabel(ctx)) }
     var custom by remember { mutableStateOf(BandChart.hasCustom(ctx)) }
 
     // 选 CSV 文件导入。格式：起始,结束,名称[,模式]，单位默认 MHz
@@ -586,9 +605,9 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         custom = BandChart.hasCustom(ctx)
         onBandsReload()
         val msg = when {
-            r.error != null -> "导入失败：${r.error}"
-            r.skipped > 0 -> "已导入 ${r.ok} 段，跳过 ${r.skipped} 行"
-            else -> "已导入 ${r.ok} 段"
+            r.error != null -> tr("导入失败：{err}", "err" to r.error)
+            r.skipped > 0 -> tr("已导入 {ok} 段，跳过 {skip} 行", "ok" to r.ok, "skip" to r.skipped)
+            else -> tr("已导入 {ok} 段", "ok" to r.ok)
         }
         Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
     }
@@ -601,16 +620,16 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         val ok = BandChart.exportCsv(ctx, uri)
         Toast.makeText(
             ctx,
-            if (ok) "已导出 ${BandChart.load(ctx).size} 段" else "导出失败",
+            if (ok) tr("已导出 {n} 段", "n" to BandChart.load(ctx).size) else tr("导出失败"),
             Toast.LENGTH_SHORT
         ).show()
     }
 
-    PanelSection("频率刻度") {
-        Text("当前频段表：$label", style = t.body, color = c.textPrimary)
+    PanelSection(tr("频率刻度")) {
+        Text(tr("当前频段表：{label}", "label" to label), style = t.body, color = c.textPrimary)
         Spacer(Modifier.height(4.dp))
         Text(
-            "刻度条下方色带为频段标注；拖动刻度条平移频谱。",
+            tr("刻度条下方色带为频段标注；拖动刻度条平移频谱。"),
             style = t.hint,
             color = c.textHint
         )
@@ -622,20 +641,20 @@ private fun BandPlanSection(onBandsReload: () -> Unit) {
         ) {
             TextButton(onClick = {
                 runCatching { picker.launch(arrayOf("text/*", "text/csv", "application/csv", "*/*")) }
-                    .onFailure { Toast.makeText(ctx, "打不开文件选择器", Toast.LENGTH_SHORT).show() }
-            }) { Text("导入 CSV") }
+                    .onFailure { Toast.makeText(ctx, tr("打不开文件选择器"), Toast.LENGTH_SHORT).show() }
+            }) { Text(tr("导入 CSV")) }
             TextButton(onClick = {
                 runCatching { exporter.launch("bandplan.csv") }
-                    .onFailure { Toast.makeText(ctx, "打不开保存对话框", Toast.LENGTH_SHORT).show() }
-            }) { Text("导出 CSV") }
+                    .onFailure { Toast.makeText(ctx, tr("打不开保存对话框"), Toast.LENGTH_SHORT).show() }
+            }) { Text(tr("导出 CSV")) }
             if (custom) {
                 TextButton(onClick = {
                     BandChart.resetToBuiltin(ctx)
                     label = BandChart.sourceLabel(ctx)
                     custom = false
                     onBandsReload()
-                    Toast.makeText(ctx, "已恢复内置频段表", Toast.LENGTH_SHORT).show()
-                }) { Text("恢复内置") }
+                    Toast.makeText(ctx, tr("已恢复内置频段表"), Toast.LENGTH_SHORT).show()
+                }) { Text(tr("恢复内置")) }
             }
         }
     }
@@ -653,7 +672,7 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
         if (!connected) controller.refreshDevices()
     }
 
-    PanelSection("设备") {
+    PanelSection(tr("设备")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
@@ -671,11 +690,11 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             Spacer(Modifier.width(8.dp))
             Text(
                 text = when (state.connection) {
-                    ConnectionState.Connected -> "已连接 · ${state.source.kind.displayName}"
-                    ConnectionState.Connecting -> "正在打开设备…"
-                    ConnectionState.Scanning -> "正在查找设备…"
+                    ConnectionState.Connected -> tr("已连接 · {name}", "name" to state.source.kind.displayName)
+                    ConnectionState.Connecting -> tr("正在打开设备…")
+                    ConnectionState.Scanning -> tr("正在查找设备…")
                     ConnectionState.Error -> errorText(state.connectionError)
-                    ConnectionState.Disconnected -> "未连接"
+                    ConnectionState.Disconnected -> tr("未连接")
                 },
                 color = when (state.connection) {
                     ConnectionState.Error -> c.danger
@@ -691,26 +710,26 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             // 只收不发的设备要让用户知道发射入口为什么消失。
             Text(
                 if (state.source.kind.canTransmit) {
-                    "半双工：发射期间接收暂停"
+                    tr("半双工：发射期间接收暂停")
                 } else {
-                    "仅接收设备：发射功能不可用"
+                    tr("仅接收设备：发射功能不可用")
                 },
                 style = t.hint,
                 color = c.textHint
             )
             Spacer(Modifier.height(10.dp))
-            OutlineAction("断开设备", c.danger) { controller.disconnect() }
+            OutlineAction(tr("断开设备"), c.danger) { controller.disconnect() }
         } else {
             val devices = state.devices
             if (devices.isEmpty()) {
                 Text(
-                    "未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR；" +
-                        "接入后重新扫描。",
+                    tr("未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR；") +
+                        tr("接入后重新扫描。"),
                     style = t.hint,
                     color = c.textHint
                 )
                 Spacer(Modifier.height(10.dp))
-                OutlineAction("重新扫描", c.accentPrimary) { controller.refreshDevices() }
+                OutlineAction(tr("重新扫描"), c.accentPrimary) { controller.refreshDevices() }
             } else {
                 Column {
                     devices.forEach { d ->
@@ -724,7 +743,7 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
                 }
                 Spacer(Modifier.height(4.dp))
                 val chosen = devices.firstOrNull { it.key == state.selectedDeviceKey } ?: devices.first()
-                OutlineAction("连接 ${chosen.kind.displayName}", c.accentPrimary) { controller.connect() }
+                OutlineAction(tr("连接 {name}", "name" to chosen.kind.displayName), c.accentPrimary) { controller.connect() }
             }
         }
 
@@ -734,10 +753,10 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
                 if (state.connectionError == ConnectionError.SourceStartFailed) {
                     // 实测：驱动层报 errno=71 (EPROTO)——设备没有生效的 USB 配置，
                     // 这是上一次异常退出（拔线/崩溃）留下的状态，APP 内无法复位。
-                    "设备已复位（USB 配置失效）。重新连接即可恢复；" +
-                        "仍失败时拔插一次，反复出现则检查 OTG 供电与线材。"
+                    tr("设备已复位（USB 配置失效）。重新连接即可恢复；") +
+                        tr("仍失败时拔插一次，反复出现则检查 OTG 供电与线材。")
                 } else {
-                    "检查 OTG 供电与 USB 权限；设备被占用时关闭其它 SDR 应用。"
+                    tr("检查 OTG 供电与 USB 权限；设备被占用时关闭其它 SDR 应用。")
                 },
                 style = t.hint,
                 color = c.textHint
@@ -776,7 +795,7 @@ private fun DeviceRow(device: UsbSourceDevice, selected: Boolean, onClick: () ->
             )
         }
         Text(
-            if (device.kind.canTransmit) "收发" else "只收",
+            if (device.kind.canTransmit) tr("收发") else tr("只收"),
             color = if (device.kind.canTransmit) c.success else c.textTertiary,
             style = t.hint
         )
@@ -784,14 +803,14 @@ private fun DeviceRow(device: UsbSourceDevice, selected: Boolean, onClick: () ->
 }
 
 private fun errorText(err: ConnectionError?): String = when (err) {
-    ConnectionError.UsbPermissionDenied -> "USB 权限被拒绝"
-    ConnectionError.NoDevice -> "没有找到 SDR 设备"
-    ConnectionError.DeviceBusy -> "设备被占用"
-    ConnectionError.SourceStartFailed -> "设备没有数据（起流失败）"
-    ConnectionError.AudioFailure -> "音频输出失败"
-    ConnectionError.NativeMissing -> "原生库未加载（APK 不完整）"
-    ConnectionError.Unknown -> "打开失败"
-    null -> "未连接"
+    ConnectionError.UsbPermissionDenied -> tr("USB 权限被拒绝")
+    ConnectionError.NoDevice -> tr("没有找到 SDR 设备")
+    ConnectionError.DeviceBusy -> tr("设备被占用")
+    ConnectionError.SourceStartFailed -> tr("设备没有数据（起流失败）")
+    ConnectionError.AudioFailure -> tr("音频输出失败")
+    ConnectionError.NativeMissing -> tr("原生库未加载（APK 不完整）")
+    ConnectionError.Unknown -> tr("打开失败")
+    null -> tr("未连接")
 }
 
 @Composable
@@ -1059,12 +1078,12 @@ private fun WebAuthDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("登录鉴权设置") },
+        title = { Text(tr("登录鉴权设置")) },
         text = {
             Column {
                 Text(
-                    if (secured) "当前已启用登录。密码以明文保存在本机，下面可以直接查看。"
-                    else "当前未加密：同一局域网内任何人都能打开网页并控制这台设备，建议设置用户名和密码。",
+                    if (secured) tr("当前已启用登录。密码以明文保存在本机，下面可以直接查看。")
+                    else tr("当前未加密：同一局域网内任何人都能打开网页并控制这台设备，建议设置用户名和密码。"),
                     style = t.hint,
                     color = if (secured) c.textHint else c.accentPrimary
                 )
@@ -1073,18 +1092,18 @@ private fun WebAuthDialog(
                     value = user,
                     onValueChange = { user = it.replace("\n", "").replace("\r", "").take(32) },
                     singleLine = true,
-                    label = { Text("用户名") }
+                    label = { Text(tr("用户名")) }
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
                     value = pass,
                     onValueChange = { pass = it.replace("\n", "").replace("\r", "").take(64) },
                     singleLine = true,
-                    label = { Text("密码（明文显示，留空 = 不加密）") }
+                    label = { Text(tr("密码（明文显示，留空 = 不加密）")) }
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "两个都填才会要求登录。清空任意一项并保存即关闭鉴权。",
+                    tr("两个都填才会要求登录。清空任意一项并保存即关闭鉴权。"),
                     style = t.caption,
                     color = c.textTertiary
                 )
@@ -1092,7 +1111,7 @@ private fun WebAuthDialog(
         },
         confirmButton = {
             TextButton(onClick = { onSave(user.trim(), pass) }) {
-                Text("保存", color = c.accentPrimary)
+                Text(tr("保存"), color = c.accentPrimary)
             }
         },
         dismissButton = {
@@ -1100,7 +1119,7 @@ private fun WebAuthDialog(
                 user = ""
                 pass = ""
                 onSave("", "")
-            }) { Text("关闭鉴权", color = c.textSecondary) }
+            }) { Text(tr("关闭鉴权"), color = c.textSecondary) }
         }
     )
 }

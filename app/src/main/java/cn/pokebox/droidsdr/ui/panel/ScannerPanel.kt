@@ -21,6 +21,7 @@ import cn.pokebox.droidsdr.ui.drawer.ChipRow
 import cn.pokebox.droidsdr.ui.drawer.ChipScrollRow
 import cn.pokebox.droidsdr.ui.drawer.OutlineAction
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 扫描器。
@@ -47,12 +48,12 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-    PanelSection("扫描器") {
+    PanelSection(tr("扫描器")) {
         val status = when {
-            !scan.running -> "空闲"
-            scan.tuning -> "调谐中 · ${FreqFormat.compact(scan.currentHz, 4)}"
-            scan.receiving -> "停留 · ${FreqFormat.compact(scan.currentHz, 4)}（已命中 ${scan.hits} 次）"
-            else -> "扫描中 · ${FreqFormat.compact(scan.currentHz, 4)}"
+            !scan.running -> tr("空闲")
+            scan.tuning -> tr("调谐中 · {freq}", "freq" to FreqFormat.compact(scan.currentHz, 4))
+            scan.receiving -> tr("停留 · {freq}（已命中 {n} 次）", "freq" to FreqFormat.compact(scan.currentHz, 4), "n" to scan.hits)
+            else -> tr("扫描中 · {freq}", "freq" to FreqFormat.compact(scan.currentHz, 4))
         }
         Text(
             status,
@@ -64,8 +65,8 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
             }
         )
         Text(
-            "仅在当前可见跨度内扫描。" +
-                "命中后停留；电平低于门限超过停留时间后继续。",
+            tr("仅在当前可见跨度内扫描。") +
+                tr("命中后停留；电平低于门限超过停留时间后继续。"),
             style = t.hint,
             color = c.textHint
         )
@@ -74,29 +75,29 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
         val s0 = if (sc.startHz in vStart..vEnd) sc.startHz else vStart
         val e0 = if (sc.endHz in vStart..vEnd) sc.endHz else vEnd
         ValueSlider(
-            title = "起始",
+            title = tr("起始"),
             value = s0.toFloat(),
             range = vStart.toFloat()..vEnd.toFloat(),
             step = 100_000f,
             label = FreqFormat.compact(s0, 4),
             enabled = !scan.running,
-            disabledHint = "扫描中不可修改",
+            disabledHint = tr("扫描中不可修改"),
             onChange = { controller.setScanStart(it.toLong()) }
         )
         Spacer(Modifier.height(12.dp))
         ValueSlider(
-            title = "结束",
+            title = tr("结束"),
             value = e0.toFloat(),
             range = vStart.toFloat()..vEnd.toFloat(),
             step = 100_000f,
             label = FreqFormat.compact(e0, 4),
             enabled = !scan.running,
-            disabledHint = "扫描中不可修改",
+            disabledHint = tr("扫描中不可修改"),
             onChange = { controller.setScanEnd(it.toLong()) }
         )
 
         Spacer(Modifier.height(8.dp))
-        Text("步进", style = t.controlLabel, color = c.textPrimary)
+        Text(tr("步进"), style = t.controlLabel, color = c.textPrimary)
         ChipScrollRow(
             options = SCAN_STEPS,
             current = sc.stepHz,
@@ -106,53 +107,53 @@ fun ScannerPanel(state: SdrUiState, controller: SdrController, modifier: Modifie
 
         Spacer(Modifier.height(8.dp))
         ValueSlider(
-            title = "通带比",
+            title = tr("通带比"),
             value = sc.passbandPercent.toFloat(),
             range = 1f..100f,
             step = 1f,
             label = "${sc.passbandPercent} %",
-            hint = "电平测量取通道带宽 × 该比例",
+            hint = tr("电平测量取通道带宽 × 该比例"),
             onChange = { controller.setScanPassband(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
         ValueSlider(
-            title = "调谐等待",
+            title = tr("调谐等待"),
             value = sc.tuningMs.toFloat(),
             range = 100f..3_000f,
             step = 50f,
             label = "${sc.tuningMs} ms",
-            hint = "改频后等待再测量的时间",
+            hint = tr("改频后等待再测量的时间"),
             onChange = { controller.setScanTuning(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
         ValueSlider(
-            title = "停留",
+            title = tr("停留"),
             value = sc.lingerMs.toFloat(),
             range = 100f..10_000f,
             step = 100f,
             label = "${sc.lingerMs} ms",
-            hint = "信号消失后保持停留的时间",
+            hint = tr("信号消失后保持停留的时间"),
             onChange = { controller.setScanLinger(it.toInt()) }
         )
         Spacer(Modifier.height(12.dp))
         ValueSlider(
-            title = "门限",
+            title = tr("门限"),
             value = sc.levelDb,
             range = -150f..0f,
             step = 1f,
             label = "${sc.levelDb.toInt()} dBFS",
-            hint = "绝对电平（非信噪比）；高于底噪 6–10 dB 即可",
+            hint = tr("绝对电平（非信噪比）；高于底噪 6–10 dB 即可"),
             onChange = { controller.setScanLevel(it) }
         )
 
         Spacer(Modifier.height(10.dp))
         if (scan.running) {
-            OutlineAction("停止扫描", c.danger) { controller.stopScan() }
+            OutlineAction(tr("停止扫描"), c.danger) { controller.stopScan() }
         } else {
-            OutlineAction("开始扫描", c.accentPrimary) { controller.startScan() }
+            OutlineAction(tr("开始扫描"), c.accentPrimary) { controller.startScan() }
         }
         if (!connected) {
-            Text("未连接，扫描不可用", style = t.hint, color = c.textHint)
+            Text(tr("未连接，扫描不可用"), style = t.hint, color = c.textHint)
         }
     }
     }

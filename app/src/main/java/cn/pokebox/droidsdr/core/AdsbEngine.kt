@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,13 +120,13 @@ class AdsbEngine {
         if (!SdrNative.available) {
             _state.value = _state.value.copy(
                 enabled = false,
-                error = "native 库不可用，无法解码"
+                error = tr("native 库不可用，无法解码")
             )
             return
         }
         val ok = runCatching { SdrNative.adsbStart() }.getOrDefault(false)
         if (!ok) {
-            _state.value = _state.value.copy(enabled = false, error = "启动 ADS-B 解调失败")
+            _state.value = _state.value.copy(enabled = false, error = tr("启动 ADS-B 解调失败"))
             return
         }
         _state.value = _state.value.copy(enabled = true, error = null)

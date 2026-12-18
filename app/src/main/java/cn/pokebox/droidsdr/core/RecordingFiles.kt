@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -205,7 +207,7 @@ object RecordingFiles {
                 location = f.absolutePath,
                 external = false,
                 mime = RecordStorage.mimeOf(f.name),
-                origin = "应用目录"
+                origin = tr("应用目录")
             )
         }
     }
@@ -564,8 +566,8 @@ object RecordingFiles {
         val base = input.trim()
             .removeSuffix(".wav").removeSuffix(".WAV")
             .removeSuffix(".ogg").removeSuffix(".OGG")
-        if (base.isEmpty()) return RenameOutcome.Error("名字不能为空")
-        if (base.any { it in "\\/:*?\"<>|" }) return RenameOutcome.Error("名字里不能有 \\ / : * ? \" < > |")
+        if (base.isEmpty()) return RenameOutcome.Error(tr("名字不能为空"))
+        if (base.any { it in "\\/:*?\"<>|" }) return RenameOutcome.Error(tr("名字里不能有 \\ / : * ? \" < > |"))
         // 保住类型前缀：`iq_` / `ch{N}_` 是"这是本应用录的哪一类"的唯一凭据。
         // 用户把 `iq_433500k_4000k_解锁Honda.wav` 改成 `解锁Honda.wav` 之后，
         // 文件还在磁盘上，但列表认不出来 —— 界面上就是"文件不见了"。
@@ -593,8 +595,8 @@ object RecordingFiles {
         newName: String
     ): RenameOutcome {
         val target = File(src.parentFile, newName)
-        if (target.exists()) return RenameOutcome.Error("已经有同名录音了")
-        if (!src.renameTo(target)) return RenameOutcome.Error("重命名失败")
+        if (target.exists()) return RenameOutcome.Error(tr("已经有同名录音了"))
+        if (!src.renameTo(target)) return RenameOutcome.Error(tr("重命名失败"))
         val sidecar = sidecarOf(f) as? Loc.Path
         if (sidecar != null && sidecar.file.exists()) {
             val moved = sidecar.file.renameTo(File(target.parentFile, sidecarName(newName)))
@@ -619,7 +621,7 @@ object RecordingFiles {
     ): RenameOutcome {
         val resolver = ctx.contentResolver
         val renamed = runCatching { DocumentsContract.renameDocument(resolver, uri, newName) }
-            .getOrNull() ?: return RenameOutcome.Error("这个目录不支持改名")
+            .getOrNull() ?: return RenameOutcome.Error(tr("这个目录不支持改名"))
         val sidecar = sidecarOf(f) as? Loc.Doc
         if (sidecar != null && exists(ctx, sidecar)) {
             val ok = runCatching {

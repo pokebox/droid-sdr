@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -18,6 +20,9 @@ data class BandEntry(
 ) {
     val valid: Boolean
         get() = endHz > startHz && name.isNotBlank()
+
+    /** 界面显示名：内置频段名走翻译，用户自定义名称原样返回。 */
+    val displayName: String get() = tr(name)
 }
 
 /**
@@ -75,7 +80,7 @@ object BandChart {
     }
 
     fun sourceLabel(ctx: Context): String =
-        if (hasCustom(ctx)) "自定义（${load(ctx).size} 段）" else "内置（${builtin.size} 段）"
+        if (hasCustom(ctx)) tr("自定义（{n} 段）", "n" to load(ctx).size) else tr("内置（{n} 段）", "n" to builtin.size)
 
     /** 导入结果：成功条数 + 被跳过的行数。 */
     data class ImportResult(val ok: Int, val skipped: Int, val error: String? = null)
@@ -84,13 +89,13 @@ object BandChart {
     fun importCsv(ctx: Context, uri: Uri): ImportResult {
         val text = runCatching {
             ctx.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-        }.getOrNull() ?: return ImportResult(0, 0, "读不到文件")
-        if (text.isBlank()) return ImportResult(0, 0, "文件是空的")
+        }.getOrNull() ?: return ImportResult(0, 0, tr("读不到文件"))
+        if (text.isBlank()) return ImportResult(0, 0, tr("文件是空的"))
 
         val entries = parse(text, skipped = { skippedRows = it })
-        if (entries.isEmpty()) return ImportResult(0, skippedRows, "没有解析出有效行")
+        if (entries.isEmpty()) return ImportResult(0, skippedRows, tr("没有解析出有效行"))
         runCatching { file(ctx).writeText(toCsv(entries)) }
-            .onFailure { return ImportResult(0, 0, "写入失败：${it.message}") }
+            .onFailure { return ImportResult(0, 0, tr("写入失败：{err}", "err" to it.message)) }
         Log.i(TAG, "imported ${entries.size} bands")
         return ImportResult(entries.size, skippedRows)
     }

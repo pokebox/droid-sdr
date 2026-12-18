@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 /**
  * ADS-B 发射机类别（Emitter Category）。
  *
@@ -22,7 +24,10 @@ object EmitterCategory {
      * @param kind  大类，用于"类型说明"一行
      * @param cls   图标形状；null 表示这个类别没有对应的航空器外形
      */
-    class Info(val label: String, val kind: String, val cls: AircraftClass?)
+    class Info(val labelKey: String, val kindKey: String, val cls: AircraftClass?) {
+        val label: String get() = tr(labelKey)
+        val kind: String get() = tr(kindKey)
+    }
 
     private val TABLE: Map<Int, Info> = mapOf(
         // A 组（TC=4）

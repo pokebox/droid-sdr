@@ -71,6 +71,7 @@ import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * ADS-B 地图（全屏）。
@@ -172,22 +173,22 @@ fun AdsbMapOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("飞机地图", style = t.title, color = c.textPrimary)
+                        Text(tr("飞机地图"), style = t.title, color = c.textPrimary)
                         Text(
                             buildString {
-                                append("${data.aircraft.size} 架 · 有位置 ${data.withPosition}")
+                                append(tr("{n} 架 · 有位置 {pos}", "n" to data.aircraft.size, "pos" to data.withPosition))
                                 append(
                                     when {
-                                        me == null && !canLocate -> " · 未授权定位，以目标分布居中"
-                                        me == null -> " · 正在取我的位置"
-                                        trackingOn -> " · 跟踪中（每秒）· 以我为中心"
-                                        else -> " · 以我为中心"
+                                        me == null && !canLocate -> tr(" · 未授权定位，以目标分布居中")
+                                        me == null -> tr(" · 正在取我的位置")
+                                        trackingOn -> tr(" · 跟踪中（每秒）· 以我为中心")
+                                        else -> tr(" · 以我为中心")
                                     }
                                 )
                                 if (coverageOn && coverage.maxKm > 0f) {
                                     // 走 Units：英制下应该是海里，之前这里硬编码成 km，
                                     // 切到英制后只有这一处还写着公制
-                                    append(" · 覆盖最远 ")
+                                    append(tr(" · 覆盖最远 "))
                                     append(Units.distance(coverage.maxKm.toDouble(), imperial))
                                 }
                             },
@@ -200,20 +201,20 @@ fun AdsbMapOverlay(
                     // 显示单位：地图上直接能切，不用退出去再点一次。
                     // 放顶栏是因为右下角那三个是"地图操作"，混进去反而更乱。
                     Text(
-                        text = if (imperial) "英制" else "公制",
+                        text = if (imperial) tr("英制") else tr("公制"),
                         style = t.caption,
                         fontSize = 11.sp,
                         color = c.accentPrimary,
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(c.bgSurface)
-                            .clickable(onClickLabel = "切换显示单位", onClick = onToggleUnits)
+                            .clickable(onClickLabel = tr("切换显示单位"), onClick = onToggleUnits)
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                     Spacer(Modifier.width(4.dp))
-                    Text("双指缩放 · 拖动平移", style = t.caption, color = c.textHint, fontSize = 9.sp)
+                    Text(tr("双指缩放 · 拖动平移"), style = t.caption, color = c.textHint, fontSize = 9.sp)
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭地图", tint = c.textSecondary)
+                        Icon(Icons.Default.Close, contentDescription = tr("关闭地图"), tint = c.textSecondary)
                     }
                 }
 
@@ -259,7 +260,7 @@ fun AdsbMapOverlay(
                                 }
                             ) {
                                 Text(
-                                    "还没有带位置的目标。\n等奇偶位置报文配对成功，或授予定位权限后单帧即可定位。",
+                                    tr("还没有带位置的目标。\n等奇偶位置报文配对成功，或授予定位权限后单帧即可定位。"),
                                     style = t.caption,
                                     color = Color(0xDD1A1A1A),
                                     textAlign = TextAlign.Center,
@@ -285,14 +286,14 @@ fun AdsbMapOverlay(
                                 modifier = Modifier
                                     .height(30.dp)
                                     .background(c.bgSurface.copy(alpha = 0.85f), RoundedCornerShape(15.dp))
-                                    .clickable(onClickLabel = "重置覆盖范围") {
+                                    .clickable(onClickLabel = tr("重置覆盖范围")) {
                                         coverage.reset()
                                         coverage.ingest(data.aircraft)
                                     }
                                     .padding(horizontal = 10.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("重置", style = t.caption, color = c.textSecondary, fontSize = 11.sp)
+                                Text(tr("重置"), style = t.caption, color = c.textSecondary, fontSize = 11.sp)
                             }
                         }
 
@@ -320,7 +321,7 @@ fun AdsbMapOverlay(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "朝向",
+                                text = tr("朝向"),
                                 style = t.caption,
                                 color = if (followHeading) c.textOnAccent else c.textSecondary,
                                 fontSize = 10.sp
@@ -339,8 +340,8 @@ fun AdsbMapOverlay(
                                         RoundedCornerShape(18.dp)
                                     )
                                     .combinedClickable(
-                                        onClickLabel = "回到我的位置",
-                                        onLongClickLabel = if (trackingOn) "关闭位置跟踪" else "开启位置跟踪",
+                                        onClickLabel = tr("回到我的位置"),
+                                        onLongClickLabel = if (trackingOn) tr("关闭位置跟踪") else tr("开启位置跟踪"),
                                         onClick = {
                                             if (me != null) {
                                                 // 回到我：强制搬运，不走"已在视野内就跳过"的判断
@@ -364,9 +365,9 @@ fun AdsbMapOverlay(
                                 Icon(
                                     if (trackingOn) Icons.Default.GpsFixed else Icons.Default.MyLocation,
                                     contentDescription = if (trackingOn) {
-                                        "位置跟踪中（每秒更新），长按关闭"
+                                        tr("位置跟踪中（每秒更新），长按关闭")
                                     } else {
-                                        "回到我的位置，长按开启位置跟踪"
+                                        tr("回到我的位置，长按开启位置跟踪")
                                     },
                                     tint = if (trackingOn || me != null) c.accentPrimary else c.textSecondary,
                                     modifier = Modifier.size(18.dp)
@@ -433,7 +434,7 @@ private fun NorthButton(bearing: () -> Float, onClick: () -> Unit) {
         modifier = Modifier
             .size(36.dp)
             .background(c.bgSurface.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
-            .clickable(onClickLabel = "把地图转回北朝上", onClick = onClick),
+            .clickable(onClickLabel = tr("把地图转回北朝上"), onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size(20.dp)) {
@@ -482,7 +483,7 @@ private fun CoverageButton(active: Boolean, onClick: () -> Unit) {
                 RoundedCornerShape(18.dp)
             )
             .clickable(
-                onClickLabel = if (active) "隐藏雷达覆盖范围" else "显示雷达覆盖范围",
+                onClickLabel = if (active) tr("隐藏雷达覆盖范围") else tr("显示雷达覆盖范围"),
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
@@ -544,7 +545,7 @@ private fun MapChip(a: Aircraft, selected: Boolean, imperial: Boolean, onClick: 
             buildString {
                 if (!a.hasPosition) {
                     // 只有地址没有坐标：地图上画不出来，这里必须说清楚，否则像是地图坏了
-                    append("无位置 · ")
+                    append(tr("无位置 · "))
                     append(Units.altitude(a.altitudeFt, imperial))
                 } else {
                     append(Units.altitude(a.altitudeFt, imperial))

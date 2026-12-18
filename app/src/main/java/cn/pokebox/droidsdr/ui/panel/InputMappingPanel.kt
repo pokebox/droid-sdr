@@ -62,6 +62,7 @@ import cn.pokebox.droidsdr.core.actions.InputHub
 import cn.pokebox.droidsdr.core.actions.ValueKind
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlinx.coroutines.delay
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 输入映射设置（动作优先）。
@@ -155,8 +156,7 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
         if (ev.seq <= captureBaseSeq) return@LaunchedEffect
         val type = BindingStore.inputTypeOf(ev.input)
         if (type != tab) {
-            hint = "这是${BindingStore.TYPE_LABELS[type] ?: type}的输入，当前标签是" +
-                BindingStore.TYPE_LABELS[tab]
+            hint = tr("这是{type}的输入，当前标签是{tab}", "type" to tr(BindingStore.TYPE_LABELS[type] ?: type.toString()), "tab" to tr(BindingStore.TYPE_LABELS[tab].orEmpty()))
             return@LaunchedEffect
         }
         save(defaultBindingFor(ev.input, action))
@@ -181,9 +181,9 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                 .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("输入映射", style = t.bodyMedium, color = c.textPrimary, modifier = Modifier.weight(1f))
+                Text(tr("输入映射"), style = t.bodyMedium, color = c.textPrimary, modifier = Modifier.weight(1f))
                 IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Close, "关闭", tint = c.textSecondary, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Close, tr("关闭"), tint = c.textSecondary, modifier = Modifier.size(18.dp))
                 }
             }
 
@@ -193,19 +193,19 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 listOf("bluetooth", "keyboard", "gamepad").forEach { type ->
-                    MiniChip(BindingStore.TYPE_LABELS[type] ?: type, tab == type) {
+                    MiniChip(tr(BindingStore.TYPE_LABELS[type] ?: type), tab == type) {
                         tab = type
                         hint = null
                     }
                 }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { confirmReset = true }) {
-                    Text("恢复默认", style = t.hint, color = c.textSecondary)
+                    Text(tr("恢复默认"), style = t.hint, color = c.textSecondary)
                 }
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                "点右侧按键格 → 按下设备上的键即可绑定；同类型重复绑定会覆盖。",
+                tr("点右侧按键格 → 按下设备上的键即可绑定；同类型重复绑定会覆盖。"),
                 style = t.hint,
                 color = c.textHint
             )
@@ -245,7 +245,7 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                                 modifier = Modifier.weight(1f)
                             )
                             KeyCell(
-                                label = bound?.let { BindingStore.inputLabel(it.input) } ?: "未绑定",
+                                label = bound?.let { BindingStore.inputLabel(it.input) } ?: tr("未绑定"),
                                 bound = bound != null,
                                 flash = flash
                             ) {
@@ -263,14 +263,14 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                 Spacer(Modifier.height(14.dp))
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("蓝牙接管", style = t.hint, color = c.textHint, modifier = Modifier.weight(1f))
+                    Text(tr("蓝牙接管"), style = t.hint, color = c.textHint, modifier = Modifier.weight(1f))
                     val prefs = remember { Settings(ctx) }
                     var policy by remember { mutableStateOf(prefs.inputFocusPolicy) }
-                    MiniChip("仅空闲时", policy == "whenIdle") {
+                    MiniChip(tr("仅空闲时"), policy == "whenIdle") {
                         policy = "whenIdle"; prefs.inputFocusPolicy = policy
                     }
                     Spacer(Modifier.width(6.dp))
-                    MiniChip("强制接管", policy == "force") {
+                    MiniChip(tr("强制接管"), policy == "force") {
                         policy = "force"; prefs.inputFocusPolicy = policy
                     }
                 }
@@ -291,15 +291,15 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.padding(end = 12.dp)) {
-                        Text("请按下按键", style = t.label, color = c.accentPrimary)
+                        Text(tr("请按下按键"), style = t.label, color = c.accentPrimary)
                         Text(
-                            "为「${action.label}」绑定${BindingStore.TYPE_LABELS[tab]}按键",
+                            tr("为「{action}」绑定{type}按键", "action" to action.label, "type" to tr(BindingStore.TYPE_LABELS[tab].orEmpty())),
                             style = t.hint,
                             color = c.textSecondary
                         )
                         hint?.let { Text(it, style = t.hint, color = c.danger) }
                     }
-                    TextButton(onClick = { captureAction = null }) { Text("取消", color = c.textSecondary) }
+                    TextButton(onClick = { captureAction = null }) { Text(tr("取消"), color = c.textSecondary) }
                 }
             }
             }
@@ -321,10 +321,10 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
     if (confirmReset) {
         AlertDialog(
             onDismissRequest = { confirmReset = false },
-            title = { Text("恢复默认映射", style = t.bodyMedium) },
+            title = { Text(tr("恢复默认映射"), style = t.bodyMedium) },
             text = {
                 Text(
-                    "将「${BindingStore.TYPE_LABELS[tab]}」的 ${profile.bindings.size} 条绑定替换为内置默认，此操作不可撤销。",
+                    tr("将「{type}」的 {n} 条绑定替换为内置默认，此操作不可撤销。", "type" to tr(BindingStore.TYPE_LABELS[tab].orEmpty()), "n" to profile.bindings.size),
                     style = t.body,
                     color = c.textSecondary
                 )
@@ -337,10 +337,10 @@ fun InputMappingOverlay(onDismiss: () -> Unit) {
                     editing = null
                     hint = null
                     confirmReset = false
-                }) { Text("恢复", color = c.danger) }
+                }) { Text(tr("恢复"), color = c.danger) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmReset = false }) { Text("取消", color = c.textSecondary) }
+                TextButton(onClick = { confirmReset = false }) { Text(tr("取消"), color = c.textSecondary) }
             }
         )
     }
@@ -441,22 +441,22 @@ private fun BindingEditor(
                 .padding(16.dp)
         ) {
             Text(spec?.label ?: input.action, style = t.bodyMedium, color = c.textPrimary)
-            Text("按键：${BindingStore.inputLabel(input.input)}", style = t.hint, color = c.textHint)
+            Text(tr("按键：{key}", "key" to BindingStore.inputLabel(input.input)), style = t.hint, color = c.textHint)
             Spacer(Modifier.height(10.dp))
             when (spec?.valueKind) {
                 ValueKind.RATIO -> Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumField("短按比例", tap, Modifier.weight(1f)) { tap = it }
-                    NumField("长按比例", hold, Modifier.weight(1f)) { hold = it }
+                    NumField(tr("短按比例"), tap, Modifier.weight(1f)) { tap = it }
+                    NumField(tr("长按比例"), hold, Modifier.weight(1f)) { hold = it }
                 }
-                ValueKind.STEP -> NumField("每次步数", step, Modifier.fillMaxWidth()) { step = it }
+                ValueKind.STEP -> NumField(tr("每次步数"), step, Modifier.fillMaxWidth()) { step = it }
                 ValueKind.RATE -> Unit
                 else -> Unit
             }
             if (spec?.analog == true) {
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    NumField("死区", deadzone, Modifier.weight(1f)) { deadzone = it }
-                    NumField("最大速率", maxRate, Modifier.weight(1f)) { maxRate = it }
+                    NumField(tr("死区"), deadzone, Modifier.weight(1f)) { deadzone = it }
+                    NumField(tr("最大速率"), maxRate, Modifier.weight(1f)) { maxRate = it }
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -468,13 +468,13 @@ private fun BindingEditor(
             // 扳机这类"一键两通道"的输入，必须让用户裁决，否则按一次触发两次
             if (isPairedInput(input.input)) {
                 Spacer(Modifier.height(10.dp))
-                Text("通道", style = t.caption, color = c.textTertiary)
+                Text(tr("通道"), style = t.caption, color = c.textTertiary)
                 Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        "auto" to "自动（数字优先）",
-                        "key" to "仅数字",
-                        "axis" to "仅模拟",
+                        "auto" to tr("自动（数字优先）"),
+                        "key" to tr("仅数字"),
+                        "axis" to tr("仅模拟"),
                     ).forEach { (k, label) ->
                         MiniChip(label, channel == k) { channel = k }
                     }
@@ -482,9 +482,9 @@ private fun BindingEditor(
             }
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = onClear) { Text("清除绑定", color = c.danger) }
+                TextButton(onClick = onClear) { Text(tr("清除绑定"), color = c.danger) }
                 Spacer(Modifier.weight(1f))
-                TextButton(onClick = onDismiss) { Text("取消", color = c.textSecondary) }
+                TextButton(onClick = onDismiss) { Text(tr("取消"), color = c.textSecondary) }
                 TextButton(onClick = {
                     onSave(
                         input.copy(
@@ -497,7 +497,7 @@ private fun BindingEditor(
                             channel = channel
                         )
                     )
-                }) { Text("保存", color = c.accentPrimary) }
+                }) { Text(tr("保存"), color = c.accentPrimary) }
             }
         }
     }
@@ -546,7 +546,7 @@ private fun InputDebugPanel(
         Row(verticalAlignment = Alignment.CenterVertically) {
             // 收起时把最新一条挂在标题后面，不用展开也能确认"有没有收到"
             Text(
-                if (open) "输入调试" else "输入调试 · " + (events.lastOrNull()?.let { describe(it) } ?: "无事件"),
+                if (open) tr("输入调试") else tr("输入调试 · ") + (events.lastOrNull()?.let { describe(it) } ?: tr("无事件")),
                 style = t.caption,
                 color = c.textTertiary,
                 maxLines = 1,
@@ -554,10 +554,10 @@ private fun InputDebugPanel(
                 modifier = Modifier.weight(1f)
             )
             if (open) {
-                TextButton(onClick = onClear) { Text("清空", style = t.hint, color = c.textSecondary) }
+                TextButton(onClick = onClear) { Text(tr("清空"), style = t.hint, color = c.textSecondary) }
             }
             TextButton(onClick = onToggle) {
-                Text(if (open) "收起" else "展开", style = t.hint, color = c.accentPrimary)
+                Text(if (open) tr("收起") else tr("展开"), style = t.hint, color = c.accentPrimary)
             }
         }
         if (!open) return@Column
@@ -568,7 +568,7 @@ private fun InputDebugPanel(
                 .verticalScroll(scroll)
         ) {
             if (events.isEmpty()) {
-                Text("等待输入事件…", style = t.hint, color = c.textTertiary)
+                Text(tr("等待输入事件…"), style = t.hint, color = c.textTertiary)
             }
             events.forEach { e ->
                 Text(
@@ -595,5 +595,5 @@ private fun describe(e: InputDispatcher.RawEvent): String = buildString {
     append(e.code).append("  ")
     append(e.action)
     append("  →  ")
-    append(e.mapped ?: "未识别")
+    append(e.mapped ?: tr("未识别"))
 }

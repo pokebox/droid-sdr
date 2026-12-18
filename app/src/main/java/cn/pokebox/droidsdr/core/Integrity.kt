@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -33,12 +35,12 @@ object Integrity {
     fun violation(ctx: Context): String? {
         val actual = ctx.packageName
         if (actual != PACKAGE) {
-            return "应用包名已被修改：$actual\n本应用仅以 $PACKAGE 分发。"
+            return tr("应用包名已被修改：{actual}\n本应用仅以 {pkg} 分发。", "actual" to actual, "pkg" to PACKAGE)
         }
         val digest = signingSha256(ctx)
-            ?: return "无法读取签名信息，安装包可能已损坏。"
+            ?: return tr("无法读取签名信息，安装包可能已损坏。")
         if (!digest.equals(CERT_SHA256, ignoreCase = true)) {
-            return "签名证书与发布版本不一致。\n本应用仅支持官方签名包，改包重签的版本无法运行。"
+            return tr("签名证书与发布版本不一致。\n本应用仅支持官方签名包，改包重签的版本无法运行。")
         }
         return null
     }

@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core.actions
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 /**
  * 可映射动作的目录。
  *
@@ -9,13 +11,15 @@ package cn.pokebox.droidsdr.core.actions
  *
  * [analog] 表示该动作支持摇杆这类连续输入；值为 false 的动作只在按下/越界瞬间触发。
  */
-enum class ActionGroup(val label: String) {
+enum class ActionGroup(val labelKey: String) {
     TUNE("调谐"),
     VIEW("视图"),
     CHANNEL("通道"),
     AUDIO("音频"),
     RECORD("录制"),
-    MODE("模式"),
+    MODE("模式");
+
+    val label: String get() = tr(labelKey)
 }
 
 /**
@@ -40,13 +44,15 @@ enum class ValueKind {
 
 data class ActionSpec(
     val id: String,
-    val label: String,
+    val labelKey: String,
     val group: ActionGroup,
     val valueKind: ValueKind = ValueKind.NONE,
     val analog: Boolean = false,
     /** false = 目录里有、但当前版本还没接线（界面灰显并标注）。 */
     val implemented: Boolean = true,
-)
+) {
+    val label: String get() = tr(labelKey)
+}
 
 object ActionCatalog {
 

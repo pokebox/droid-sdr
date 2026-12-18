@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core.actions
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.util.Log
 import org.json.JSONArray
@@ -369,26 +371,26 @@ class BindingStore(ctx: Context) {
          * 常用键（A/B/X/Y、L1/R1、十字键）仍给名称，其余显示 `轴 12` / `按键 188`。
          */
         fun inputLabel(id: String): String {
-            (BLUETOOTH_INPUTS + GAMEPAD_INPUTS).firstOrNull { it.first == id }?.let { return it.second }
+            (BLUETOOTH_INPUTS + GAMEPAD_INPUTS).firstOrNull { it.first == id }?.let { return tr(it.second) }
 
             // 摇杆轴：gamepad:AXIS_<MotionEvent 轴常量>
             if (id.startsWith("gamepad:AXIS_")) {
                 val n = id.removePrefix("gamepad:AXIS_")
-                return if (n.toIntOrNull() != null) "轴 $n" else "轴 $n"
+                return if (n.toIntOrNull() != null) tr("轴 {n}", "n" to n) else tr("轴 {n}", "n" to n)
             }
             // 手柄按键：gamepad:BUTTON_<KeyCode 后缀>
             if (id.startsWith("gamepad:BUTTON_")) {
-                return "按键 " + id.removePrefix("gamepad:BUTTON_")
+                return tr("按键 {key}", "key" to id.removePrefix("gamepad:BUTTON_"))
             }
             // 手柄触摸板/自定义键（Android 侧以鼠标按键到达）
             if (id.startsWith("gamepad:POINTER_")) {
                 return when (id.removePrefix("gamepad:POINTER_")) {
-                    "PRIMARY" -> "触摸板左键"
-                    "SECONDARY" -> "触摸板右键"
-                    "TERTIARY" -> "触摸板中键"
-                    "BACK" -> "触摸板后退键"
-                    "FORWARD" -> "触摸板前进键"
-                    else -> "触摸板 " + id.removePrefix("gamepad:POINTER_")
+                    "PRIMARY" -> tr("触摸板左键")
+                    "SECONDARY" -> tr("触摸板右键")
+                    "TERTIARY" -> tr("触摸板中键")
+                    "BACK" -> tr("触摸板后退键")
+                    "FORWARD" -> tr("触摸板前进键")
+                    else -> tr("触摸板 {n}", "n" to id.removePrefix("gamepad:POINTER_"))
                 }
             }
             if (id.startsWith("keyboard:KEYCODE_")) return id.removePrefix("keyboard:KEYCODE_")

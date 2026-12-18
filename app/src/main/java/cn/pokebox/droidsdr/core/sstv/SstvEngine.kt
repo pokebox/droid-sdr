@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core.sstv
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -361,7 +363,7 @@ class SstvEngine(
     fun startTx() {
         val st = _state.value
         if (st.txRunning) return
-        val img = st.image ?: return fail("先选一张图片")
+        val img = st.image ?: return fail(tr("先选一张图片"))
 
         // 半双工：发射期间不接收。声卡通路可以自环（同一台手机发完自己解），
         // 那是唯一会让麦克风留在开门状态的场合，且必须由用户显式打开。
@@ -374,15 +376,15 @@ class SstvEngine(
     private fun startTxRadio(st: SstvUiState, img: SstvImage) {
         // 总开关关着只能走扬声器：电台发送属于无线电发射，必须有授权与开关。
         // 界面已经把按钮藏了，这里再挡一层，防止旧状态或外部调用绕过。
-        if (!host.txEnabled()) { fail("发射功能未开启（菜单 → 发射）"); return }
-        if (!SdrNative.available) { fail("native 库不可用"); return }
-        val vfoId = host.selectedVfoId() ?: run { fail("先选中一个通道"); return }
-        if (!host.connected()) { fail("先连接设备"); return }
+        if (!host.txEnabled()) { fail(tr("发射功能未开启（菜单 → 发射）")); return }
+        if (!SdrNative.available) { fail(tr("native 库不可用")); return }
+        val vfoId = host.selectedVfoId() ?: run { fail(tr("先选中一个通道")); return }
+        if (!host.connected()) { fail(tr("先连接设备")); return }
         val modeId = host.txMode() ?: run {
-            fail("当前解调模式不支持发射，请切换至 NFM 或 AM")
+            fail(tr("当前解调模式不支持发射，请切换至 NFM 或 AM"))
             return
         }
-        val freq = host.selectedFreqHz() ?: run { fail("通道没有频率"); return }
+        val freq = host.selectedFreqHz() ?: run { fail(tr("通道没有频率")); return }
 
         val enc = SstvEncoder(st.mode, img, RATE)
         val ok = runCatching {
@@ -394,7 +396,7 @@ class SstvEngine(
                 false, host.txTrimHz()
             )
         }.getOrDefault(false)
-        if (!ok) { fail("发射启动失败"); return }
+        if (!ok) { fail(tr("发射启动失败")); return }
 
         txCancel = false
         _state.value = _state.value.copy(
@@ -471,7 +473,7 @@ class SstvEngine(
         val minBuf = AudioTrack.getMinBufferSize(
             RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minBuf <= 0) { fail("设备扬声器不支持 48 kHz 输出"); return }
+        if (minBuf <= 0) { fail(tr("设备扬声器不支持 48 kHz 输出")); return }
 
         val track = runCatching {
             AudioTrack.Builder()
@@ -494,7 +496,7 @@ class SstvEngine(
         }.getOrNull()
         if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
             runCatching { track?.release() }
-            fail("扬声器不可用（可能被其它应用占用）")
+            fail(tr("扬声器不可用（可能被其它应用占用）"))
             return
         }
 
@@ -502,7 +504,7 @@ class SstvEngine(
         if (st.loopback && !_state.value.rxRunning) {
             startRxMic()
             if (!_state.value.rxRunning) {
-                fail("自环失败：麦克风不可用（检查录音权限）")
+                fail(tr("自环失败：麦克风不可用（检查录音权限）"))
                 return
             }
         }
@@ -594,8 +596,8 @@ class SstvEngine(
 
     /** 走 HackRF：解当前选中通道的音频（静噪之后、音量之前）。 */
     private fun startRxRadio() {
-        if (!SdrNative.available) { fail("native 库不可用"); return }
-        val vfoId = host.selectedVfoId() ?: run { fail("先选中一个通道"); return }
+        if (!SdrNative.available) { fail(tr("native 库不可用")); return }
+        val vfoId = host.selectedVfoId() ?: run { fail(tr("先选中一个通道")); return }
 
         val dec = makeDecoder(RATE)
         decoder = dec
@@ -669,7 +671,7 @@ class SstvEngine(
         val raw = _state.value.rawMic
         val backend = MicAudioBackend(raw)
         if (!backend.prepare()) {
-            fail("麦克风不可用：检查录音权限或更换设备")
+            fail(tr("麦克风不可用：检查录音权限或更换设备"))
             return
         }
         // 按**实际**速率解码：设备给 44.1k 而我们按 48k 解释的话，
@@ -834,15 +836,15 @@ class SstvEngine(
     /** 把待发图片按当前模式导出成 WAV（给对端 App 或用播放器测试）。 */
     fun exportWav() {
         val st = _state.value
-        val img = st.image ?: run { fail("先选一张图片"); return }
+        val img = st.image ?: run { fail(tr("先选一张图片")); return }
         if (st.busy != null) return
-        _state.value = st.copy(busy = "正在生成 WAV…")
+        _state.value = st.copy(busy = tr("正在生成 WAV…"))
         scope.launch(Dispatchers.IO) {
             val out = runCatching { writeWav(st.mode, img) }.getOrNull()
             _state.value = _state.value.copy(
                 busy = null,
-                message = out?.let { "已保存 $it" },
-                error = if (out == null) "WAV 生成失败" else null
+                message = out?.let { tr("已保存 {path}", "path" to it) },
+                error = if (out == null) tr("WAV 生成失败") else null
             )
             if (out != null) Log.i(TAG, "wav: $out")
         }
@@ -909,22 +911,22 @@ class SstvEngine(
     fun decodeWav(uri: Uri) {
         if (_state.value.busy != null) return
         stopRx()
-        _state.value = _state.value.copy(busy = "正在解码 WAV…", error = null)
+        _state.value = _state.value.copy(busy = tr("正在解码 WAV…"), error = null)
         scope.launch(Dispatchers.IO) {
             val file = runCatching { copyToCache(uri) }.getOrNull()
             if (file == null) {
-                _state.value = _state.value.copy(busy = null, error = "打不开这个文件")
+                _state.value = _state.value.copy(busy = null, error = tr("打不开这个文件"))
                 return@launch
             }
             val audio = SstvWav.read(file)
             if (audio == null) {
-                _state.value = _state.value.copy(busy = null, error = "无效 WAV（需 PCM 或 float32）")
+                _state.value = _state.value.copy(busy = null, error = tr("无效 WAV（需 PCM 或 float32）"))
                 return@launch
             }
             val rate = audio.rate.coerceAtLeast(8_000)
             val dec = SstvDecoder(rate, imageListener())
             // 文件里没有 VIS（自己录的片段）时用面板上选的模式硬解
-            _state.value = _state.value.copy(busy = "正在解码 ${file.name}…")
+            _state.value = _state.value.copy(busy = tr("正在解码 {name}…", "name" to file.name))
             val chunk = 4096
             var i = 0
             while (i < audio.samples.size) {
@@ -937,7 +939,7 @@ class SstvEngine(
             // 没有 VIS（别人从一段传输中间开始录的 WAV）就用面板上选中的模式再解一遍。
             // 宁可多花一遍时间，也好过让用户对着"没识别到"干瞪眼。
             if (_state.value.rxMode == null) {
-                _state.value = _state.value.copy(busy = "未检测到 VIS，按 ${_state.value.mode.label} 重试…")
+                _state.value = _state.value.copy(busy = tr("未检测到 VIS，按 {mode} 重试…", "mode" to _state.value.mode.label))
                 val forced = SstvDecoder(rate, imageListener()).apply { selectMode(_state.value.mode) }
                 var j = 0
                 while (j < audio.samples.size) {
@@ -953,7 +955,7 @@ class SstvEngine(
             _state.value = st.copy(
                 busy = null,
                 error = if (st.rxMode == null)
-                    "未识别到 SSTV 信号（格式不符或信号过弱）" else null
+                    tr("未识别到 SSTV 信号（格式不符或信号过弱）") else null
             )
         }
     }
@@ -1045,10 +1047,10 @@ class SstvEngine(
                 .getOrNull()
             if (where != null) {
                 Log.i(TAG, "自动保存: $where (${rxPaintedRows}/${mode.height})")
-                _state.value = _state.value.copy(message = "已存 $where")
+                _state.value = _state.value.copy(message = tr("已存 {where}", "where" to where))
             } else {
                 Log.w(TAG, "自动保存失败：MediaStore 返回空")
-                _state.value = _state.value.copy(error = "自动保存失败")
+                _state.value = _state.value.copy(error = tr("自动保存失败"))
             }
         }    }
 
@@ -1081,8 +1083,8 @@ class SstvEngine(
         val name = "sstv_${mode.id}_$stamp.png"
         val ok = runCatching { saveBitmap(bmp, name) }.getOrDefault(false)
         _state.value = _state.value.copy(
-            message = if (ok) "已保存至 Pictures/droidSDR/$name" else null,
-            error = if (ok) null else "保存失败"
+            message = if (ok) tr("已保存至 Pictures/droidSDR/{name}", "name" to name) else null,
+            error = if (ok) null else tr("保存失败")
         )
         return if (ok) name else null
     }
@@ -1201,7 +1203,7 @@ class SstvEngine(
             }
         }
         runCatching { f.delete() }
-        _state.value = _state.value.copy(message = "录音已保存至 Music/droidSDR/${f.name}")
+        _state.value = _state.value.copy(message = tr("录音已保存至 Music/droidSDR/{name}", "name" to f.name))
     }
 
     /** 打开/关闭"录下麦克风输入"。 */

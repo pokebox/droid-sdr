@@ -54,6 +54,8 @@ import cn.pokebox.droidsdr.core.sstv.SstvRoute
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import java.util.Locale
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
+import cn.pokebox.droidsdr.core.i18n.trn
 
 /**
  * SSTV 页。
@@ -124,8 +126,8 @@ fun SstvPanel(
                 Text("—", style = t.hint, color = c.textHint)
             }
             val tag = when {
-                s.rxMode != null -> "收 ${s.rxMode?.label}"
-                s.image != null -> "发 ${s.mode.label}"
+                s.rxMode != null -> tr("收 {mode}", "mode" to s.rxMode?.label.orEmpty())
+                s.image != null -> tr("发 {mode}", "mode" to s.mode.label)
                 else -> null
             }
             if (tag != null) {
@@ -200,15 +202,15 @@ fun SstvPanel(
 
         // ---------------- 发送 ----------------
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("发送", color = c.textTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            Text(tr("发送"), color = c.textTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
             if (state.txEnabled) {
-                RouteSwitch("电台", "扬声器", s.txRoute == SstvRoute.SDR, !s.txRunning) { sdr ->
+                RouteSwitch(tr("电台"), tr("扬声器"), s.txRoute == SstvRoute.SDR, !s.txRunning) { sdr ->
                     controller.sstv.setTxRoute(if (sdr) SstvRoute.SDR else SstvRoute.SOUND)
                 }
             } else {
                 // 发射总开关关着：只留扬声器（那不是无线电发射），电台通路整条不显示
-                Text("扬声器", style = t.caption, color = c.textTertiary)
+                Text(tr("扬声器"), style = t.caption, color = c.textTertiary)
             }
         }
         // 之前开过电台通路、现在总开关关了：落回扬声器，别留一个点下去必然失败的按钮
@@ -217,18 +219,18 @@ fun SstvPanel(
         }
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ActionChip("选图", enabled = !s.txRunning) {
+            ActionChip(tr("选图"), enabled = !s.txRunning) {
                 pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
             ActionChip(
-                if (s.txRunning) "停止" else "发射",
+                if (s.txRunning) tr("停止") else tr("发射"),
                 primary = !s.txRunning,
                 danger = s.txRunning,
                 enabled = s.image != null || s.txRunning
             ) {
                 if (s.txRunning) controller.sstv.stopTx() else controller.sstv.startTx()
             }
-            ActionChip("存WAV", enabled = s.image != null && !s.txRunning && s.busy == null) {
+            ActionChip(tr("存WAV"), enabled = s.image != null && !s.txRunning && s.busy == null) {
                 controller.sstv.exportWav()
             }
         }
@@ -236,7 +238,7 @@ fun SstvPanel(
         if (s.txRoute == SstvRoute.SOUND) {
             Spacer(Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("音量", style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
+                Text(tr("音量"), style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
                 VolumeSlider(
                     value = s.spkGain,
                     enabled = !s.txRunning,
@@ -249,7 +251,7 @@ fun SstvPanel(
                     color = c.textSecondary,
                     modifier = Modifier.width(34.dp)
                 )
-                SmallChip(if (s.loopback) "自环·开" else "自环", enabled = !s.txRunning) {
+                SmallChip(if (s.loopback) tr("自环·开") else tr("自环"), enabled = !s.txRunning) {
                     controller.sstv.setLoopback(!s.loopback)
                 }
             }
@@ -259,22 +261,22 @@ fun SstvPanel(
 
         // ---------------- 接收 ----------------
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("接收", color = c.textTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+            Text(tr("接收"), color = c.textTertiary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.weight(1f))
-            RouteSwitch("通道", "麦克风", s.rxRoute == SstvRoute.SDR, true) { sdr ->
+            RouteSwitch(tr("通道"), tr("麦克风"), s.rxRoute == SstvRoute.SDR, true) { sdr ->
                 controller.sstv.setRxRoute(if (sdr) SstvRoute.SDR else SstvRoute.SOUND)
             }
         }
         Spacer(Modifier.height(6.dp))
         // 三个开关各管一件事：认不认 VIS、认不认得出模式、要不要自动存
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            SmallChip(if (s.freeRun) "持续解·开" else "持续解") {
+            SmallChip(if (s.freeRun) tr("持续解·开") else tr("持续解")) {
                 controller.sstv.setFreeRun(!s.freeRun)
             }
-            SmallChip(if (s.autoDetect) "自动识·开" else "自动识") {
+            SmallChip(if (s.autoDetect) tr("自动识·开") else tr("自动识")) {
                 controller.sstv.setAutoDetect(!s.autoDetect)
             }
-            SmallChip(if (s.autoSave) "自动存·开" else "自动存") {
+            SmallChip(if (s.autoSave) tr("自动存·开") else tr("自动存")) {
                 controller.sstv.setAutoSave(!s.autoSave)
             }
         }
@@ -282,7 +284,7 @@ fun SstvPanel(
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ActionChip(
-                if (s.rxRunning) "停止" else "监听",
+                if (s.rxRunning) tr("停止") else tr("监听"),
                 primary = !s.rxRunning,
                 enabled = true
             ) {
@@ -297,8 +299,8 @@ fun SstvPanel(
                     controller.sstv.startRx()
                 }
             }
-            ActionChip("存图", enabled = s.rxImage != null) { controller.sstv.saveRxImage() }
-            ActionChip("解WAV", enabled = s.busy == null) {
+            ActionChip(tr("存图"), enabled = s.rxImage != null) { controller.sstv.saveRxImage() }
+            ActionChip(tr("解WAV"), enabled = s.busy == null) {
                 pickWav.launch(arrayOf("audio/wav", "audio/x-wav", "audio/wave", "*/*"))
             }
         }
@@ -307,7 +309,7 @@ fun SstvPanel(
             if (s.rxRunning) {
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("电平", style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
+                    Text(tr("电平"), style = t.caption, color = c.textHint, modifier = Modifier.width(32.dp))
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -330,7 +332,7 @@ fun SstvPanel(
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (s.micDbfs <= -119f) "静音" else "${s.micDbfs.roundToInt()}dB",
+                        if (s.micDbfs <= -119f) trn("静音", "silent") else "${s.micDbfs.roundToInt()}dB",
                         style = t.caption,
                         color = if (s.micDbfs > -3f) c.danger else c.textSecondary,
                         modifier = Modifier.width(44.dp)
@@ -345,9 +347,9 @@ fun SstvPanel(
                     color = c.textDisabled,
                     modifier = Modifier.weight(1f)
                 )
-                SmallChip(if (s.rawMic) "原始·开" else "原始") { controller.sstv.setRawMic(!s.rawMic) }
+                SmallChip(if (s.rawMic) tr("原始·开") else tr("原始")) { controller.sstv.setRawMic(!s.rawMic) }
                 Spacer(Modifier.width(6.dp))
-                SmallChip(if (s.recMic) "录音·开" else "录音") { controller.sstv.setRecMic(!s.recMic) }
+                SmallChip(if (s.recMic) tr("录音·开") else tr("录音")) { controller.sstv.setRecMic(!s.recMic) }
             }
         }
 

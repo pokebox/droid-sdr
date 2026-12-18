@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core.actions
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -154,7 +156,7 @@ class InputDispatcher(
                         @Suppress("DEPRECATION")
                         intent.getParcelableExtra(android.content.Intent.EXTRA_KEY_EVENT)
                     } ?: return super.onMediaButtonEvent(intent)
-                    logRaw("蓝牙", "AVRCP", KeyEvent.keyCodeToString(ev.keyCode), actionName(ev.action), inputIdOf(ev, "bluetooth"))
+                    logRaw(tr("蓝牙"), "AVRCP", KeyEvent.keyCodeToString(ev.keyCode), actionName(ev.action), inputIdOf(ev, "bluetooth"))
                     handleKey(ev, "bluetooth")
                     return true
                 }
@@ -209,7 +211,7 @@ class InputDispatcher(
                         v != null -> "${FreqFormat.compact(v.freqHz, 3)} ${v.mode.label}"
                         else -> "droidSDR"
                     },
-                    subtitle = if (s.adsbMode) "航空器监视" else "droidSDR 接收机"
+                    subtitle = if (s.adsbMode) tr("航空器监视") else tr("droidSDR 接收机")
                 )
             }
             .distinctUntilChanged()
@@ -294,7 +296,7 @@ class InputDispatcher(
             else -> "keyboard"
         }
         logRaw(
-            if (src == "gamepad") "手柄" else "键盘",
+            if (src == "gamepad") tr("手柄") else tr("键盘"),
             e.device?.name.orEmpty(),
             KeyEvent.keyCodeToString(e.keyCode),
             actionName(e.action),
@@ -377,11 +379,11 @@ class InputDispatcher(
             if (nowPressed != null) {
                 if (prev != nowPressed) {
                     axisLogged[base] = nowPressed
-                    logRaw("手柄", dev.name.orEmpty(), "AXIS_$axis", "%.2f".format(v), nowPressed)
+                    logRaw(tr("手柄"), dev.name.orEmpty(), "AXIS_$axis", "%.2f".format(v), nowPressed)
                 }
             } else if (prev != null && kotlin.math.abs(v) < AXIS_LOG_OFF) {
                 axisLogged.remove(base)
-                logRaw("手柄", dev.name.orEmpty(), "AXIS_$axis", "松开", null)
+                logRaw(tr("手柄"), dev.name.orEmpty(), "AXIS_$axis", tr("松开"), null)
             }
         }
         return consumed
@@ -454,7 +456,7 @@ class InputDispatcher(
             else -> "BUTTON_${e.actionButton}"
         }
         val down = e.action == MotionEvent.ACTION_BUTTON_PRESS
-        logRaw("手柄", e.device?.name.orEmpty(), id.substringAfter("gamepad:"), if (down) "DOWN" else "UP", id)
+        logRaw(tr("手柄"), e.device?.name.orEmpty(), id.substringAfter("gamepad:"), if (down) "DOWN" else "UP", id)
 
         if (captureMode) {
             if (down) _presses.value = PressEvent(id, ++pressSeq)
@@ -529,15 +531,15 @@ class InputDispatcher(
             else -> "action=${e.action}"
         }
         val src = when {
-            e.isFromSource(InputDevice.SOURCE_MOUSE) -> "鼠标"
-            e.isFromSource(InputDevice.SOURCE_JOYSTICK) -> "摇杆"
-            e.isFromSource(InputDevice.SOURCE_TOUCHPAD) -> "触摸板"
+            e.isFromSource(InputDevice.SOURCE_MOUSE) -> tr("鼠标")
+            e.isFromSource(InputDevice.SOURCE_JOYSTICK) -> tr("摇杆")
+            e.isFromSource(InputDevice.SOURCE_TOUCHPAD) -> tr("触摸板")
             else -> "src=0x${Integer.toHexString(e.source)}"
         }
         val btn = if (e.action == MotionEvent.ACTION_BUTTON_PRESS || e.action == MotionEvent.ACTION_BUTTON_RELEASE) {
             " btn=${e.actionButton}"
         } else ""
-        logRaw("诊断", dev, "$src$btn", act, null)
+        logRaw(tr("诊断"), dev, "$src$btn", act, null)
     }
 
     /** 每帧：长按重复 + 摇杆连续动作。 */

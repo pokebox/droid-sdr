@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -83,7 +85,7 @@ object RecordStorage {
             tail.isNotBlank() -> tail
             else -> uri.lastPathSegment.orEmpty()
         }
-        return shown.ifBlank { "已选文件夹" }
+        return shown.ifBlank { tr("已选文件夹") }
     }
 
     /**

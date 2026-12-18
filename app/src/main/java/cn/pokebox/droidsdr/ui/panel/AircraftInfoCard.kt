@@ -29,6 +29,7 @@ import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 地图左上角的目标详情卡。
@@ -70,7 +71,7 @@ fun AircraftInfoCard(
             )
             Icon(
                 Icons.Default.Close,
-                contentDescription = "取消选中",
+                contentDescription = tr("取消选中"),
                 tint = c.textSecondary,
                 modifier = Modifier
                     .size(20.dp)
@@ -82,7 +83,7 @@ fun AircraftInfoCard(
             text = listOfNotNull(
                 "ICAO ${aircraft.icao}",
                 aircraft.category,
-                if (aircraft.onGround) "地面" else null
+                if (aircraft.onGround) tr("地面") else null
             ).joinToString(" · "),
             style = t.caption,
             color = c.textHint,
@@ -94,28 +95,28 @@ fun AircraftInfoCard(
         // 航司来自呼号前缀，机型来自离线机型库（按 ICAO 地址查表）——
         // 两者 ADS-B 报文里都没有现成字段，查不到就显示 "—"，不猜。
         // 文案统一由 AircraftTypes 生成，主界面详情抽屉用的是同一份。
-        CardRow("航空公司", AircraftTypes.airlineLabel(aircraft))
-        CardRow("机型", AircraftTypes.typeLabel(aircraft))
+        CardRow(tr("航空公司"), AircraftTypes.airlineLabel(aircraft))
+        CardRow(tr("机型"), AircraftTypes.typeLabel(aircraft))
         // 呼号即注册号时补一行：否则"航空公司 —"看着像数据缺失，其实是这架机没报航司
-        aircraft.registration?.let { CardRow("注册号", it) }
-        CardRow("类别", aircraft.kindLabel)
-        CardRow("高度", Units.altitudeDetail(aircraft.altitudeFt, imperial))
-        CardRow("地速", Units.speed(aircraft.groundSpeedKt, imperial))
-        CardRow("航迹", aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
-        CardRow("升降", Units.verticalRate(aircraft.verticalRateFpm, imperial))
-        CardRow("距离", Units.distance(aircraft.distanceKm, imperial))
-        CardRow("方位", aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
-        CardRow("应答机", aircraft.squawk ?: "—")
+        aircraft.registration?.let { CardRow(tr("注册号"), it) }
+        CardRow(tr("类别"), aircraft.kindLabel)
+        CardRow(tr("高度"), Units.altitudeDetail(aircraft.altitudeFt, imperial))
+        CardRow(tr("地速"), Units.speed(aircraft.groundSpeedKt, imperial))
+        CardRow(tr("航迹"), aircraft.trackDeg?.let { "${it.roundToInt()}°" } ?: "—")
+        CardRow(tr("升降"), Units.verticalRate(aircraft.verticalRateFpm, imperial))
+        CardRow(tr("距离"), Units.distance(aircraft.distanceKm, imperial))
+        CardRow(tr("方位"), aircraft.bearingDeg?.let { "${it.roundToInt()}°" } ?: "—")
+        CardRow(tr("应答机"), aircraft.squawk ?: "—")
         CardRow(
-            "位置",
+            tr("位置"),
             if (aircraft.lat != null && aircraft.lon != null) {
                 "%.4f, %.4f".format(aircraft.lat, aircraft.lon)
             } else {
                 "—"
             }
         )
-        CardRow("信号", aircraft.signalLabel)
-        CardRow("累计", "${aircraft.messages} 帧")
+        CardRow(tr("信号"), aircraft.signalLabel)
+        CardRow(tr("累计"), tr("{n} 帧", "n" to aircraft.messages))
     }
 }
 

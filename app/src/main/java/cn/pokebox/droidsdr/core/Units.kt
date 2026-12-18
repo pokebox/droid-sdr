@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -70,7 +72,7 @@ object Units {
     /** 升降率。入参是英尺/分钟。0 显示"平飞"，非 0 带箭头。 */
     fun verticalRate(fpm: Int?, imperial: Boolean): String {
         if (fpm == null) return "—"
-        if (fpm == 0) return "平飞"
+        if (fpm == 0) return tr("平飞")
         return "${arrowOf(fpm)} ${absText(fpm, imperial)}"
     }
 

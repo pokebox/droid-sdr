@@ -1,5 +1,8 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.I18n
+import cn.pokebox.droidsdr.core.i18n.tr
+
 /** 机型大类。只做图标能分辨的粒度 —— 图标上分不出 A320 和 B737 的差别。 */
 enum class AircraftClass {
     NARROW, WIDE, FOUR_ENGINE, TURBOPROP, HELICOPTER, LIGHT, FIGHTER,
@@ -143,7 +146,19 @@ object AircraftTypes {
      */
     fun airlineInfoOf(callsign: String?): Airline? {
         val code = airlineCodeOf(callsign) ?: return null
-        AIRLINES[code]?.let { return it }
+        AIRLINES[code]?.let { builtin ->
+            // 英文界面优先用离线库的官方英文名，保留内置条目的 IATA 与品牌色
+            val e = AirlineDb.lookup(code)
+            if (I18n.isEnglish && e != null) {
+                return Airline(
+                    name = e.name,
+                    iata = builtin.iata,
+                    color = builtin.color,
+                    country = e.country.ifBlank { builtin.country }
+                )
+            }
+            return builtin
+        }
         val e = AirlineDb.lookup(code) ?: return null
         return Airline(name = e.name, country = e.country.ifBlank { null })
     }
@@ -245,58 +260,58 @@ object AircraftTypes {
     fun familyOf(code: String?): String? {
         val c = code?.trim()?.uppercase() ?: return null
         return when {
-            starts(c, "B73", "B37", "B38", "B39") -> "波音 737"
-            starts(c, "B74") -> "波音 747"
-            starts(c, "B75") -> "波音 757"
-            starts(c, "B76") -> "波音 767"
-            starts(c, "B77") -> "波音 777"
-            starts(c, "B78") -> "波音 787"
-            starts(c, "A31", "A32", "A19", "A20", "A21") -> "空客 A320 系列"
-            starts(c, "A33") -> "空客 A330"
-            starts(c, "A34") -> "空客 A340"
-            starts(c, "A35") -> "空客 A350"
-            starts(c, "A38") -> "空客 A380"
-            starts(c, "A30") -> "空客 A300"
-            starts(c, "AT7", "AT4", "AT5") -> "ATR 涡桨"
-            starts(c, "DH8", "DHC") -> "冲 8 涡桨"
-            starts(c, "CRJ") -> "庞巴迪 CRJ"
-            starts(c, "E19", "E29") -> "巴航工业 E 系列"
-            starts(c, "MD") -> "麦道 MD"
-            starts(c, "IL9", "IL7") -> "伊尔"
+            starts(c, "B73", "B37", "B38", "B39") -> tr("波音 737")
+            starts(c, "B74") -> tr("波音 747")
+            starts(c, "B75") -> tr("波音 757")
+            starts(c, "B76") -> tr("波音 767")
+            starts(c, "B77") -> tr("波音 777")
+            starts(c, "B78") -> tr("波音 787")
+            starts(c, "A31", "A32", "A19", "A20", "A21") -> tr("空客 A320 系列")
+            starts(c, "A33") -> tr("空客 A330")
+            starts(c, "A34") -> tr("空客 A340")
+            starts(c, "A35") -> tr("空客 A350")
+            starts(c, "A38") -> tr("空客 A380")
+            starts(c, "A30") -> tr("空客 A300")
+            starts(c, "AT7", "AT4", "AT5") -> tr("ATR 涡桨")
+            starts(c, "DH8", "DHC") -> tr("冲 8 涡桨")
+            starts(c, "CRJ") -> tr("庞巴迪 CRJ")
+            starts(c, "E19", "E29") -> tr("巴航工业 E 系列")
+            starts(c, "MD") -> tr("麦道 MD")
+            starts(c, "IL9", "IL7") -> tr("伊尔")
             // 直升机：机型代码是 ICAO 的型号缩写，中文名补上厂商与市场名，
             // 否则详情卡只有一串英文（"EC45 AIRBUS HELICOPTERS EC-145"）
-            starts(c, "EC45", "H145") -> "空客 H145 / EC145"
-            starts(c, "EC35", "H135") -> "空客 H135 / EC135"
-            starts(c, "EC25", "H225") -> "空客 H225 / EC225"
-            starts(c, "AS50") -> "空客 H125 / AS350"
-            starts(c, "AS55") -> "空客 AS355"
-            starts(c, "AS65") -> "空客 H155 / AS365"
-            starts(c, "A139", "AW139") -> "莱昂纳多 AW139"
-            starts(c, "A149") -> "莱昂纳多 AW149"
-            starts(c, "A189") -> "莱昂纳多 AW189"
-            starts(c, "A109") -> "莱昂纳多 A109"
-            starts(c, "S76") -> "西科斯基 S-76"
-            starts(c, "S92") -> "西科斯基 S-92"
-            starts(c, "R22") -> "罗宾逊 R22"
-            starts(c, "R44") -> "罗宾逊 R44"
-            starts(c, "R66") -> "罗宾逊 R66"
-            starts(c, "B06") -> "贝尔 206"
-            starts(c, "B407") -> "贝尔 407"
-            starts(c, "B412") -> "贝尔 412"
-            starts(c, "B429") -> "贝尔 429"
-            starts(c, "MI8", "MI17") -> "米-8 / 米-17"
-            starts(c, "H60") -> "西科斯基 UH-60 / S-70"
+            starts(c, "EC45", "H145") -> tr("空客 H145 / EC145")
+            starts(c, "EC35", "H135") -> tr("空客 H135 / EC135")
+            starts(c, "EC25", "H225") -> tr("空客 H225 / EC225")
+            starts(c, "AS50") -> tr("空客 H125 / AS350")
+            starts(c, "AS55") -> tr("空客 AS355")
+            starts(c, "AS65") -> tr("空客 H155 / AS365")
+            starts(c, "A139", "AW139") -> tr("莱昂纳多 AW139")
+            starts(c, "A149") -> tr("莱昂纳多 AW149")
+            starts(c, "A189") -> tr("莱昂纳多 AW189")
+            starts(c, "A109") -> tr("莱昂纳多 A109")
+            starts(c, "S76") -> tr("西科斯基 S-76")
+            starts(c, "S92") -> tr("西科斯基 S-92")
+            starts(c, "R22") -> tr("罗宾逊 R22")
+            starts(c, "R44") -> tr("罗宾逊 R44")
+            starts(c, "R66") -> tr("罗宾逊 R66")
+            starts(c, "B06") -> tr("贝尔 206")
+            starts(c, "B407") -> tr("贝尔 407")
+            starts(c, "B412") -> tr("贝尔 412")
+            starts(c, "B429") -> tr("贝尔 429")
+            starts(c, "MI8", "MI17") -> tr("米-8 / 米-17")
+            starts(c, "H60") -> tr("西科斯基 UH-60 / S-70")
             // 公务机：型号代码是厂家的内部代号，不补中文基本读不出是什么
-            starts(c, "FA7X") -> "达索猎鹰 7X"
-            starts(c, "FA8X") -> "达索猎鹰 8X"
-            starts(c, "F900", "F2TH", "FA50", "FA20", "F5EX") -> "达索猎鹰"
-            starts(c, "GLF") -> "湾流"
-            starts(c, "CL30", "CL35", "CL60", "C604", "C68A", "C700") -> "庞巴迪挑战者"
-            starts(c, "C25", "C56X", "C550", "C510", "C680", "C525") -> "塞斯纳奖状"
-            starts(c, "E55P", "E50P", "E545", "E550") -> "巴航工业 莱格赛/飞鸿"
-            starts(c, "LJ") -> "里尔喷气"
-            starts(c, "PC24") -> "皮拉图斯 PC-24"
-            starts(c, "H25B", "HA4T") -> "豪客"
+            starts(c, "FA7X") -> tr("达索猎鹰 7X")
+            starts(c, "FA8X") -> tr("达索猎鹰 8X")
+            starts(c, "F900", "F2TH", "FA50", "FA20", "F5EX") -> tr("达索猎鹰")
+            starts(c, "GLF") -> tr("湾流")
+            starts(c, "CL30", "CL35", "CL60", "C604", "C68A", "C700") -> tr("庞巴迪挑战者")
+            starts(c, "C25", "C56X", "C550", "C510", "C680", "C525") -> tr("塞斯纳奖状")
+            starts(c, "E55P", "E50P", "E545", "E550") -> tr("巴航工业 莱格赛/飞鸿")
+            starts(c, "LJ") -> tr("里尔喷气")
+            starts(c, "PC24") -> tr("皮拉图斯 PC-24")
+            starts(c, "H25B", "HA4T") -> tr("豪客")
             else -> null
         }
     }
@@ -305,13 +320,13 @@ object AircraftTypes {
      * 机型代码 → 类型说明（不含型号）。ADS-B 类别优先，这里只是没收到类别时的兜底。
      */
     fun kindOf(code: String?): String? = when (classOf(code)) {
-        AircraftClass.HELICOPTER -> "直升机"
-        AircraftClass.GLIDER -> "滑翔机"
-        AircraftClass.BALLOON -> "轻于空气飞行器"
-        AircraftClass.UAV -> "无人机"
-        AircraftClass.GROUND -> "地面车辆"
+        AircraftClass.HELICOPTER -> tr("直升机")
+        AircraftClass.GLIDER -> tr("滑翔机")
+        AircraftClass.BALLOON -> tr("轻于空气飞行器")
+        AircraftClass.UAV -> tr("无人机")
+        AircraftClass.GROUND -> tr("地面车辆")
         null -> null
-        else -> "固定翼飞机"
+        else -> tr("固定翼飞机")
     }
 
     /**
@@ -328,9 +343,9 @@ object AircraftTypes {
         val info = aircraft.airlineInfo
         if (info != null) {
             val country = info.country?.takeIf { it.isNotBlank() }
-            return if (country == null) info.name else "${info.name}（${AirlineDb.countryLabel(country)}）"
+            return if (country == null) info.name else tr("{name}（{country}）", "name" to info.name, "country" to AirlineDb.countryLabel(country))
         }
-        return airlineCodeOf(aircraft.callsign)?.let { "$it 未收录" } ?: "—"
+        return airlineCodeOf(aircraft.callsign)?.let { tr("{code} 未收录", "code" to it) } ?: "—"
     }
 
     /**
@@ -340,7 +355,7 @@ object AircraftTypes {
      * 查不到就老实说"库中无此地址"，不猜。
      */
     fun typeLabel(aircraft: Aircraft): String {
-        val code = aircraft.typeCode ?: return "库中无此地址"
+        val code = aircraft.typeCode ?: return tr("库中无此地址")
         val family = familyOf(code)
         return when {
             family != null -> "$code $family"

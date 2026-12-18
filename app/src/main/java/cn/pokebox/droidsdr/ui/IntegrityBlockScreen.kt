@@ -15,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 身份校验失败时的阻断页。
@@ -35,7 +36,7 @@ fun IntegrityBlockScreen(detail: String, onExit: () -> Unit) {
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            "完整性校验未通过",
+            tr("完整性校验未通过"),
             style = t.title,
             color = c.danger,
             textAlign = TextAlign.Center
@@ -49,7 +50,7 @@ fun IntegrityBlockScreen(detail: String, onExit: () -> Unit) {
         )
         Spacer(Modifier.height(20.dp))
         TextButton(onClick = onExit) {
-            Text("退出", style = t.label, color = c.accentPrimary)
+            Text(tr("退出"), style = t.label, color = c.accentPrimary)
         }
     }
 }

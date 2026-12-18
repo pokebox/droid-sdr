@@ -65,6 +65,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 叠加层配色。
@@ -1095,7 +1096,7 @@ private fun DrawScope.drawMe(
     }
 
     // 文字带白底，压在路网上也读得出来
-    val m = textMeasurer.measure("我", style.copy(color = MapInk))
+    val m = textMeasurer.measure(tr("我"), style.copy(color = MapInk))
     val left = o.x - m.size.width / 2f
     val top = o.y + sizePx * 1.15f
     drawRoundRect(

@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import cn.pokebox.droidsdr.BuildConfig
 import android.app.Application
 import android.content.BroadcastReceiver
@@ -488,7 +490,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val started = srv.start()
         _uiState.value = _uiState.value.copy(rigServerOn = started.isSuccess)
         if (started.isFailure) {
-            toast("端口 ${cn.pokebox.droidsdr.core.rig.RigCtlServer.DEFAULT_PORT} 被占用，联动未启动")
+            toast(tr("端口 {port} 被占用，联动未启动", "port" to cn.pokebox.droidsdr.core.rig.RigCtlServer.DEFAULT_PORT))
         }
     }
 
@@ -554,11 +556,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             webAuthOn = settings.webAuthUser.isNotEmpty() && settings.webAuthPass.isNotEmpty()
         )
         if (started.isFailure) {
-            toast("端口 ${cn.pokebox.droidsdr.core.web.WebServer.DEFAULT_PORT} 被占用，网页控制未启动")
+            toast(tr("端口 {port} 被占用，网页控制未启动", "port" to cn.pokebox.droidsdr.core.web.WebServer.DEFAULT_PORT))
         } else if (!webAuthOn()) {
             // 没设密码就是"同一个 Wi-Fi 下谁都能调频、开录制"，
             // 开的时候必须让人知道，而不是等他哪天发现
-            toast("提示：未设置登录，局域网内任何设备都能控制这台接收机")
+            toast(tr("提示：未设置登录，局域网内任何设备都能控制这台接收机"))
         }
     }
 
@@ -1675,7 +1677,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
 
         val group = ChannelGroup(
             id = TempGroup.TEMP_ID,
-            name = "临时组",
+            name = tr("临时组"),
             vfos = keep.map { SavedVfo.from(it) },
             selectedIndex = keep.indexOf(sel).coerceAtLeast(0),
             // 建临时组没动中心与缩放，原样记下，之后"另存为"才能还原成同一画面
@@ -2354,7 +2356,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun renameTxFile(old: String, input: String): String? {
         val src = File(txDir(), old)
-        if (!src.exists()) { return "源文件不存在" }
+        if (!src.exists()) { return tr("源文件不存在") }
         val file = RecordingFile(
             name = old,
             sizeBytes = src.length(),
@@ -2362,7 +2364,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             location = src.absolutePath,
             external = false,
             mime = RecordStorage.mimeOf(old),
-            origin = "应用目录"
+            origin = tr("应用目录")
         )
         return when (val r = RecordingFiles.rename(app, file, input)) {
             is RenameOutcome.Error -> r.message
@@ -2380,7 +2382,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     tx = _uiState.value.tx.copy(
                         pendingRename = null,
                         selected = r.name,
-                        error = "已改名，但参数文件没跟上"
+                        error = tr("已改名，但参数文件没跟上")
                     )
                 )
                 refreshTxFiles()
@@ -2404,14 +2406,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.connection != ConnectionState.Connected) { return null }
         if (!st.source.canTransmit) {
-            return 0 to "${st.source.kind.displayName} 仅接收，无发射链路"
+            return 0 to tr("{name} 仅接收，无发射链路", "name" to st.source.kind.displayName)
         }
         val mode = st.selectedVfo?.mode ?: return null
         return when (mode) {
             DemodMode.NFM -> 0 to null
             DemodMode.WFM -> 1 to null
             DemodMode.AM, DemodMode.DSB -> 2 to null
-            else -> 0 to "${mode.label} 不支持对讲（限 NFM/WFM/AM）"
+            else -> 0 to tr("{mode} 不支持对讲（限 NFM/WFM/AM）", "mode" to mode.label)
         }
     }
 
@@ -2440,12 +2442,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val vfo = st.selectedVfo
         if (vfo == null) {
-            _uiState.value = st.copy(tx = st.tx.copy(pttError = "没有选中通道"))
+            _uiState.value = st.copy(tx = st.tx.copy(pttError = tr("没有选中通道")))
             return
         }
         val plan = pttMode()
         if (plan == null) {
-            _uiState.value = st.copy(tx = st.tx.copy(pttError = "先连接设备"))
+            _uiState.value = st.copy(tx = st.tx.copy(pttError = tr("先连接设备")))
             return
         }
         val (modeId, err) = plan
@@ -2471,7 +2473,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
         }.getOrDefault(false)
         if (!ok) {
-            _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttError = "发射启动失败"))
+            _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttError = tr("发射启动失败")))
             return
         }
         _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(pttOn = true, pttError = null))
@@ -2508,7 +2510,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             if (rec == null || rec.state != android.media.AudioRecord.STATE_INITIALIZED) {
                 runCatching { rec?.release() }
                 _uiState.value = _uiState.value.copy(
-                    tx = _uiState.value.tx.copy(pttOn = false, pttError = "麦克风打不开")
+                    tx = _uiState.value.tx.copy(pttOn = false, pttError = tr("麦克风打不开"))
                 )
                 runCatching { SdrNative.pttStop() }
                 return@launch
@@ -2637,25 +2639,25 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         // 发射总开关关着就什么都不发：入口虽然已经隐藏，但按钮状态可能是旧快照
         if (!st.txEnabled) {
-            _uiState.value = st.copy(tx = st.tx.copy(error = "发射功能未开启（菜单 → 发射）"))
+            _uiState.value = st.copy(tx = st.tx.copy(error = tr("发射功能未开启（菜单 → 发射）")))
             return
         }
         // RSP1 / RTL-SDR 是纯接收设备，发射链路根本不存在。界面已经把入口禁掉了，
         // 这里再挡一层：录制页的按钮状态可能来自旧状态（例如刚换过设备）。
         if (!st.source.canTransmit) {
-            _uiState.value = st.copy(tx = st.tx.copy(error = "${st.source.kind.displayName} 仅接收，无发射链路"))
+            _uiState.value = st.copy(tx = st.tx.copy(error = tr("{name} 仅接收，无发射链路", "name" to st.source.kind.displayName)))
             return
         }
         val name = st.tx.selected
         if (name == null) {
-            _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
+            _uiState.value = st.copy(tx = st.tx.copy(error = tr("没有可发射的录音")))
             return
         }
         val freq = st.tx.selectedFreqHz ?: st.tx.files.firstOrNull { it.name == name }?.freqHz
         if (freq == null) {
             _uiState.value = st.copy(
                 tx = st.tx.copy(
-                    error = "缺少频率信息：无同名 .json，文件名亦无 iq_<频率>k_ 前缀"
+                    error = tr("缺少频率信息：无同名 .json，文件名亦无 iq_<频率>k_ 前缀")
                 )
             )
             return
@@ -2670,7 +2672,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
         }.getOrDefault(false)
         _uiState.value = _uiState.value.copy(
-            tx = _uiState.value.tx.copy(playing = ok, error = if (ok) null else "发射启动失败")
+            tx = _uiState.value.tx.copy(playing = ok, error = if (ok) null else tr("发射启动失败"))
         )
     }
 
@@ -2766,7 +2768,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     fun prepareTxIfNeeded() {
         val st = _uiState.value
         if (st.tx.selected == null) {
-            _uiState.value = st.copy(tx = st.tx.copy(error = "没有可发射的录音"))
+            _uiState.value = st.copy(tx = st.tx.copy(error = tr("没有可发射的录音")))
             return
         }
         if (st.tx.prepProgress != null) return   // 已经在准备，重复点不叠加
@@ -2830,7 +2832,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         tx = _uiState.value.tx.copy(
                             prepProgress = null,
                             prepLabel = null,
-                            error = "复制失败（文件可能已被移动或删除）"
+                            error = tr("复制失败（文件可能已被移动或删除）")
                         )
                     )
                 }
@@ -2870,7 +2872,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = _uiState.value.copy(
             tx = _uiState.value.tx.copy(
                 prepProgress = p,
-                prepLabel = "准备中 ${(p * 100).toInt()}%"
+                prepLabel = tr("准备中 {p}%", "p" to (p * 100).toInt())
             )
         )
     }
@@ -2884,7 +2886,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             location = src.absolutePath,
             external = false,
             mime = RecordStorage.mimeOf(name),
-            origin = "应用目录"
+            origin = tr("应用目录")
         )
         // 成组删除：只删 wav 会留下孤儿 json，下次同名录制时把旧频率喂给发射
         RecordingFiles.delete(app, f)
@@ -3386,7 +3388,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // debug 版允许无设备进入：用来单独验证地图页的 UI 与绘制性能，
         // 否则每次调地图都得插一台 HackRF。release 版保持原样。
         if (_uiState.value.connection != ConnectionState.Connected && !BuildConfig.DEBUG) {
-            toast("请先连接 SDR 设备")
+            toast(tr("请先连接 SDR 设备"))
             return
         }
         val st = _uiState.value
@@ -3429,7 +3431,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 val ok = runCatching { SdrNative.setSampleRate(ADSB_SAMPLE_RATE) }
                     .getOrDefault(false)
                 if (!ok) {
-                    invalidateDeviceHandle("ADS-B 切换 ${ADSB_SAMPLE_RATE / 1_000_000} MS/s 失败")
+                    invalidateDeviceHandle(tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (ADSB_SAMPLE_RATE / 1_000_000)))
                     adsb.stop()
                     withContext(Dispatchers.Main) {
                         val cur = _uiState.value
@@ -3511,7 +3513,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         val ok = runCatching { SdrNative.setSampleRate(src.sampleRateHz) }
                             .getOrDefault(false)
                         if (!ok) {
-                            invalidateDeviceHandle("退出 ADS-B 恢复采样率失败")
+                            invalidateDeviceHandle(tr("退出 ADS-B 恢复采样率失败"))
                             withContext(Dispatchers.Main) {
                                 reportError(ConnectionError.SourceStartFailed)
                             }
@@ -3630,7 +3632,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             if (!ok) {
                 // RSP1 改速率要停流→重写寄存器→重起流，任何一步失败设备就失联了。
                 // 这里必须丢掉句柄，否则下一次连接会在失效 fd 上做控制传输（SIGSEGV）。
-                invalidateDeviceHandle("setSampleRate($v) 失败")
+                invalidateDeviceHandle(tr("setSampleRate({v}) 失败", "v" to v))
                 withContext(Dispatchers.Main) { reportError(ConnectionError.SourceStartFailed) }
                 return@launch
             }
@@ -4078,7 +4080,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st0 = _uiState.value
         val vfo0 = st0.selectedVfo ?: return
         if (!canEdit(vfo0.id)) {
-            toast("通道已锁定：请先选中通道后扫描")
+            toast(tr("通道已锁定：请先选中通道后扫描"))
             return
         }
         if (scanJob?.isActive == true) return
@@ -4397,7 +4399,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // 无论新开还是复用，这里都必须丢弃句柄：起流失败时 native 已经做过
                 // 端口复位（或把 dev_ 丢掉），旧 fd 指向的设备已被内核重新枚举。
                 // 留着复用就是下一次连接在失效句柄上做控制传输 → SIGSEGV。
-                withContext(Dispatchers.IO) { invalidateDeviceHandle("起流失败") }
+                withContext(Dispatchers.IO) { invalidateDeviceHandle(tr("起流失败")) }
                 reportError(ConnectionError.SourceStartFailed)
                 return@launch
             }
@@ -4507,12 +4509,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 现在不是在守听。
      */
     private fun rxNotificationText(st: SdrUiState): String {
-        if (st.adsbMode) return "ADS-B · 1090 MHz · 航空器监视"
+        if (st.adsbMode) return tr("ADS-B · 1090 MHz · 航空器监视")
         val vfo = st.selectedVfo
         return if (vfo == null) {
-            "正在接收"
+            tr("正在接收")
         } else {
-            "${FreqFormat.compact(vfo.freqHz, 3)} ${vfo.mode.label} · 后台持续接收"
+            tr("{freq} {mode} · 后台持续接收", "freq" to FreqFormat.compact(vfo.freqHz, 3), "mode" to vfo.mode.label)
         }
     }
 
@@ -4663,7 +4665,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val shown = label?.takeIf { it.isNotBlank() } ?: RecordStorage.label(app, uri)
         _uiState.value = _uiState.value.copy(
             recordTreeUri = uri.toString(),
-            recordTreeLabel = if (ok) shown else "$shown（授权未保持，重启后需重选）"
+            recordTreeLabel = if (ok) shown else tr("{shown}（授权未保持，重启后需重选）", "shown" to shown)
         )
         persist()
     }
@@ -4779,7 +4781,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     fun addBookmarkFolder(name: String): String? {
         if (createBookmarkFolder(name) != null) return null
-        return folderNameError(name) ?: "新建失败"
+        return folderNameError(name) ?: tr("新建失败")
     }
 
     /**
@@ -4803,10 +4805,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /** 文件夹名字的校验文案（界面内联提示用）；null = 可用。 */
     fun folderNameError(name: String, ignoreId: String? = null): String? {
         val trimmed = name.trim()
-        if (trimmed.isEmpty()) return "名字不能为空"
-        if (trimmed.length > 20) return "名字最多 20 个字"
+        if (trimmed.isEmpty()) return tr("名字不能为空")
+        if (trimmed.length > 20) return tr("名字最多 20 个字")
         if (_uiState.value.bookmarkFolders.any { it.name == trimmed && it.id != ignoreId }) {
-            return "已有同名文件夹"
+            return tr("已有同名文件夹")
         }
         return null
     }
@@ -4846,7 +4848,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         val vfo = st.selectedVfo ?: return false
         if (!canEdit(vfo.id)) {
-            toast("通道已锁定：请先选中通道后应用书签")
+            toast(tr("通道已锁定：请先选中通道后应用书签"))
             return false
         }
         // 跳转前记一笔：撤销要能把频率、模式**和带宽**一起还原

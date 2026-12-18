@@ -1,5 +1,8 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+import cn.pokebox.droidsdr.core.i18n.trn
+
 import androidx.compose.ui.graphics.Color
 
 /**
@@ -77,11 +80,14 @@ enum class TuningMode { NORMAL, CENTER }
  * 中国/欧洲的调频广播用 50 µs；美洲用 75 µs；22 µs 是部分亚洲电台的旧标准。
  * 选错只会让高音偏亮或偏闷，不会听不出声——但和发射端的预加重配错就是"声音发尖/发闷"。
  */
-enum class DeempMode(val id: Int, val label: String, val hint: String) {
+enum class DeempMode(val id: Int, val labelKey: String, val hintKey: String) {
     NONE(0, "关闭", "不做去加重（高音会明显发尖）"),
     US22(1, "22 µs", "22 µs 预加重"),
     US50(2, "50 µs", "50 µs（欧洲/中国 FM 标准）"),
     US75(3, "75 µs", "75 µs（美洲 FM 标准）");
+
+    val label: String get() = trn(labelKey, "off")
+    val hint: String get() = tr(hintKey)
 
     companion object {
         fun fromId(id: Int): DeempMode = entries.firstOrNull { it.id == id } ?: US50
@@ -625,10 +631,12 @@ data class DisplayConfig(
 }
 
 /** FFT 窗档位。id 必须与 native `setFftWindow` 的取值一致。 */
-enum class FftWindow(val id: Int, val label: String) {
+enum class FftWindow(val id: Int, val labelKey: String) {
     RECT(0, "矩形"),
     BLACKMAN(1, "Blackman"),
     NUTTALL(2, "Nuttall");
+
+    val label: String get() = tr(labelKey)
 
     companion object {
         fun fromId(id: Int): FftWindow = entries.firstOrNull { it.id == id } ?: NUTTALL
@@ -1049,7 +1057,7 @@ object BandPlan {
         BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.mode
 
     fun nameFor(hz: Long): String? =
-        BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.name
+        BandChart.builtin.firstOrNull { hz >= it.startHz && hz < it.endHz }?.displayName
 
     /** 内置频段表本身（按频率升序），供"跳到下一频段"这类动作使用。 */
     fun bands(): List<BandEntry> = BandChart.builtin
@@ -1103,11 +1111,11 @@ object CtcssTones {
     /** 界面标签：整数音调不显示小数，避免 "100.0 Hz" 这种冗余。 */
     fun label(index: Int): String = when (index) {
         ANY -> "Any"
-        NONE -> "无"
+        NONE -> tr("无")
         in HZ.indices -> {
             val hz = HZ[index]
             if (hz == hz.toInt().toFloat()) "${hz.toInt()} Hz" else "%.1f Hz".format(hz)
         }
-        else -> "无"
+        else -> tr("无")
     }
 }

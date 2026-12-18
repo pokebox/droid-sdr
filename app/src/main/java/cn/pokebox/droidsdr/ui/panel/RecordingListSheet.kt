@@ -86,6 +86,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /** 列表的预选过滤器。IQ 域进来就是 IQ、音频域进来就是音频；`全部` 留给以后的总入口。 */
 enum class KindFilter { ALL, IQ, AUDIO }
@@ -200,7 +201,7 @@ fun RecordingListSheet(
      */
     fun moveTo(f: RecordingFile, dest: Uri, asName: String?) {
         if (RecordingFiles.isInTree(ctx, f, dest)) {
-            snack.show("文件已在该目录内")
+            snack.show(tr("文件已在该目录内"))
             return
         }
         scope.launch {
@@ -214,9 +215,9 @@ fun RecordingListSheet(
                     val label = RecordStorage.label(ctx, dest)
                     snack.show(
                         if (outcome.sidecarLost) {
-                            "已移动至 $label（频率信息未迁移，发射前需重录）"
+                            tr("已移动至 {label}（频率信息未迁移，发射前需重录）", "label" to label)
                         } else {
-                            "已移动到 $label"
+                            tr("已移动到 {label}", "label" to label)
                         }
                     )
                     // 高亮按名字找：搬过去之后 location 变了，用旧 URI 再也对不上这一行
@@ -227,7 +228,7 @@ fun RecordingListSheet(
                 MoveOutcome.Duplicate -> {
                     duplicate = f to dest
                 }
-                MoveOutcome.Failed -> snack.show("移动失败，原文件未改动")
+                MoveOutcome.Failed -> snack.show(tr("移动失败，原文件未改动"))
             }
         }
     }
@@ -287,7 +288,7 @@ fun RecordingListSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (selectMode) "选择 IQ 录音" else "录制文件",
+                            if (selectMode) tr("选择 IQ 录音") else tr("录制文件"),
                             style = t.title,
                             color = c.textPrimary
                         )
@@ -295,7 +296,7 @@ fun RecordingListSheet(
                         IconButton(onClick = onDismiss, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 Icons.Default.Close,
-                                contentDescription = "关闭",
+                                contentDescription = tr("关闭"),
                                 tint = c.textSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -312,11 +313,11 @@ fun RecordingListSheet(
                         // chip 上带数量：过滤默认按入口预选（音频域进来是「音频」），
                         // 不显示数量的话，IQ 文件被过滤掉时用户只会看到"没有文件"，
                         // 以为录音丢了。带上数字，切过去有没有东西一眼就知道。
-                        Chip("全部 ${iqCount + audioCount}", filter == KindFilter.ALL) {
+                        Chip(tr("全部 {n}", "n" to (iqCount + audioCount)), filter == KindFilter.ALL) {
                             filter = KindFilter.ALL
                         }
                         Chip("IQ $iqCount", filter == KindFilter.IQ) { filter = KindFilter.IQ }
-                        Chip("音频 $audioCount", filter == KindFilter.AUDIO) {
+                        Chip(tr("音频 {n}", "n" to audioCount), filter == KindFilter.AUDIO) {
                             filter = KindFilter.AUDIO
                         }
                     }
@@ -331,8 +332,8 @@ fun RecordingListSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (loading) "读取中…"
-                            else "共 ${visible.size} 个文件 · ${RecordingFiles.formatSize(totalBytes)}",
+                            if (loading) tr("读取中…")
+                            else tr("共 {n} 个文件 · {size}", "n" to visible.size, "size" to RecordingFiles.formatSize(totalBytes)),
                             style = t.caption,
                             color = c.textTertiary
                         )
@@ -345,7 +346,7 @@ fun RecordingListSheet(
                         ) {
                             Icon(
                                 Icons.Default.FolderOpen,
-                                contentDescription = "更换保存位置",
+                                contentDescription = tr("更换保存位置"),
                                 tint = c.textSecondary,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -364,14 +365,14 @@ fun RecordingListSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                "分享需音频文件读取权限",
+                                tr("分享需音频文件读取权限"),
                                 style = BannerText,
                                 color = c.textPrimary,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(onClick = {
                                 runCatching { permLauncher.launch(RecordingFiles.audioReadPermission()) }
-                            }) { Text("授权", style = t.label, color = c.accentPrimary) }
+                            }) { Text(tr("授权"), style = t.label, color = c.accentPrimary) }
                         }
                     }
 
@@ -382,13 +383,13 @@ fun RecordingListSheet(
                                 .fillMaxWidth()
                                 .weight(1f),
                             contentAlignment = Alignment.Center
-                        ) { Text("读取中…", style = t.body, color = c.textTertiary) }
+                        ) { Text(tr("读取中…"), style = t.body, color = c.textTertiary) }
 
                         visible.isEmpty() -> EmptyState(
                             modifier = Modifier.weight(1f),
                             hasAny = rows.isNotEmpty(),
                             otherKindCount = if (filter == KindFilter.AUDIO) iqCount else audioCount,
-                            otherKindLabel = if (filter == KindFilter.AUDIO) "IQ" else "音频",
+                            otherKindLabel = if (filter == KindFilter.AUDIO) "IQ" else tr("音频"),
                             onPickLocation = { runCatching { locationPicker.launch(null) } }
                         )
 
@@ -402,7 +403,7 @@ fun RecordingListSheet(
                                 item(key = "h:${g.name}") {
                                     GroupHeader(
                                         title = g.name,
-                                        count = "${g.rows.size} 个 · ${RecordingFiles.formatSize(g.bytes)}",
+                                        count = tr("{n} 个 · {size}", "n" to g.rows.size, "size" to RecordingFiles.formatSize(g.bytes)),
                                         expanded = collapsed[g.name] != true,
                                         onToggle = { collapsed[g.name] = collapsed[g.name] != true },
                                         // 目录不能删（只能"更改保存位置"），所以这里没有 ⋮
@@ -443,7 +444,7 @@ fun RecordingListSheet(
                                                 menuFor = null
                                                 pendingMove = row.file
                                                 runCatching { mover.launch(null) }
-                                                    .onFailure { snack.show("无法打开目录选择器：${it.message}") }
+                                                    .onFailure { snack.show(tr("无法打开目录选择器：{err}", "err" to it.message)) }
                                             },
                                             onRename = {
                                                 menuFor = null
@@ -466,15 +467,15 @@ fun RecordingListSheet(
                                                         }
                                                         busy = null
                                                         if (entry == null) {
-                                                            snack.show("删除失败，文件未改动")
+                                                            snack.show(tr("删除失败，文件未改动"))
                                                         } else {
                                                             trash = entry
                                                             reload++
                                                             onChanged()
                                                             // 撤销就走回收站那条路：把名字改回去，不重录不重拷
                                                             snack.show(
-                                                                "已删除 ${row.file.name}",
-                                                                actionLabel = "撤销"
+                                                                tr("已删除 {name}", "name" to row.file.name),
+                                                                actionLabel = tr("撤销")
                                                             ) {
                                                                 trash = null
                                                                 scope.launch {
@@ -482,13 +483,13 @@ fun RecordingListSheet(
                                                                         RecordingFiles.restore(ctx, entry)
                                                                     }
                                                                     if (ok) {
-                                                                        snack.show("已恢复")
+                                                                        snack.show(tr("已恢复"))
                                                                         highlight = row.file.name
                                                                         highlightBack = true
                                                                         reload++
                                                                         onChanged()
                                                                     } else {
-                                                                        snack.show("恢复失败，原位置已有同名文件")
+                                                                        snack.show(tr("恢复失败，原位置已有同名文件"))
                                                                     }
                                                                 }
                                                             }
@@ -515,11 +516,11 @@ fun RecordingListSheet(
     duplicate?.let { (f, dest) ->
         AlertDialog(
             onDismissRequest = { duplicate = null },
-            title = { Text("目标已有同名文件") },
+            title = { Text(tr("目标已有同名文件")) },
             text = {
                 Text(
-                    "${RecordStorage.label(ctx, dest)} 里已经有一个 ${f.name}。\n" +
-                        "是否以新文件名移动？",
+                    tr("{label} 里已经有一个 {name}。\n", "label" to RecordStorage.label(ctx, dest), "name" to f.name) +
+                        tr("是否以新文件名移动？"),
                     style = SdrTheme.type.body
                 )
             },
@@ -534,10 +535,10 @@ fun RecordingListSheet(
                         busy = null
                         moveTo(f, dest, newName)
                     }
-                }) { Text("重命名后移动", color = c.accentPrimary) }
+                }) { Text(tr("重命名后移动"), color = c.accentPrimary) }
             },
             dismissButton = {
-                TextButton(onClick = { duplicate = null }) { Text("取消", color = c.textSecondary) }
+                TextButton(onClick = { duplicate = null }) { Text(tr("取消"), color = c.textSecondary) }
             }
         )
     }
@@ -548,11 +549,11 @@ fun RecordingListSheet(
         var err by remember(f.location) { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { pendingRename = null },
-            title = { Text("重命名") },
+            title = { Text(tr("重命名")) },
             text = {
                 Column {
                     Text(
-                        "同名参数文件同步改名，不影响发射",
+                        tr("同名参数文件同步改名，不影响发射"),
                         style = SdrTheme.type.hint,
                         color = c.textHint
                     )
@@ -562,7 +563,7 @@ fun RecordingListSheet(
                         onValueChange = { text = it; err = null },
                         singleLine = true,
                         isError = err != null,
-                        label = { Text("文件名（扩展名自动保留）") }
+                        label = { Text(tr("文件名（扩展名自动保留）")) }
                     )
                     err?.let {
                         Spacer(Modifier.height(4.dp))
@@ -580,23 +581,23 @@ fun RecordingListSheet(
                             is RenameOutcome.Error -> err = r.message
                             is RenameOutcome.Ok -> {
                                 pendingRename = null
-                                snack.show("已重命名为 ${r.name}")
+                                snack.show(tr("已重命名为 {name}", "name" to r.name))
                                 reload++
                                 onChanged()
                             }
                             is RenameOutcome.SidecarLost -> {
                                 pendingRename = null
-                                snack.show("已改名，但参数文件没跟上")
+                                snack.show(tr("已改名，但参数文件没跟上"))
                                 reload++
                                 onChanged()
                             }
                         }
                     }
-                }) { Text("确定", color = c.accentPrimary) }
+                }) { Text(tr("确定"), color = c.accentPrimary) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingRename = null }) {
-                    Text("取消", color = c.textSecondary)
+                    Text(tr("取消"), color = c.textSecondary)
                 }
             }
         )
@@ -609,24 +610,24 @@ fun RecordingListSheet(
             title = { Text(row.file.name, style = SdrTheme.type.bodyMedium, maxLines = 2) },
             text = {
                 Column {
-                    DetailLine("路径", row.file.location)
-                    DetailLine("类型", if (row.file.kind == Kind.IQ) "IQ 基带" else "通道音频")
+                    DetailLine(tr("路径"), row.file.location)
+                    DetailLine(tr("类型"), if (row.file.kind == Kind.IQ) tr("IQ 基带") else tr("通道音频"))
                     DetailLine("MIME", row.file.mime)
-                    DetailLine("大小", RecordingFiles.formatSize(row.file.sizeBytes))
+                    DetailLine(tr("大小"), RecordingFiles.formatSize(row.file.sizeBytes))
                     DetailLine(
-                        "修改时间",
-                        RecordingFiles.formatTime(row.file.modified).ifEmpty { "未知" }
+                        tr("修改时间"),
+                        RecordingFiles.formatTime(row.file.modified).ifEmpty { tr("未知") }
                     )
                     DetailLine(
-                        "录制频率",
+                        tr("录制频率"),
                         row.freqHz?.let { String.format(java.util.Locale.US, "%.3f MHz", it / 1e6) }
-                            ?: "无"
+                            ?: tr("无")
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = { detailOf = null }) {
-                    Text("关闭", color = c.accentPrimary)
+                    Text(tr("关闭"), color = c.accentPrimary)
                 }
             }
         )
@@ -636,11 +637,11 @@ fun RecordingListSheet(
     pendingDelete?.let { f ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除文件") },
+            title = { Text(tr("删除文件")) },
             text = {
                 Text(
-                    "确定删除 ${f.name}？（${RecordingFiles.formatSize(f.sizeBytes)}）\n" +
-                        "该文件位于其它目录，删除后不可恢复。",
+                    tr("确定删除 {name}？（{size}）\n", "name" to f.name, "size" to RecordingFiles.formatSize(f.sizeBytes)) +
+                        tr("该文件位于其它目录，删除后不可恢复。"),
                     style = SdrTheme.type.body
                 )
             },
@@ -651,17 +652,17 @@ fun RecordingListSheet(
                         busy = f.location
                         val ok = withContext(Dispatchers.IO) { RecordingFiles.delete(ctx, f) }
                         busy = null
-                        snack.show(if (ok) "已删除 ${f.name}" else "删除失败：${f.name}")
+                        snack.show(if (ok) tr("已删除 {name}", "name" to f.name) else tr("删除失败：{name}", "name" to f.name))
                         if (ok) {
                             reload++
                             onChanged()
                         }
                     }
-                }) { Text("删除", color = c.danger) }
+                }) { Text(tr("删除"), color = c.danger) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingDelete = null }) {
-                    Text("取消", color = c.textSecondary)
+                    Text(tr("取消"), color = c.textSecondary)
                 }
             }
         )
@@ -751,7 +752,7 @@ private fun FileRow(
                 )
                 Spacer(Modifier.height(2.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TypeTag(if (isIq) "IQ" else "音频", isIq)
+                    TypeTag(if (isIq) "IQ" else tr("音频"), isIq)
                     Text(
                         metaText(row),
                         style = t.caption,
@@ -774,7 +775,7 @@ private fun FileRow(
                     ) {
                         Icon(
                             Icons.Default.MoreVert,
-                            contentDescription = "更多操作",
+                            contentDescription = tr("更多操作"),
                             tint = c.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
@@ -786,15 +787,15 @@ private fun FileRow(
                             .width(200.dp)
                             .background(c.bgOverlay)
                     ) {
-                        PanelMenuItem("分享", Icons.Default.Share, null, onShare)
+                        PanelMenuItem(tr("分享"), Icons.Default.Share, null, onShare)
                         if (!selectMode) {
-                            PanelMenuItem("移动到…", Icons.AutoMirrored.Filled.DriveFileMove, null, onMove)
-                            PanelMenuItem("重命名", Icons.Default.Edit, null, onRename)
+                            PanelMenuItem(tr("移动到…"), Icons.AutoMirrored.Filled.DriveFileMove, null, onMove)
+                            PanelMenuItem(tr("重命名"), Icons.Default.Edit, null, onRename)
                         }
-                        PanelMenuItem("详情", Icons.Default.Info, null, onDetail)
+                        PanelMenuItem(tr("详情"), Icons.Default.Info, null, onDetail)
                         if (!selectMode) {
                             HorizontalDivider(color = c.borderSubtle)
-                            PanelMenuItem("删除", Icons.Default.Delete, c.danger, onDelete)
+                            PanelMenuItem(tr("删除"), Icons.Default.Delete, c.danger, onDelete)
                         }
                     }
                 }
@@ -880,7 +881,7 @@ private fun EmptyState(
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                if (hasAny) "该筛选条件下无文件" else "暂无录制文件",
+                if (hasAny) tr("该筛选条件下无文件") else tr("暂无录制文件"),
                 style = t.body,
                 color = c.textSecondary
             )
@@ -890,19 +891,19 @@ private fun EmptyState(
                 // 用户刚被过滤掉的文件吓过一次，这里要把数字直接给出来
                 if (hasAny) {
                     if (otherKindCount > 0 && otherKindLabel.isNotEmpty()) {
-                        "「$otherKindLabel」中另有 $otherKindCount 个"
+                        tr("「{label}」中另有 {n} 个", "label" to otherKindLabel, "n" to otherKindCount)
                     } else {
-                        "尝试其它筛选条件"
+                        tr("尝试其它筛选条件")
                     }
                 } else {
-                    "在「录制」中开始 IQ 或音频录制"
+                    tr("在「录制」中开始 IQ 或音频录制")
                 },
                 style = t.hint,
                 color = c.textHint
             )
             Spacer(Modifier.height(8.dp))
             TextButton(onClick = onPickLocation) {
-                Text("选择保存位置", style = t.label, color = c.accentPrimary)
+                Text(tr("选择保存位置"), style = t.label, color = c.accentPrimary)
             }
         }
     }

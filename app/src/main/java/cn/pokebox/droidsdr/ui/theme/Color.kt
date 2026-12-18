@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.ui.theme
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
@@ -202,9 +204,11 @@ val DefaultChartColors = ChartColors()
  * 所以 Viridis（亮度单调）必须在选择器里以同等地位提供，并带一行说明。
  * 由于 UI chrome 全部使用固定色、不依赖色图，选错色图不会导致功能失效。
  */
-enum class ColormapStyle(val id: String, val label: String, val hint: String) {
+enum class ColormapStyle(val id: String, val label: String, val hintKey: String) {
     Turbo("turbo", "Turbo", "通用 · 亮度非线性"),
     Viridis("viridis", "Viridis", "亮度单调 · 色盲友好"),
     GrayScale("gray", "GrayScale", "户外强光"),
-    DeepCold("deep_cold", "Deep Cold", "夜间低饱和")
+    DeepCold("deep_cold", "Deep Cold", "夜间低饱和");
+
+    val hint: String get() = tr(hintKey)
 }

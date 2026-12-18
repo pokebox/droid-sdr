@@ -27,6 +27,7 @@ import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.sstv.SstvRoute
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
+import cn.pokebox.droidsdr.core.i18n.tr
 
 /**
  * 链路看板：所有通道和消费者同屏显示，只读。
@@ -51,23 +52,23 @@ fun ChannelPanel(
     ) {
         ChannelCard(
             title = "IQ",
-            subtitle = "原始全带宽",
+            subtitle = tr("原始全带宽"),
             enabled = state.connection == ConnectionState.Connected
         ) {
-            ConsumerRow("解调", "→ 全部通道", active = true)
+            ConsumerRow(tr("解调"), tr("→ 全部通道"), active = true)
             ConsumerRow(
-                "IQ 录制",
+                tr("IQ 录制"),
                 if (state.recording.active) {
                     val mb = state.recording.frames * 4L / (1024 * 1024)
                     "${state.recording.fileName} · $mb MB"
                 } else {
-                    "未录制"
+                    tr("未录制")
                 },
                 active = state.recording.active
             )
             ConsumerRow(
                 "ADS-B",
-                if (state.adsbMode) "解码中" else "未启用",
+                if (state.adsbMode) tr("解码中") else tr("未启用"),
                 active = state.adsbMode
             )
         }
@@ -75,26 +76,26 @@ fun ChannelPanel(
         state.vfos.forEach { v ->
             val selected = v.id == state.selectedVfo?.id
             ChannelCard(
-                title = "通道 ${v.id}",
+                title = tr("通道 {id}", "id" to v.id),
                 subtitle = "${"%.3f".format(v.freqHz / 1e6)} ${v.mode.label}",
                 highlight = selected
             ) {
                 ConsumerRow(
-                    "扬声器",
-                    if (v.muted) "静音" else "${(v.volume * 100).toInt()}%",
+                    tr("扬声器"),
+                    if (v.muted) tr("静音") else "${(v.volume * 100).toInt()}%",
                     active = !v.muted
                 )
                 ConsumerRow(
-                    "录音",
-                    if (v.recording) "录制中" else "未录制",
+                    tr("录音"),
+                    if (v.recording) tr("录制中") else tr("未录制"),
                     active = v.recording
                 )
                 ConsumerRow(
                     "SSTV",
                     when {
-                        sstv.rxRunning && sstv.txRoute == SstvRoute.SDR && selected -> "解码中"
-                        sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND -> "麦克风输入"
-                        else -> "未监听"
+                        sstv.rxRunning && sstv.txRoute == SstvRoute.SDR && selected -> tr("解码中")
+                        sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND -> tr("麦克风输入")
+                        else -> tr("未监听")
                     },
                     active = sstv.rxRunning && sstv.txRoute == SstvRoute.SDR && selected
                 )
@@ -102,12 +103,12 @@ fun ChannelPanel(
         }
 
         ChannelCard(
-            title = "麦克风",
-            subtitle = if (sstv.micRate > 0) "${sstv.micRate / 1000}k" else "空闲"
+            title = tr("麦克风"),
+            subtitle = if (sstv.micRate > 0) "${sstv.micRate / 1000}k" else tr("空闲")
         ) {
             ConsumerRow(
                 "SSTV",
-                if (sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND) "解码中" else "未监听",
+                if (sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND) tr("解码中") else tr("未监听"),
                 active = sstv.rxRunning && sstv.txRoute == SstvRoute.SOUND
             )
         }

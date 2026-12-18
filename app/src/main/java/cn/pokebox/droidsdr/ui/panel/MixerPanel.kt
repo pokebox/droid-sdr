@@ -68,6 +68,8 @@ import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
+import cn.pokebox.droidsdr.core.i18n.trn
 
 /** 电平表的分段门限，与通道面板那条横向电平条保持一致。 */
 private const val MIXER_YELLOW_DB = -18f
@@ -171,10 +173,10 @@ fun MixerScreen(
                     .padding(start = 16.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("调音台", style = t.title, color = c.textPrimary)
+                Text(tr("调音台"), style = t.title, color = c.textPrimary)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "${state.vfos.size} 个通道 · 只影响输出，录制不受限",
+                    tr("{n} 个通道 · 只影响输出，录制不受限", "n" to state.vfos.size),
                     style = t.caption,
                     color = c.textHint
                 )
@@ -182,7 +184,7 @@ fun MixerScreen(
                 IconButton(onClick = onClose) {
                     Icon(
                         Icons.Default.Close,
-                        contentDescription = "关闭调音台",
+                        contentDescription = tr("关闭调音台"),
                         tint = c.textSecondary,
                         modifier = Modifier.size(22.dp)
                     )
@@ -199,7 +201,7 @@ fun MixerScreen(
             ) {
                 if (state.vfos.isEmpty()) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        Text("还没有通道", style = t.body, color = c.textHint)
+                        Text(tr("还没有通道"), style = t.body, color = c.textHint)
                     }
                 } else {
                     LazyRow(
@@ -390,7 +392,7 @@ private fun MixerStrip(
             ) {
                 Icon(
                     if (vfo.muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    contentDescription = if (vfo.muted) "取消静音" else "静音",
+                    contentDescription = if (vfo.muted) tr("取消静音") else trn("静音", "mute"),
                     tint = if (vfo.muted) c.danger else c.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
@@ -418,7 +420,7 @@ private fun MixerStrip(
             ) {
                 Icon(
                     if (recording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                    contentDescription = if (recording) "停止录制" else "开始录制",
+                    contentDescription = if (recording) tr("停止录制") else tr("开始录制"),
                     tint = if (recording) c.danger else c.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
@@ -473,19 +475,19 @@ private fun MasterStrip(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("总音量", style = t.sectionHeader, color = c.accentPrimary)
+            Text(tr("总音量"), style = t.sectionHeader, color = c.accentPrimary)
             Spacer(Modifier.width(4.dp))
             Text("MIX", style = t.caption, color = c.textSecondary)
         }
         Text(
-            "系统媒体音量",
+            tr("系统媒体音量"),
             style = t.caption,
             color = c.textHint,
             maxLines = 1,
             textAlign = TextAlign.Center
         )
         Text(
-            if (muted) "静音 ${(frac * 100f).roundToInt()}%"
+            if (muted) tr("静音 {p}%", "p" to (frac * 100f).roundToInt())
             else "${(frac * 100f).roundToInt()}%",
             style = t.caption,
             color = if (muted) c.danger else c.textSecondary,
@@ -572,7 +574,7 @@ private fun MasterStrip(
             ) {
                 Icon(
                     if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
-                    contentDescription = if (muted) "恢复音量" else "静音",
+                    contentDescription = if (muted) tr("恢复音量") else trn("静音", "mute"),
                     tint = if (muted) c.danger else c.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )
@@ -583,7 +585,7 @@ private fun MasterStrip(
             ) {
                 Icon(
                     if (recording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
-                    contentDescription = if (recording) "停止内录" else "开始内录",
+                    contentDescription = if (recording) tr("停止内录") else tr("开始内录"),
                     tint = if (recording) c.danger else c.textSecondary,
                     modifier = Modifier.size(18.dp)
                 )

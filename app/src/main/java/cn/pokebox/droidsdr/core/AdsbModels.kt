@@ -1,5 +1,7 @@
 package cn.pokebox.droidsdr.core
 
+import cn.pokebox.droidsdr.core.i18n.tr
+
 /**
  * ADS-B 的数据模型。
  *
@@ -176,7 +178,7 @@ data class Aircraft(
     val kindLabel: String
         get() = EmitterCategory.kind(emitterCat)
             ?: AircraftTypes.kindOf(typeCode)
-            ?: "未识别"
+            ?: tr("未识别")
 
     /**
      * 信号强度的显示文案。
@@ -185,7 +187,7 @@ data class Aircraft(
      * 同时给出峰值——只看当前值不知道这台机最强时有多强，只看峰值又看不出正在变远。
      */
     val signalLabel: String
-        get() = "%.0f dBFS（峰值 %.0f）".format(rssiDb, rssiPeakDb)
+        get() = tr("{cur} dBFS（峰值 {peak}）", "cur" to "%.0f".format(rssiDb), "peak" to "%.0f".format(rssiPeakDb))
 
     /**
      * 丢失信号后的不透明度：10 s 内保持 1，之后线性降到 60 s 时的 0。

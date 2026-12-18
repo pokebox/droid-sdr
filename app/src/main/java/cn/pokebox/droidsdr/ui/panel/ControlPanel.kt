@@ -157,6 +157,8 @@ import kotlin.math.ln
 import kotlin.math.min
 import kotlin.math.round
 import kotlin.math.roundToInt
+import cn.pokebox.droidsdr.core.i18n.tr
+import cn.pokebox.droidsdr.core.i18n.trn
 
 /**
  * 大字号频率读数 + 步进 + 直接输入。
@@ -212,7 +214,7 @@ fun FrequencyHeader(
                     .clip(RoundedCornerShape(6.dp))
                     .clickable(
                         enabled = editable,
-                        onClickLabel = if (editable) "输入频率" else "没有可调的通道"
+                        onClickLabel = if (editable) tr("输入频率") else tr("没有可调的通道")
                     ) { editing = true }
                     .padding(horizontal = 2.dp, vertical = 1.dp)
             ) {
@@ -250,11 +252,11 @@ fun FrequencyHeader(
             }
             Text(
                 text = if (adsbMode) {
-                    "全带宽 ${FreqFormat.bandwidth(state.sampleRateHz)} · ADS-B 解调中 · 音频通道已暂停"
+                    tr("全带宽 {bw} · ADS-B 解调中 · 音频通道已暂停", "bw" to FreqFormat.bandwidth(state.sampleRateHz))
                 } else {
                     buildString {
-                        append("带宽 ").append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
-                        append(" · 跨度 ").append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
+                        append(tr("带宽 ")).append(vfo?.let { FreqFormat.bandwidth(it.bandwidthHz) } ?: "—")
+                        append(tr(" · 跨度 ")).append(FreqFormat.bandwidth(state.view.spanHz.toInt()))
                         append(" · ").append(FreqFormat.sampleRate(state.sampleRateHz))
                     }
                 },
@@ -275,7 +277,7 @@ fun FrequencyHeader(
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(Modifier.width(4.dp))
-                Text("退出 ADS-B", style = t.caption, color = c.textSecondary)
+                Text(tr("退出 ADS-B"), style = t.caption, color = c.textSecondary)
             }
         } else {
             // 下面这一排都在"写当前通道"：没有可调通道时一律置灰。
@@ -302,7 +304,7 @@ fun FrequencyHeader(
         }
         AlertDialog(
             onDismissRequest = { editing = false },
-            title = { Text("输入频率") },
+            title = { Text(tr("输入频率")) },
             text = {
                 Column {
                     OutlinedTextField(
@@ -316,7 +318,7 @@ fun FrequencyHeader(
                         keyboardActions = KeyboardActions(onDone = { commit() })
                     )
                     Text(
-                        "回车或「跳转」生效；支持单位后缀（145.5 MHz、433920 kHz）。",
+                        tr("回车或「跳转」生效；支持单位后缀（145.5 MHz、433920 kHz）。"),
                         style = t.hint,
                         color = c.textHint,
                         modifier = Modifier.padding(top = 8.dp)
@@ -325,9 +327,9 @@ fun FrequencyHeader(
             },
             confirmButton = {
                 // 通道可能在对话框开着的时候被锁定/移除，这时不能让它看起来能点
-                TextButton(onClick = commit, enabled = editable) { Text("跳转") }
+                TextButton(onClick = commit, enabled = editable) { Text(tr("跳转")) }
             },
-            dismissButton = { TextButton(onClick = { editing = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { editing = false }) { Text(tr("取消")) } }
         )
     }
 }
@@ -427,7 +429,7 @@ fun VfoStrip(
             // ADS-B 占满整个 2 MSPS 带宽，通道的调谐点都在带外，留着 chip 只会让人以为
             // "还能听"。这里直接换成一句说明，退出 ADS-B 后通道原样回来。
             Text(
-                text = "ADS-B 占用 1089–1091 MHz 全带宽，音频通道已暂停",
+                text = tr("ADS-B 占用 1089–1091 MHz 全带宽，音频通道已暂停"),
                 style = t.caption,
                 color = c.textHint,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp)
@@ -453,7 +455,7 @@ fun VfoStrip(
         ) {
             Icon(
                 Icons.Default.Add,
-                contentDescription = "新增 VFO",
+                contentDescription = tr("新增 VFO"),
                 tint = if (state.vfos.size < SdrController.MAX_VFOS) c.textSecondary else c.textDisabled,
                 modifier = Modifier.size(18.dp)
             )
@@ -471,14 +473,14 @@ fun VfoStrip(
                     },
                     RoundedCornerShape(6.dp)
                 )
-                .clickable(onClickLabel = "通道分组") { showGroups = true }
+                .clickable(onClickLabel = tr("通道分组")) { showGroups = true }
                 .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = tempGroup?.group?.name
                     ?: groupsState.groups.firstOrNull { it.id == matchedGroupId }?.name
-                    ?: "分组",
+                    ?: tr("分组"),
                 style = t.caption,
                 color = if (matchedGroupId != null || tempGroup != null) c.accentPrimary else c.textSecondary,
                 fontSize = 11.sp,
@@ -512,7 +514,7 @@ fun VfoStrip(
 
 /** 覆盖保存时沿用原分组名（弹层没有单独的改名输入）。 */
 private fun currentName(state: SdrController.ChannelGroupsState, id: String): String =
-    state.groups.firstOrNull { it.id == id }?.name ?: "分组"
+    state.groups.firstOrNull { it.id == id }?.name ?: tr("分组")
 
 @Composable
 private fun VfoChip(
@@ -579,14 +581,14 @@ private fun VfoChip(
             if (vfo.muted) {
                 Icon(
                     Icons.Default.VolumeOff,
-                    contentDescription = "已静音",
+                    contentDescription = tr("已静音"),
                     tint = c.textDisabled,
                     modifier = Modifier.size(14.dp)
                 )
             } else {
                 Icon(
                     Icons.Default.VolumeUp,
-                    contentDescription = "未静音",
+                    contentDescription = tr("未静音"),
                     tint = speakerTint(if (rfSqClosed) -140f else liveDb),
                     modifier = Modifier.size(14.dp)
                 )
@@ -604,14 +606,14 @@ private fun VfoChip(
             if (selected) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = "删除",
+                    contentDescription = tr("删除"),
                     tint = c.textTertiary,
                     modifier = Modifier.size(13.dp)
                 )
             } else {
                 Icon(
                     Icons.Default.Lock,
-                    contentDescription = "未选中（锁定）",
+                    contentDescription = tr("未选中（锁定）"),
                     tint = c.textHint,
                     modifier = Modifier.size(13.dp)
                 )
@@ -651,7 +653,7 @@ fun VfoPanel(
 ) {
     val vfo = state.selectedVfo
     if (vfo == null) {
-        EmptyHint("未连接。菜单 → 设备 → 连接。")
+        EmptyHint(tr("未连接。菜单 → 设备 → 连接。"))
         return
     }
 
@@ -664,7 +666,7 @@ fun VfoPanel(
         if (supportsTx(vfo.mode) && state.source.canTransmit && state.txEnabled) {
             TxSectionVfo(state, controller)
         }
-        PanelSection("解调模式") {
+        PanelSection(tr("解调模式")) {
             // 频段表自动选模式：用 NFM 去听 200kHz 宽的调频广播只会听到噪声，
             // 这类"听不到"经常被误判成频率不对，所以给个开关让它自动对齐。
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -675,17 +677,17 @@ fun VfoPanel(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("按频段自动选模式", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(tr("按频段自动选模式"), color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
                     // 有推荐就一并说清用哪个模式；没有推荐就只报频段，不额外解释。
                     val recMode = BandPlan.modeFor(vfo.freqHz)
                     val bandName = BandPlan.nameFor(vfo.freqHz)
                     Text(
                         when {
                             bandName != null && recMode != null ->
-                                "$bandName 频段 · 推荐 ${recMode.label}"
-                            bandName != null -> "$bandName 频段"
-                            recMode != null -> "推荐 ${recMode.label}"
-                            else -> "当前频段无推荐"
+                                tr("{band} 频段 · 推荐 {mode}", "band" to bandName, "mode" to recMode.label)
+                            bandName != null -> tr("{band} 频段", "band" to bandName)
+                            recMode != null -> tr("推荐 {mode}", "mode" to recMode.label)
+                            else -> tr("当前频段无推荐")
                         },
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
@@ -698,31 +700,31 @@ fun VfoPanel(
             if (!supportsTx(vfo.mode)) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "USB/LSB/CW/RAW 仅接收。",
+                    tr("USB/LSB/CW/RAW 仅接收。"),
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.textHint
                 )
             } else if (!state.source.canTransmit) {
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "${state.source.kind.displayName} 仅接收，无发射链路。",
+                    tr("{name} 仅接收，无发射链路。", "name" to state.source.kind.displayName),
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.textHint
                 )
             }
         }
-        PanelSection("带宽") {
+        PanelSection(tr("带宽")) {
             val minBw = vfo.mode.minBw
             val maxBw = vfo.mode.maxBw
             ValueSlider(
-                title = "带宽",
+                title = tr("带宽"),
                 value = vfo.bandwidthHz.toFloat(),
                 range = minBw.toFloat()..maxBw.toFloat(),
                 step = bandwidthStep(vfo.mode),
                 label = FreqFormat.bandwidth(vfo.bandwidthHz),
                 enabled = minBw != maxBw,
-                disabledHint = "RAW 固定 48 kHz（跟随采样率）",
-                hint = "${FreqFormat.bandwidth(minBw)} – ${FreqFormat.bandwidth(maxBw)} · 可调范围",
+                disabledHint = tr("RAW 固定 48 kHz（跟随采样率）"),
+                hint = tr("{min} – {max} · 可调范围", "min" to FreqFormat.bandwidth(minBw), "max" to FreqFormat.bandwidth(maxBw)),
                 onChange = { controller.setVfoBandwidth(vfo.id, it.roundToInt()) }
             )
             // 带宽到顶时通道滤波器会把邻台一起放进来（WFM 250k 时通道 ±122.5k，
@@ -730,16 +732,16 @@ fun VfoPanel(
             if (maxBw > minBw && vfo.bandwidthHz >= maxBw * 95 / 100) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "接近模式上限，邻道将并入解调；可收窄带宽。",
+                    tr("接近模式上限，邻道将并入解调；可收窄带宽。"),
                     style = SdrTheme.type.hint,
                     color = SdrTheme.colors.warning
                 )
             }
         }
 
-        PanelSection("音量") {
+        PanelSection(tr("音量")) {
             ValueSlider(
-                title = "音量",
+                title = tr("音量"),
                 value = vfo.volume,
                 range = 0f..1f,
                 label = "${(vfo.volume * 100).toInt()}%",
@@ -749,9 +751,9 @@ fun VfoPanel(
             // 两条电平：通道电平看"解调出多强"（静音时也在动），输出电平看"实际多响"。
             // 两条都走快档（25fps），并排放着才不会一条在动、一条像卡住。
             Spacer(Modifier.height(8.dp))
-            LiveLevelBar("通道电平", controller.rawLevels, vfo.id, vfo.rawLevelDb, muted = false)
+            LiveLevelBar(tr("通道电平"), controller.rawLevels, vfo.id, vfo.rawLevelDb, muted = false)
             Spacer(Modifier.height(6.dp))
-            LiveLevelBar("输出电平", controller.levels, vfo.id, vfo.levelDb, muted = vfo.muted)
+            LiveLevelBar(tr("输出电平"), controller.levels, vfo.id, vfo.levelDb, muted = vfo.muted)
             // 静音 ≠ 静噪：静音只关扬声器，解调与录制照常，所以能"静音 + 后台录音"
             // 整行可点：开关本体在手机上太小，手指容易点到旁边的文字上
             Row(
@@ -768,14 +770,14 @@ fun VfoPanel(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text(
-                        if (vfo.muted) "已静音（不影响录制）" else "静音",
+                        if (vfo.muted) tr("已静音（不影响录制）") else tr("静音"),
                         color = SdrTheme.colors.textPrimary,
                         style = SdrTheme.type.body
                     )
                     Text(
                         // 260dp 宽的左栏只放得下两行：原文 23 字会折到第三行，
                         // 而开关行的行高按两行给，第三行直接被裁掉
-                        "仅停扬声器，录制继续",
+                        tr("仅停扬声器，录制继续"),
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint,
                         maxLines = 2,
@@ -803,9 +805,9 @@ fun VfoPanel(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("输出延迟", color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
+                    Text(tr("输出延迟"), color = SdrTheme.colors.textPrimary, style = SdrTheme.type.body)
                     Text(
-                        if (delayOn) "${delayLabel(vfo.delayMs)} · 仅延迟扬声器，录音不受影响" else "关闭",
+                        if (delayOn) tr("{delay} · 仅延迟扬声器，录音不受影响", "delay" to delayLabel(vfo.delayMs)) else trn("关闭", "off"),
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )
@@ -815,12 +817,12 @@ fun VfoPanel(
                 // 10ms~20s 跨三个数量级，必须用对数滑条，线性的话前 1% 就占掉一半行程。
                 // 对数映射下 step=0 保持连续：量化会破坏对数的"每格都是固定比例"性质。
                 ValueSlider(
-                    title = "输出延迟",
+                    title = tr("输出延迟"),
                     value = delayToSlider(vfo.delayMs),
                     range = 0f..1f,
                     label = delayLabel(vfo.delayMs),
                     step = 0f,
-                    hint = "仅延迟扬声器，录音不受影响",
+                    hint = tr("仅延迟扬声器，录音不受影响"),
                     onChange = { controller.setVfoDelay(vfo.id, sliderToDelay(it)) }
                 )
             }
@@ -830,7 +832,7 @@ fun VfoPanel(
         val sqMode = vfo.squelchMode
         val sqAllowed = vfo.mode != DemodMode.CW && vfo.mode != DemodMode.RAW
         if (sqAllowed) {
-            PanelSection("静噪") {
+            PanelSection(tr("静噪")) {
                 ChipScrollRow(
                     options = listOf(0, 1, 2, 3),
                     current = sqMode,
@@ -844,12 +846,12 @@ fun VfoPanel(
                     // 手机上最后几 dB 按不准，表现就是“拉到满也不静噪”。
                     // 判决逻辑与量纲不变，只把滑杆行程收到实际可用区间。
                     Text(
-                        "当前 ${FreqFormat.db(vfo.rfLevelDb)}",
+                        tr("当前 {db}", "db" to FreqFormat.db(vfo.rfLevelDb)),
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
                     )
                     ValueSlider(
-                        title = "门限",
+                        title = tr("门限"),
                         value = vfo.rfSquelchDb,
                         range = -60f..0f,
                         label = FreqFormat.db(vfo.rfSquelchDb),
@@ -871,11 +873,11 @@ fun VfoPanel(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         when {
-                            sqMode == 3 -> "仅解码：检测到 ${CtcssTones.label(vfo.ctcssDetected)}"
+                            sqMode == 3 -> tr("仅解码：检测到 {tone}", "tone" to CtcssTones.label(vfo.ctcssDetected))
                             vfo.ctcssDetected == vfo.ctcssTone ->
-                                "检测到 ${CtcssTones.label(vfo.ctcssDetected)}，已放行"
-                            vfo.ctcssDetected == CtcssTones.NONE -> "未检测到音调，已静音"
-                            else -> "检测到 ${CtcssTones.label(vfo.ctcssDetected)}，与所选不符"
+                                tr("检测到 {tone}，已放行", "tone" to CtcssTones.label(vfo.ctcssDetected))
+                            vfo.ctcssDetected == CtcssTones.NONE -> tr("未检测到音调，已静音")
+                            else -> tr("检测到 {tone}，与所选不符", "tone" to CtcssTones.label(vfo.ctcssDetected))
                         },
                         style = SdrTheme.type.hint,
                         color = SdrTheme.colors.textHint
@@ -886,10 +888,10 @@ fun VfoPanel(
         // IF 降噪：只对 NFM/WFM 开放。
         // NFM 可选预设（NOAA APT / Voice / Narrow Band），WFM 在 native 固定 Broadcast。
         if (vfo.mode == DemodMode.NFM || vfo.mode == DemodMode.WFM) {
-            PanelSection("IF 降噪") {
+            PanelSection(tr("IF 降噪")) {
                 ToggleRow(
                     "IF Noise Reduction",
-                    if (vfo.ifNrOn) "只放行最强谱线，压噪明显但会削掉弱分量" else "关",
+                    if (vfo.ifNrOn) tr("只放行最强谱线，压噪明显但会削掉弱分量") else tr("关"),
                     vfo.ifNrOn
                 ) { controller.setVfoIfNr(vfo.id, it, vfo.ifNrPreset) }
                 if (vfo.mode == DemodMode.NFM) {
@@ -897,7 +899,7 @@ fun VfoPanel(
                         options = IFNR_PRESETS.indices.toList(),
                         current = vfo.ifNrPreset,
                         labelOf = { IFNR_PRESETS[it] },
-                        hint = "预设分别对应 9 / 15 / 31 点滑窗。",
+                        hint = tr("预设分别对应 9 / 15 / 31 点滑窗。"),
                         onSelect = { controller.setVfoIfNr(vfo.id, vfo.ifNrOn, it) }
                     )
                 }
@@ -905,27 +907,27 @@ fun VfoPanel(
         }
         // ---- WFM 专属：立体声 / 低通 / 高通 / RDS ----
         if (vfo.mode == DemodMode.WFM) {
-            PanelSection("WFM 解码") {
+            PanelSection(tr("WFM 解码")) {
                 ToggleRow(
-                    "立体声",
-                    if (vfo.stereo) "19 kHz 导频 + 38 kHz 差信号" else "强制单声道；弱信号更干净",
+                    tr("立体声"),
+                    if (vfo.stereo) tr("19 kHz 导频 + 38 kHz 差信号") else tr("强制单声道；弱信号更干净"),
                     vfo.stereo
                 ) { controller.setVfoStereo(vfo.id, it) }
                 ToggleRow(
-                    "音频低通",
-                    if (vfo.lowPass) "解调后 15 kHz 低通，滤除导频与 RDS" else "关",
+                    tr("音频低通"),
+                    if (vfo.lowPass) tr("解调后 15 kHz 低通，滤除导频与 RDS") else tr("关"),
                     vfo.lowPass
                 ) { controller.setVfoLowPass(vfo.id, it) }
                 // 这一项以前是常开的，等于给所有广播强行加了 300 Hz 砖墙高通，
                 // 200 Hz 以下被削掉上百 dB —— "声音单薄、没低音"就是这么来的。
                 ToggleRow(
-                    "300 Hz 高通",
-                    if (vfo.highPass) "开启：低频衰减" else "关（音乐节目建议关闭）",
+                    tr("300 Hz 高通"),
+                    if (vfo.highPass) tr("开启：低频衰减") else tr("关（音乐节目建议关闭）"),
                     vfo.highPass
                 ) { controller.setVfoHighPass(vfo.id, it) }
                 ToggleRow(
-                    "RDS 解码",
-                    if (vfo.rds) "解析 57 kHz 副载波：台名与文本" else "关",
+                    tr("RDS 解码"),
+                    if (vfo.rds) tr("解析 57 kHz 副载波：台名与文本") else tr("关"),
                     vfo.rds
                 ) { controller.setVfoRds(vfo.id, it) }
 
@@ -934,7 +936,7 @@ fun VfoPanel(
                     Spacer(Modifier.height(8.dp))
                     when {
                         !r.any -> Text(
-                            "等待 RDS 组…（该台可能无 RDS 或信号不足）",
+                            tr("等待 RDS 组…（该台可能无 RDS 或信号不足）"),
                             style = SdrTheme.type.hint,
                             color = SdrTheme.colors.textHint
                         )
@@ -973,8 +975,8 @@ fun VfoPanel(
         if (vfo.mode.nfmLowPassEditable) {
             PanelSection("NFM") {
                 ToggleRow(
-                    "解调器低通",
-                    if (vfo.nfmLowPass) "3 kHz 低通" else "关闭：噪声增大，弱信号可懂度可能提升",
+                    tr("解调器低通"),
+                    if (vfo.nfmLowPass) tr("3 kHz 低通") else tr("关闭：噪声增大，弱信号可懂度可能提升"),
                     vfo.nfmLowPass
                 ) { controller.setVfoNfmLowPass(vfo.id, it) }
             }
@@ -984,41 +986,41 @@ fun VfoPanel(
             PanelSection("AGC") {
                 if (vfo.mode.carrierAgcEditable) {
                     ToggleRow(
-                        "载波 AGC",
-                        if (vfo.carrierAgc) "按载波电平；强弱台音量一致"
-                        else "按音频电平",
+                        tr("载波 AGC"),
+                        if (vfo.carrierAgc) tr("按载波电平；强弱台音量一致")
+                        else tr("按音频电平"),
                         vfo.carrierAgc
                     ) { controller.setVfoCarrierAgc(vfo.id, it) }
                     Spacer(Modifier.height(8.dp))
                 }
                 ValueSlider(
-                    title = "攻击时间",
+                    title = tr("攻击时间"),
                     value = vfo.agcAttackMs,
                     range = 1f..200f,
                     step = 1f,
                     label = "${vfo.agcAttackMs.toInt()} ms",
-                    hint = "强信号衰减速率；过小产生呼吸效应",
+                    hint = tr("强信号衰减速率；过小产生呼吸效应"),
                     onChange = { controller.setVfoAgcAttack(vfo.id, it) }
                 )
                 Spacer(Modifier.height(12.dp))
                 ValueSlider(
-                    title = "释放时间",
+                    title = tr("释放时间"),
                     value = vfo.agcDecayMs,
                     range = 1f..20f,
                     step = 1f,
                     label = "${vfo.agcDecayMs.toInt()} ms",
-                    hint = "弱信号恢复速率；过小放大底噪",
+                    hint = tr("弱信号恢复速率；过小放大底噪"),
                     onChange = { controller.setVfoAgcDecay(vfo.id, it) }
                 )
                 if (vfo.mode.cwToneEditable) {
                     Spacer(Modifier.height(12.dp))
                     ValueSlider(
-                        title = "侧音频率",
+                        title = tr("侧音频率"),
                         value = vfo.cwToneHz.toFloat(),
                         range = 250f..1250f,
                         step = 10f,
                         label = "${vfo.cwToneHz} Hz",
-                        hint = "CW 拍频；仅改变音调，不影响中心频率",
+                        hint = tr("CW 拍频；仅改变音调，不影响中心频率"),
                         onChange = { controller.setVfoCwTone(vfo.id, it.toInt()) }
                     )
                 }
@@ -1026,7 +1028,7 @@ fun VfoPanel(
         }
         // ---- 噪声抑制 + 通道颜色 ----
         // 放在解调参数之后、去加重之前：这两项对任何模式都成立，不属于某个解调器的私有参数。
-        PanelSection("噪声抑制") {
+        PanelSection(tr("噪声抑制")) {
             val c = SdrTheme.colors
             val t = SdrTheme.type
             Row(
@@ -1042,9 +1044,9 @@ fun VfoPanel(
                 )
                 Spacer(Modifier.width(10.dp))
                 Column {
-                    Text("脉冲噪声抑制", style = t.controlLabel, color = c.textPrimary)
+                    Text(tr("脉冲噪声抑制"), style = t.controlLabel, color = c.textPrimary)
                     Text(
-                        "抑制脉冲干扰（点火、开关电源）；对连续噪声无效",
+                        tr("抑制脉冲干扰（点火、开关电源）；对连续噪声无效"),
                         style = t.hint,
                         color = c.textHint
                     )
@@ -1053,18 +1055,18 @@ fun VfoPanel(
             if (vfo.noiseBlanker) {
                 Spacer(Modifier.height(10.dp))
                 ValueSlider(
-                    title = "强度",
+                    title = tr("强度"),
                     value = vfo.noiseBlankerLevel,
                     range = 1.5f..8f,
                     step = 0.1f,
                     label = String.format(java.util.Locale.US, "%.1f", vfo.noiseBlankerLevel),
-                    hint = "数值越小压缩越强；过强产生空洞感",
+                    hint = tr("数值越小压缩越强；过强产生空洞感"),
                     onChange = { controller.setVfoNoiseBlankerLevel(vfo.id, it) }
                 )
             }
         }
 
-        PanelSection("通道颜色") {
+        PanelSection(tr("通道颜色")) {
             // 这一节的闭包里拿不到外层便捷别名，显式取一次
             val cc = SdrTheme.colors
             val tt = SdrTheme.type
@@ -1089,14 +1091,14 @@ fun VfoPanel(
                 }
             }
             Text(
-                "应用于频谱标记、标签与本面板标题；再次点击恢复按槽位分配",
+                tr("应用于频谱标记、标签与本面板标题；再次点击恢复按槽位分配"),
                 style = tt.hint,
                 color = cc.textHint
             )
         }
 
         if (vfo.mode.deempAllowed) {
-            PanelSection("去加重") {
+            PanelSection(tr("去加重")) {
                 // 四档在 411dp 的手机上正好排满，再窄就要横向滚，用 LazyRow 兜住
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(DeempMode.entries) { m ->
@@ -1224,7 +1226,7 @@ private fun LevelBar(label: String, db: Float, muted: Boolean) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            if (muted) "静音" else meterText(db),
+            if (muted) tr("静音") else meterText(db),
             // 数值是这行的重点：11sp 等宽保持（62dp 列只装得下 11sp 的 59.4dp），
             // 亮度用满 primary 把它和左侧标签分开。
             style = SdrTheme.type.caption,
@@ -1390,12 +1392,12 @@ fun RecordPanel(
         )
         Spacer(Modifier.height(4.dp))
         CollapsibleSection(
-            title = "说明",
+            title = tr("说明"),
             summary = "",
             defaultExpanded = false
         ) {
             Text(
-                "文件体积与采样率成正比：2 MS/s ≈ 23 MB/分\n录制与收听并行，互不影响",
+                tr("文件体积与采样率成正比：2 MS/s ≈ 23 MB/分\n录制与收听并行，互不影响"),
                 style = t.hint,
                 color = c.textHint
             )
@@ -1431,7 +1433,7 @@ private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
             RecordStorage.hasPermission(ctx, android.net.Uri.parse(u))
         }.getOrDefault(false)
     }
-    val name = if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录"
+    val name = if (custom) state.recordTreeLabel.ifEmpty { tr("已选文件夹") } else tr("应用私有目录")
 
     Row(
         modifier = Modifier
@@ -1441,7 +1443,7 @@ private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("保存位置", style = t.controlLabel, color = c.textSecondary)
+        Text(tr("保存位置"), style = t.controlLabel, color = c.textSecondary)
         Spacer(Modifier.width(10.dp))
         if (!permOk) {
             Icon(
@@ -1452,7 +1454,7 @@ private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                "授权失效，点击重选",
+                tr("授权失效，点击重选"),
                 style = t.body,
                 color = c.warning,
                 maxLines = 1,
@@ -1470,7 +1472,7 @@ private fun LocationRow(state: SdrUiState, onClick: () -> Unit) {
             )
         }
         Spacer(Modifier.width(8.dp))
-        Text("更改", style = t.label, color = c.accentPrimary)
+        Text(tr("更改"), style = t.label, color = c.accentPrimary)
     }
 }
 
@@ -1498,35 +1500,35 @@ private fun LocationSheet(state: SdrUiState, controller: SdrController, onDismis
                 color = c.bgSurface
             ) {
                 Column(Modifier.padding(16.dp)) {
-                    Text("保存位置", style = t.title, color = c.textPrimary)
+                    Text(tr("保存位置"), style = t.title, color = c.textPrimary)
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        if (custom) state.recordTreeLabel.ifEmpty { "已选文件夹" } else "应用私有目录",
+                        if (custom) state.recordTreeLabel.ifEmpty { tr("已选文件夹") } else tr("应用私有目录"),
                         style = t.body,
                         color = c.textPrimary
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
                         if (custom) {
-                            "停止录制后复制到该目录，应用内暂存随即删除。"
+                            tr("停止录制后复制到该目录，应用内暂存随即删除。")
                         } else {
-                            "存于应用私有目录（files/recordings），卸载时一并删除。"
+                            tr("存于应用私有目录（files/recordings），卸载时一并删除。")
                         },
                         style = t.hint,
                         color = c.textHint
                     )
                     Spacer(Modifier.height(12.dp))
-                    SheetAction("更改文件夹", c.accentPrimary) { runCatching { picker.launch(null) } }
+                    SheetAction(tr("更改文件夹"), c.accentPrimary) { runCatching { picker.launch(null) } }
                     if (custom) {
                         Spacer(Modifier.height(8.dp))
-                        SheetAction("恢复默认", c.textSecondary) {
+                        SheetAction(tr("恢复默认"), c.textSecondary) {
                             controller.setRecordTree(null, null)
                             onDismiss()
                         }
                     }
                     Spacer(Modifier.height(8.dp))
                     TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                        Text("取消", style = t.label, color = c.textSecondary)
+                        Text(tr("取消"), style = t.label, color = c.textSecondary)
                     }
                 }
             }
@@ -1675,7 +1677,7 @@ private fun DomainRecordButton(
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            if (active) "停止录制" else "开始录制",
+            if (active) tr("停止录制") else tr("开始录制"),
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = when {
@@ -1713,10 +1715,10 @@ private fun FileEntryRow(count: Int, bytes: Long, onClick: () -> Unit) {
             modifier = Modifier.size(16.dp)
         )
         Spacer(Modifier.width(8.dp))
-        Text("文件", style = t.controlLabel, color = c.textSecondary)
+        Text(tr("文件"), style = t.controlLabel, color = c.textSecondary)
         Spacer(Modifier.width(8.dp))
         Text(
-            if (count == 0) "暂无" else "$count 个 · ${FileSizeText(bytes)}",
+            if (count == 0) tr("暂无") else tr("{n} 个 · {size}", "n" to count, "size" to FileSizeText(bytes)),
             style = t.caption,
             fontFamily = NumericFontFamily,
             color = c.textTertiary,
@@ -1761,15 +1763,15 @@ private fun AudioDomain(
     DomainBox(
         accent = false,
         recording = rec.active,
-        title = "录音频",
+        title = tr("录音频"),
         icon = Icons.Default.Mic,
         status = {
             // 拔线自动收尾：绿色「已自动保存 + 定格时长」；正常录制中是红色计时
             when {
                 rec.autoSaved -> DomainStatus(
-                    "已自动保存 ${recordingElapsed(rec.elapsedMs)}", saved = true
+                    tr("已自动保存 {t}", "t" to recordingElapsed(rec.elapsedMs)), saved = true
                 )
-                rec.active -> DomainStatus("录制中 ${elapsed(rec.elapsedMs)}")
+                rec.active -> DomainStatus(tr("录制中 {t}", "t" to elapsed(rec.elapsedMs)))
                 else -> DomainStatus("")
             }
         }
@@ -1778,7 +1780,7 @@ private fun AudioDomain(
         if (vfo != null) {
             Box(Modifier.height(22.dp), contentAlignment = Alignment.CenterStart) {
                 Text(
-                    "当前通道 ${vfo.slot + 1} · ${vfo.mode.label}",
+                    tr("当前通道 {n} · {mode}", "n" to (vfo.slot + 1), "mode" to vfo.mode.label),
                     style = t.caption,
                     color = c.textSecondary,
                     maxLines = 1
@@ -1788,10 +1790,10 @@ private fun AudioDomain(
         }
 
         // 说明只有 5 个字：这是本域唯一一条"知道了会少踩坑"的信息
-        Text("静音不影响录制", style = t.hint, color = c.textHint)
+        Text(tr("静音不影响录制"), style = t.hint, color = c.textHint)
         Spacer(Modifier.height(6.dp))
 
-        Text("音频格式", style = t.controlLabel, color = c.textPrimary)
+        Text(tr("音频格式"), style = t.controlLabel, color = c.textPrimary)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AudioEncoders.Format.entries.forEach { f ->
                 SmallChip(
@@ -1811,7 +1813,7 @@ private fun AudioDomain(
 
         Spacer(Modifier.height(6.dp))
         Text(
-            if (isOgg) "采样率 · 固定 48k" else "采样率",
+            if (isOgg) tr("采样率 · 固定 48k") else tr("采样率"),
             style = t.controlLabel,
             color = c.textPrimary
         )
@@ -1838,14 +1840,14 @@ private fun AudioDomain(
         Spacer(Modifier.height(6.dp))
         // 单声道只对 WAV 有效：OGG 走 Opus，通道数是编码器固定的
         RecOptionRow(
-            title = "单声道",
-            subtitle = if (isOgg) "OGG 固定立体声，此项不适用" else "仅写左声道，体积减半；适用于语音",
+            title = tr("单声道"),
+            subtitle = if (isOgg) tr("OGG 固定立体声，此项不适用") else tr("仅写左声道，体积减半；适用于语音"),
             checked = rec.mono && !isOgg,
             enabled = !rec.active && !isOgg
         ) { controller.setChannelRecMono(it) }
         RecOptionRow(
-            title = "忽略静音",
-            subtitle = "静默段不写入；录音时长将短于实际时长。",
+            title = tr("忽略静音"),
+            subtitle = tr("静默段不写入；录音时长将短于实际时长。"),
             checked = rec.skipSilence,
             enabled = !rec.active
         ) { controller.setChannelRecSkipSilence(it) }
@@ -1872,8 +1874,8 @@ private fun AudioDomain(
                 // 体积量纲：WAV 是 PCM16 × 声道数，OGG 是 64 kbps 的 Opus。
                 // 原来这里写死单声道（×2 字节），而 WavSink 实际写的是立体声，低估了一倍。
                 Text(
-                    if (isOgg) "0.5 MB/分"
-                    else "${rec.sampleRate * 2 * (if (rec.mono) 1 else 2) * 60 / 1048576} MB/分",
+                    if (isOgg) tr("0.5 MB/分")
+                    else tr("{mb} MB/分", "mb" to (rec.sampleRate * 2 * (if (rec.mono) 1 else 2) * 60 / 1048576)),
                     style = t.caption,
                     fontFamily = NumericFontFamily,
                     color = c.textTertiary,
@@ -1887,7 +1889,7 @@ private fun AudioDomain(
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "保存失败，文件保留在应用内",
+                    tr("保存失败，文件保留在应用内"),
                     style = t.caption,
                     color = c.warning,
                     modifier = Modifier.weight(1f),
@@ -1897,7 +1899,7 @@ private fun AudioDomain(
                 TextButton(
                     onClick = { controller.setRecordTree(null, null) },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
-                ) { Text("重选文件夹", style = t.label, color = c.accentPrimary) }
+                ) { Text(tr("重选文件夹"), style = t.label, color = c.accentPrimary) }
             }
         }
 
@@ -1944,19 +1946,19 @@ private fun IqDomain(
     DomainBox(
         accent = true,
         recording = rec.active || state.tx.playing,
-        title = "IQ 录制重放",
+        title = tr("IQ 录制重放"),
         icon = Icons.Default.PlayArrow,
         status = {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (state.tx.prepProgress != null) {
-                    DomainStatus(state.tx.prepLabel ?: "准备中")
+                    DomainStatus(state.tx.prepLabel ?: tr("准备中"))
                 } else if (state.tx.playing) {
-                    DomainStatus("发射中 ${(state.tx.progress * 100).toInt()}%")
+                    DomainStatus(tr("发射中 {p}%", "p" to (state.tx.progress * 100).toInt()))
                 } else if (rec.active) {
-                    DomainStatus("录制中 ${elapsed(rec.elapsedMs)}")
+                    DomainStatus(tr("录制中 {t}", "t" to elapsed(rec.elapsedMs)))
                 } else if (rec.autoSaved) {
                     // 拔线自动收尾：绿色已保存 + 定格时长（与顶栏徽标同一份数据）
-                    DomainStatus("已自动保存 ${recordingElapsed(rec.elapsedMs)}", saved = true)
+                    DomainStatus(tr("已自动保存 {t}", "t" to recordingElapsed(rec.elapsedMs)), saved = true)
                 }
                 Box(
                     modifier = Modifier
@@ -1966,7 +1968,7 @@ private fun IqDomain(
                 ) {
                     Icon(
                         Icons.Default.Info,
-                        contentDescription = "IQ 录制与发射说明",
+                        contentDescription = tr("IQ 录制与发射说明"),
                         tint = c.textTertiary,
                         modifier = Modifier.size(14.dp)
                     )
@@ -1981,7 +1983,7 @@ private fun IqDomain(
 
         if (rec.saving) {
             Spacer(Modifier.height(6.dp))
-            Text("正在保存…", style = t.caption, color = c.textSecondary)
+            Text(tr("正在保存…"), style = t.caption, color = c.textSecondary)
         }
         if (rec.active) {
             Spacer(Modifier.height(8.dp))
@@ -1997,7 +1999,7 @@ private fun IqDomain(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    "${estimateMbPerMinute(state.sampleRateHz)} MB/分",
+                    tr("{mb} MB/分", "mb" to estimateMbPerMinute(state.sampleRateHz)),
                     style = t.caption,
                     fontFamily = NumericFontFamily,
                     color = c.textTertiary,
@@ -2009,7 +2011,7 @@ private fun IqDomain(
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "保存失败，文件保留在应用内",
+                    tr("保存失败，文件保留在应用内"),
                     style = t.caption,
                     color = c.warning,
                     modifier = Modifier.weight(1f),
@@ -2019,7 +2021,7 @@ private fun IqDomain(
                 TextButton(
                     onClick = { controller.setRecordTree(null, null) },
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
-                ) { Text("重选文件夹", style = t.label, color = c.accentPrimary) }
+                ) { Text(tr("重选文件夹"), style = t.label, color = c.accentPrimary) }
             }
         }
 
@@ -2034,8 +2036,8 @@ private fun IqDomain(
             // 重放是把 IQ 发回空中，RSP1 / RTL-SDR 没有发射链路。
             // 直接不显示按钮，比显示一个灰按钮更省得用户去点它、猜为什么没反应。
             Text(
-                "${state.source.kind.displayName} 仅接收：IQ 录制可用；" +
-                    "重放需带发射链路的设备（HackRF）。",
+                tr("{name} 仅接收：IQ 录制可用；", "name" to state.source.kind.displayName) +
+                    tr("重放需带发射链路的设备（HackRF）。"),
                 style = t.hint,
                 color = c.textHint
             )
@@ -2069,11 +2071,11 @@ private fun IqDomain(
     }
     if (showInfo) {
         InfoSheet(
-            title = "IQ 录制重放",
+            title = tr("IQ 录制重放"),
             paragraphs = listOf(
-                "录制解调前基带 IQ（cs16 WAV，双声道 I/Q）；中心频率与采样率记入文件名。" +
-                    "可用文件作为 IQ 源回放，改带宽与解调模式重新分析。",
-                "重放按文件头参数原样发射。"
+                tr("录制解调前基带 IQ（cs16 WAV，双声道 I/Q）；中心频率与采样率记入文件名。") +
+                    tr("可用文件作为 IQ 源回放，改带宽与解调模式重新分析。"),
+                tr("重放按文件头参数原样发射。")
             ),
             onDismiss = { showInfo = false }
         )
@@ -2101,10 +2103,10 @@ private fun ReplayBlock(
     // 外部文件 + 体积不小：先说清"要复制一份"，别让人以为点了没反应
     val needsCopy = tx.selectedExternal && tx.selectedBytes >= TX_COPY_HINT_BYTES
     val buttonText = when {
-        playing -> "发射中 ${(tx.progress * 100).toInt()}%"
-        prepping -> tx.prepLabel ?: "准备中"
-        needsCopy -> "复制并发"
-        else -> "发射"
+        playing -> tr("发射中 {p}%", "p" to (tx.progress * 100).toInt())
+        prepping -> tx.prepLabel ?: tr("准备中")
+        needsCopy -> tr("复制并发")
+        else -> tr("发射")
     }
 
     Column(Modifier.fillMaxWidth()) {
@@ -2119,23 +2121,23 @@ private fun ReplayBlock(
         ) {
             Icon(
                 Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起重放" else "展开重放",
+                contentDescription = if (expanded) tr("收起重放") else tr("展开重放"),
                 tint = c.textHint,
                 modifier = Modifier
                     .size(16.dp)
                     .rotate(if (expanded) 180f else 0f)
             )
             Spacer(Modifier.width(8.dp))
-            Text("重放", style = t.controlLabel, color = c.textSecondary)
+            Text(tr("重放"), style = t.controlLabel, color = c.textSecondary)
             Spacer(Modifier.weight(1f))
             // 这里不要显示文件名：展开后下面第一行就是完整文件名，
             // 两行同一个串（而且都因为列窄被截成 "iq_91950k_10000k_20261026…"）
             // 等于零信息。标题行只交代"选没选、多大"。
             Text(
                 when {
-                    tx.selected == null -> "未选择"
+                    tx.selected == null -> tr("未选择")
                     playing -> "${(tx.progress * 100).toInt()}%"
-                    else -> "已选 · ${FileSizeText(tx.selectedBytes)}"
+                    else -> tr("已选 · {size}", "size" to FileSizeText(tx.selectedBytes))
                 },
                 style = t.caption,
                 fontFamily = NumericFontFamily,
@@ -2178,8 +2180,8 @@ private fun ReplayBlock(
                         // 「文件 6 个 · 455.8 MB」自相矛盾，也会让人以为录音丢了。
                         when {
                             tx.selected != null -> tx.selected
-                            tx.files.isEmpty() -> "暂无 IQ 录音"
-                            else -> "选择要重放的录音"
+                            tx.files.isEmpty() -> tr("暂无 IQ 录音")
+                            else -> tr("选择要重放的录音")
                         },
                         style = t.body,
                         color = if (tx.selected == null) c.textTertiary else c.textPrimary,
@@ -2189,7 +2191,7 @@ private fun ReplayBlock(
                     )
                     Icon(
                         Icons.Default.ChevronRight,
-                        contentDescription = "选择录音",
+                        contentDescription = tr("选择录音"),
                         tint = c.textTertiary,
                         modifier = Modifier.size(16.dp)
                     )
@@ -2254,7 +2256,7 @@ private fun ReplayBlock(
                     if (prepping) {
                         Spacer(Modifier.width(8.dp))
                         TextButton(onClick = { controller.cancelTxPrepare() }) {
-                            Text("取消", style = t.label, color = c.textSecondary)
+                            Text(tr("取消"), style = t.label, color = c.textSecondary)
                         }
                     }
                 }
@@ -2268,7 +2270,7 @@ private fun ReplayBlock(
                 // 选完文件就该能直接按；增益属于"发射前微调"，按需往下找。
                 Spacer(Modifier.height(8.dp))
                 ValueSlider(
-                    title = "TX 增益",
+                    title = tr("TX 增益"),
                     value = tx.vgaGainDb.toFloat(),
                     range = 0f..47f,
                     step = 1f,
@@ -2289,11 +2291,11 @@ private fun ReplayBlock(
                         colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
                     )
                     Spacer(Modifier.width(10.dp))
-                    Text("RF 功放（AMP）", color = c.textPrimary, style = t.body)
+                    Text(tr("RF 功放（AMP）"), color = c.textPrimary, style = t.body)
                 }
 
                 Text(
-                    "发射期间接收暂停；结束后恢复原参数",
+                    tr("发射期间接收暂停；结束后恢复原参数"),
                     style = t.hint,
                     color = c.textHint
                 )
@@ -2329,7 +2331,7 @@ private fun InfoSheet(
                         Spacer(Modifier.height(8.dp))
                     }
                     Spacer(Modifier.height(4.dp))
-                    SheetAction("知道了", c.accentPrimary, onDismiss)
+                    SheetAction(tr("知道了"), c.accentPrimary, onDismiss)
                 }
             }
         }
@@ -2423,13 +2425,13 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
         if (granted) {
             android.widget.Toast.makeText(
                 ctx,
-                "麦克风权限已授予，可按住发射",
+                tr("麦克风权限已授予，可按住发射"),
                 android.widget.Toast.LENGTH_SHORT
             ).show()
         }
     }
 
-    PanelSection("发射") {
+    PanelSection(tr("发射")) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2476,14 +2478,14 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                if (on) "正在发射 · 松开发送" else "按住说话",
+                if (on) tr("正在发射 · 松开发送") else tr("按住说话"),
                 style = t.label,
                 color = if (on) c.textOnAccent else c.textSecondary
             )
         }
         if (!connected) {
             Text(
-                "未连接设备，发射不可用",
+                tr("未连接设备，发射不可用"),
                 style = t.hint,
                 color = c.textHint,
                 modifier = Modifier.padding(top = 4.dp)
@@ -2492,19 +2494,19 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
         // 三种模式的参数差得很远，说清楚现在用的是哪套，别让人以为"带宽 150k 就发 150k"
         val hint = when (vfoNow?.mode) {
             DemodMode.NFM -> {
-                val tone = if (state.tx.ctcssIdx > 0) " · 亚音 ${ctcssLabel(state.tx.ctcssIdx)}" else ""
+                val tone = if (state.tx.ctcssIdx > 0) " · " + tr("亚音 {tone}", "tone" to ctcssLabel(state.tx.ctcssIdx)) else ""
                 String.format(
                     java.util.Locale.US,
-                    "窄带 FM · Δf %.1f kHz · 语音 300–3000 Hz · 占用 ≈%.1f kHz%s",
+                    tr("窄带 FM · Δf %.1f kHz · 语音 300–3000 Hz · 占用 ≈%.1f kHz%s"),
                     state.tx.nfmDevHz / 1000.0,
                     (state.tx.nfmDevHz * 2.0 + 6000.0) / 1000.0,
                     tone
                 )
             }
-            DemodMode.WFM -> "广播 FM · Δf 75 kHz · 含 19 kHz 导频（单声道源）"
-            DemodMode.AM, DemodMode.DSB -> "AM · 调制深度 90% · 语音 300–3000 Hz"
-            null -> "先选一个通道"
-            else -> "${vfoNow.mode.label} 不支持对讲"
+            DemodMode.WFM -> tr("广播 FM · Δf 75 kHz · 含 19 kHz 导频（单声道源）")
+            DemodMode.AM, DemodMode.DSB -> tr("AM · 调制深度 90% · 语音 300–3000 Hz")
+            null -> tr("先选一个通道")
+            else -> tr("{mode} 不支持对讲", "mode" to vfoNow.mode.label)
         }
         Text(
             hint,
@@ -2527,9 +2529,9 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            LevelBar(label = "麦克风", db = agc[0], muted = false)
+            LevelBar(label = tr("麦克风"), db = agc[0], muted = false)
             Spacer(Modifier.height(4.dp))
-            LevelBar(label = "已调理", db = agc[1], muted = false)
+            LevelBar(label = tr("已调理"), db = agc[1], muted = false)
             Text(
                 "AGC ${String.format(java.util.Locale.US, "%+.1f dB", agc[2])}",
                 style = t.hint,
@@ -2545,11 +2547,11 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
     // 增益的基准是**默认值 20**，不是 0：判 0 的话条件恒真，状态点永远亮着，
     // 警示常亮等于没有警示，`else -> null` 这条"完全没偏离"的路径也就不可达了。
     val deviation = when {
-        state.tx.testTone -> "测试音"
-        state.tx.ctcssIdx > 0 -> "亚音 ${ctcssLabel(state.tx.ctcssIdx)}"
-        state.tx.freqTrimHz != 0 -> "微调 ${trimLabel(state.tx.freqTrimHz)}"
+        state.tx.testTone -> tr("测试音")
+        state.tx.ctcssIdx > 0 -> tr("亚音 {tone}", "tone" to ctcssLabel(state.tx.ctcssIdx))
+        state.tx.freqTrimHz != 0 -> tr("微调 {trim}", "trim" to trimLabel(state.tx.freqTrimHz))
         state.tx.amp -> "AMP"
-        state.tx.vgaGainDb != 20 -> "增益 ${state.tx.vgaGainDb} dB"
+        state.tx.vgaGainDb != 20 -> tr("增益 {gain} dB", "gain" to state.tx.vgaGainDb)
         else -> null
     }
     val txAlert = state.tx.testTone || state.tx.ctcssIdx > 0 || state.tx.freqTrimHz != 0
@@ -2561,7 +2563,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
     }
 
     CollapsibleSection(
-        title = "发射参数",
+        title = tr("发射参数"),
         summary = txSummary,
         alert = txAlert,
         active = txActive,
@@ -2571,12 +2573,12 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
         // 手机麦克风的原始电平各家差 20dB 以上，直接送进调制器就是"有的听不见、
         // 有的过调制"。这里给的是**目标**，AGC 自己往上抬或往下压。
         ValueSlider(
-            title = "发射音量",
+            title = tr("发射音量"),
             value = state.tx.levelPercent / 100f,
             range = 0.05f..1f,
             step = 0.01f,
             label = "${state.tx.levelPercent}%",
-            hint = "自动调整语音电平；100% 对应满频偏",
+            hint = tr("自动调整语音电平；100% 对应满频偏"),
             onChange = { controller.setTxLevel((it * 100f).roundToInt()) }
         )
 
@@ -2589,12 +2591,12 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             color = c.borderSubtle
         )
         ValueSlider(
-            title = "发射增益",
+            title = tr("发射增益"),
             value = state.tx.vgaGainDb.toFloat(),
             range = 0f..47f,
             step = 1f,
             label = "${state.tx.vgaGainDb} dB",
-            hint = "有载波无声时：提升增益并启用 AMP（仅近距离测试）",
+            hint = tr("有载波无声时：提升增益并启用 AMP（仅近距离测试）"),
             onChange = { controller.setTxGain(it.roundToInt()) }
         )
         Spacer(Modifier.height(8.dp))
@@ -2613,14 +2615,14 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             color = c.borderSubtle
         )
         ValueSlider(
-            title = "发射频率微调",
+            title = tr("发射频率微调"),
             value = state.tx.freqTrimHz.toFloat(),
             range = -15_000f..15_000f,
             step = 50f,
             // 读数必须逐档可见：50 Hz 一步，所以用 Hz 整数（+8 650 Hz）。
             // 格式化在 FreqFormat（纯函数，可单测），单位由这里拼。
             label = FreqFormat.trimLabelValue(state.tx.freqTrimHz) + " Hz",
-            hint = "HackRF 晶振误差在 430 MHz 约 ±8 kHz；发射前补偿",
+            hint = tr("HackRF 晶振误差在 430 MHz 约 ±8 kHz；发射前补偿"),
             onChange = { controller.setTxFreqTrim(it.roundToInt()) }
         )
 
@@ -2633,7 +2635,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 color = c.borderSubtle
             )
             Text(
-                "对讲机信道宽度",
+                tr("对讲机信道宽度"),
                 style = t.controlLabel,
                 color = c.textPrimary
             )
@@ -2650,7 +2652,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 }
             }
             Text(
-                "过小：有载波无音频；过大：占用邻道、接收破音。建议从 12.5k 起",
+                tr("过小：有载波无音频；过大：占用邻道、接收破音。建议从 12.5k 起"),
                 style = t.hint,
                 color = c.textHint,
                 maxLines = 2,
@@ -2661,7 +2663,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             Spacer(Modifier.height(18.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "CTCSS 亚音",
+                    tr("CTCSS 亚音"),
                     style = t.controlLabel,
                     color = c.textPrimary,
                     modifier = Modifier.weight(1f)
@@ -2693,7 +2695,7 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
                 }
             }
             Text(
-                "对端启用亚音时须同频发射，否则静音（载波指示仍亮）",
+                tr("对端启用亚音时须同频发射，否则静音（载波指示仍亮）"),
                 style = t.hint,
                 color = c.textHint,
                 maxLines = 2,
@@ -2708,12 +2710,12 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             color = c.borderSubtle
         )
         SmallChip(
-            "测试音 1 kHz",
+            tr("测试音 1 kHz"),
             active = state.tx.testTone,
             onClick = { controller.setTestTone(!state.tx.testTone) }
         )
         Text(
-            "仅发单音，用于区分链路故障与参数错误",
+            tr("仅发单音，用于区分链路故障与参数错误"),
             style = t.hint,
             color = c.textHint,
             maxLines = 2,
@@ -2780,19 +2782,19 @@ private val CTCSS_HZ = floatArrayOf(
 private val IFNR_PRESETS = listOf("NOAA APT", "Voice", "Narrow Band")
 
 /** 静噪模式名，下标即 native 的 squelchMode。 */
-private val SQ_MODE_LABELS = listOf("关", "功率", "CTCSS 静音", "CTCSS 解码")
+private val SQ_MODE_LABELS: List<String> get() = listOf(tr("关"), tr("功率"), tr("CTCSS 静音"), tr("CTCSS 解码"))
 
 private fun ctcssLabel(idx: Int): String {
-    if (idx <= 0) { return "关闭" }
+    if (idx <= 0) { return trn("关闭", "off") }
     val hz = CTCSS_HZ.getOrElse(idx) { 0f }
-    return if (hz <= 0f) "关闭" else String.format(java.util.Locale.US, "%.1f Hz", hz)
+    return if (hz <= 0f) tr("关闭") else String.format(java.util.Locale.US, "%.1f Hz", hz)
 }
 
 /** 芯片里只放数字（"88.5"），带单位会把 38 个 chip 撑得太宽。 */
 private fun ctcssChipLabel(idx: Int): String {
-    if (idx <= 0) { return "关闭" }
+    if (idx <= 0) { return trn("关闭", "off") }
     val hz = CTCSS_HZ.getOrElse(idx) { 0f }
-    if (hz <= 0f) { return "关闭" }
+    if (hz <= 0f) { return trn("关闭", "off") }
     return if (hz == kotlin.math.floor(hz)) {
         String.format(java.util.Locale.US, "%.0f", hz)
     } else {
@@ -2876,7 +2878,7 @@ fun GroupHeader(
             .background(c.bgBase)
             .semantics(mergeDescendants = true) {
                 heading()
-                stateDescription = if (expanded) "已展开" else "已收起"
+                stateDescription = if (expanded) tr("已展开") else tr("已收起")
             }
             .clickable(onClick = onToggle)
             .padding(start = 12.dp, end = 8.dp),
@@ -3050,7 +3052,7 @@ fun ActionSnackbarHost(state: SnackbarState, modifier: Modifier = Modifier) {
             ) {
                 Icon(
                     Icons.Default.Close,
-                    contentDescription = "关闭提示",
+                    contentDescription = tr("关闭提示"),
                     tint = c.textTertiary,
                     modifier = Modifier.size(14.dp)
                 )
@@ -3120,7 +3122,7 @@ fun CollapsibleSection(
             Spacer(Modifier.width(8.dp))
             Icon(
                 Icons.Default.ExpandMore,
-                contentDescription = if (expanded) "收起 $title" else "展开 $title",
+                contentDescription = if (expanded) tr("收起 {title}", "title" to title) else tr("展开 {title}", "title" to title),
                 tint = c.textHint,
                 modifier = Modifier
                     .size(16.dp)
@@ -3372,7 +3374,7 @@ fun shareFile(ctx: android.content.Context, path: String) {
             putExtra(android.content.Intent.EXTRA_STREAM, uri)
             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(android.content.Intent.createChooser(intent, "分享录音"))
+        ctx.startActivity(android.content.Intent.createChooser(intent, tr("分享录音")))
     }
 }
 
