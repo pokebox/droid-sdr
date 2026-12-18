@@ -962,7 +962,14 @@ internal object LangId {
         "鼠标" to "Mouse",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "Cache peta",
+        "已缓存 {n} 张瓦片 · {size}" to "{n} ubin di-cache · {size}",
+        "清除地图缓存" to "Hapus cache peta",
+        "地图缓存已清除" to "Cache peta dihapus",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangId {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

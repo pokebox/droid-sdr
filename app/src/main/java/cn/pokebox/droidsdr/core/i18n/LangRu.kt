@@ -962,7 +962,14 @@ internal object LangRu {
         "鼠标" to "Мышь",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "Кэш карт",
+        "已缓存 {n} 张瓦片 · {size}" to "В кэше плиток: {n} · {size}",
+        "清除地图缓存" to "Очистить кэш карт",
+        "地图缓存已清除" to "Кэш карт очищен",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangRu {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

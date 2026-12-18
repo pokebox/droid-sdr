@@ -45,7 +45,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -62,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.BuildConfig
+import cn.pokebox.droidsdr.MapRuntime
 import cn.pokebox.droidsdr.core.BandChart
 import cn.pokebox.droidsdr.core.ConnectionError
 import cn.pokebox.droidsdr.core.DECIMATIONS
@@ -536,6 +541,11 @@ fun ControlSidePanel(
         SectionDivider()
         BandPlanSection(onBandsReload)
         SectionDivider()
+        // 地图瓦片缓存管理：仅在线瓦片底图（grid 版）需要，高德版由 SDK 自行管理。
+        if (MapRuntime.hasTileCache) {
+            MapCacheSection()
+            SectionDivider()
+        }
         // 语言入口：抽屉菜单底部，任何状态下都能调，不依赖硬件，也不占用功能标签页。
         // 语言较多（跟随系统 + 13 种），用一行当前值 + 弹窗单选列表，避免 chips 横向挤不下。
         PanelSection(tr("语言")) {
@@ -1171,6 +1181,78 @@ private fun WebAuthDialog(
  * 语言单选弹窗：第一项为「跟随系统」（按当前语言显示），其后各语言始终用母语名。
  * 选中立即生效并关闭，切换只触发重组、不重建 Activity。
  */
+/**
+ * 地图瓦片缓存管理：显示当前磁盘占用与张数，支持一键清除。
+ * 占用统计与清除都放在 IO 线程，避免大量文件遍历阻塞抽屉滚动。
+ */
+@Composable
+private fun MapCacheSection() {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    var stats by remember { mutableStateOf<Pair<Long, Int>?>(null) }
+    var clearing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(refresh) {
+        stats = withContext(Dispatchers.IO) {
+            runCatching { MapRuntime.tileCacheStats(ctx) }.getOrDefault(0L to 0)
+        }
+    }
+
+    PanelSection(tr("地图缓存")) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stats?.let {
+                    tr(
+                        "已缓存 {n} 张瓦片 · {size}",
+                        "n" to it.second,
+                        "size" to formatCacheSize(it.first)
+                    )
+                } ?: tr("读取中…"),
+                style = t.body,
+                color = c.textPrimary,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        TextButton(
+            enabled = !clearing && (stats?.second ?: 0) > 0,
+            onClick = {
+                clearing = true
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching { MapRuntime.clearTileCache(ctx) }
+                    }
+                    stats = 0L to 0
+                    refresh++
+                    clearing = false
+                    Toast.makeText(ctx, tr("地图缓存已清除"), Toast.LENGTH_SHORT).show()
+                }
+            },
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Text(
+                tr("清除地图缓存"),
+                style = t.label,
+                color = if ((stats?.second ?: 0) > 0) c.accentPrimary else c.textTertiary
+            )
+        }
+    }
+}
+
+private fun formatCacheSize(bytes: Long): String = when {
+    bytes >= 1L shl 30 -> "%.2f GB".format(bytes / (1L shl 30).toDouble())
+    bytes >= 1L shl 20 -> "%.1f MB".format(bytes / (1L shl 20).toDouble())
+    bytes >= 1L shl 10 -> "%.1f KB".format(bytes / (1L shl 10).toDouble())
+    else -> "$bytes B"
+}
+
 @Composable
 private fun LanguagePickerDialog(
     current: AppLanguage,

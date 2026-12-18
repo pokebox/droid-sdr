@@ -169,3 +169,14 @@ tone, low-pass, phase-difference discriminator) follows the architecture used
 by robot36, re-implemented in Kotlin with an analytic (Hilbert) front end.
 The VIS framing (7 data bits LSB-first, even parity, 30 ms per bit) and the
 1500/2300 Hz grey scale are as specified in the Dayton paper.
+
+OpenStreetMap map tiles
+-----------------------
+The `grid` variant of the ADS-B aircraft map loads standard raster tiles
+from https://tile.openstreetmap.org/ on demand at runtime; no API key is
+needed. Map data © OpenStreetMap contributors, available under the Open
+Database License (ODbL) 1.0: https://www.openstreetmap.org/copyright
+
+Tiles are requested with a descriptive User-Agent, cached in the app's
+cache directory and attributed on screen; no map data is bundled in the
+APK. Usage is subject to the OpenStreetMap Foundation tile usage policy.

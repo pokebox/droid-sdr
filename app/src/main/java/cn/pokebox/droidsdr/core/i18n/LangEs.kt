@@ -962,7 +962,14 @@ internal object LangEs {
         "鼠标" to "Ratón",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "Caché de mapas",
+        "已缓存 {n} 张瓦片 · {size}" to "{n} teselas en caché · {size}",
+        "清除地图缓存" to "Borrar caché de mapas",
+        "地图缓存已清除" to "Caché de mapas borrada",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangEs {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

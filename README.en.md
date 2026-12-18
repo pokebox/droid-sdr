@@ -37,11 +37,11 @@ Prebuilt APKs are published on the [GitHub Releases](https://github.com/pokebox/
 | Variant | Map | Dependencies | Use case |
 |---|---|---|---|
 | `droidSDR-<version>-amap-release-<time>.apk` | AMap 3D | AMap SDK + your own key | Daily use |
-| `droidSDR-<version>-grid-release-<time>.apk` | Self-drawn lat/lon grid | None | No key / offline / small distribution |
+| `droidSDR-<version>-grid-release-<time>.apk` | OpenStreetMap tiles + offline lat/lon grid | None | No key / small distribution |
 | `droidSDR-<version>-amap-debug-<time>.apk` | AMap 3D | Same as above | Debugging |
-| `droidSDR-<version>-grid-debug-<time>.apk` | Self-drawn lat/lon grid | None | Debugging |
+| `droidSDR-<version>-grid-debug-<time>.apk` | OpenStreetMap tiles + offline lat/lon grid | None | Debugging |
 
-Requirements: Android 8.0 (API 26) or later, arm64-v8a. Both map variants are functionally identical; only the ADS-B map basemap differs. The AMap jar and key are not committed; when missing, the build falls back to the grid variant (black background with a lat/lon grid, no street map). The AMap SDK is proprietary software, is not part of this repository's source, and is not covered by the project's GPL-3.0 license; the `amap` variant is built by users who obtain the SDK themselves and its binaries are governed by the AMap developer license. The freely redistributable open-source artifact is the `grid` variant without proprietary SDKs.
+Requirements: Android 8.0 (API 26) or later, arm64-v8a. Both map variants are functionally identical; only the ADS-B map basemap differs: `amap` uses the AMap 3D basemap (AMap SDK and key required); `grid` uses standard OpenStreetMap tiles (no key required, fetched on demand and cached in the app cache directory for 30 days, capped at 256 MB, with usage shown and a clear button under "Map cache" in the drawer; clearing app cache in system settings also removes the map data; automatically falls back to the self-drawn lat/lon grid when offline). The AMap jar and key are not committed; when missing, the build falls back to the `grid` variant. The AMap SDK is proprietary software, is not part of this repository's source, and is not covered by the project's GPL-3.0 license; the `amap` variant is built by users who obtain the SDK themselves and its binaries are governed by the AMap developer license. The freely redistributable open-source artifact is the `grid` variant without proprietary SDKs.
 
 Installation: copy the APK to the phone, open it with a file manager and allow installation from unknown sources (sideloading). When `keystore.properties` is configured, release and debug builds are signed with the same release key; the app verifies the signing certificate fingerprint at startup and refuses to run if repackaged or re-signed. See [docs/BUILD.md](docs/BUILD.md) for build and signing details.
 
@@ -106,7 +106,7 @@ Common signal processing and channel parameters:
 - Sample rate must be 2 MS/s; enabling ADS-B occupies the full bandwidth, tunes to 1090 MHz and pauses audio channels.
 - Demodulation and decoding are derived from [dump1090](https://github.com/antirez/dump1090) and handle DF11 / 17 / 18 messages: ICAO address, callsign, altitude, position (global and local CPR decoding), ground speed, trail, vertical rate, squawk and signal strength.
 - The target list shows airline, aircraft type, registration, category, signal strength (per-frame smoothed plus peak) and message count; the offline airline and aircraft type databases ship with the app.
-- The aircraft map supports the AMap 3D basemap or a self-drawn lat/lon grid, altitude-graded trail colors, vertical thinning, an antenna coverage layer, metric / imperial units, and north-up / follow-phone modes.
+- The aircraft map supports the AMap 3D basemap or OpenStreetMap online tiles (`grid` variant, no key required, falling back to the self-drawn lat/lon grid offline), altitude-graded trail colors, vertical thinning, an antenna coverage layer, metric / imperial units, and north-up / follow-phone modes.
 - Location permission is used only to compute a target's bearing and distance relative to the phone and for local single-frame CPR decoding; without it ADS-B still works, just without distance and bearing.
 - With web control enabled, target data is available at `/data/aircraft.json` (field layout matches dump1090-fa's `aircraft.json`).
 
@@ -182,7 +182,7 @@ Environment: JDK 17, Android SDK Platform 35, CMake 3.22.1, Gradle 8.14, ABI arm
 - Transmit is supported only on HackRF and is half-duplex; RSP1 / RTL-SDR are receive-only.
 - ADS-B requires 2 MS/s and occupies the full bandwidth, pausing audio channels; only DF11 / 17 / 18 messages are handled.
 - No digital TV or digital voice decoding such as DVB, DMR, P25 or D-STAR; FLEX paging is not supported either.
-- The AMap basemap requires your own key; the grid variant is a black background with a lat/lon grid and no street map.
+- The AMap basemap requires your own key; the `grid` variant uses standard OpenStreetMap tiles (no key required, network needed, loaded tiles cached on device; without network it shows the black background with a lat/lon grid).
 - While the app is running it holds the USB handle of the connected device; "Disconnect" does not release it. It is released only when the app exits or you switch devices, so other SDR software cannot use the device in the meantime.
 - Web control is plain HTTP / WebSocket on the LAN with no HTTPS; without authentication, any host on the LAN can read state and change receive parameters (transmit commands are rejected).
 - The built-in web console (`assets/web/`) and Chinese-specific data such as railway LBJ messages and locomotive types are currently Chinese-only and do not follow the interface language.
@@ -190,7 +190,7 @@ Environment: JDK 17, Android SDK Platform 35, CMake 3.22.1, Gradle 8.14, ABI arm
 ## Privacy and Permissions
 
 - No accounts, ads, analytics or telemetry; by default the app does not access the internet.
-- Network access is used only for online map tiles (the AMap basemap or AMap / OpenStreetMap tiles in the built-in web console) and local LAN services; web control (8090) and rigctld (4532) are both enabled by the user.
+- Network access is used only for online map tiles (the AMap basemap in the `amap` variant, OpenStreetMap tiles in the `grid` variant ADS-B map, and AMap / OpenStreetMap tiles in the built-in web console) and local LAN services; web control (8090) and rigctld (4532) are both enabled by the user.
 - Location permission is used only for ADS-B relative bearing and distance calculation and local single-frame CPR decoding; location data is never written to disk or sent over the network.
 - Microphone permission is used for push-to-talk and SSTV microphone reception; storage / media audio permissions are used to list recording files in a custom folder and to choose a save location.
 - Foreground service, notification and wake lock permissions are used for keep-alive during reception and to show recording status.
@@ -213,6 +213,7 @@ The AMap 3D Map SDK is proprietary software, is not part of this repository's so
 | libmirisdr-4 | `libmirisdr.so`, `tools/patches/libmirisdr-open-fd.patch` | GPL-2.0-or-later; `mirisdr_open_fd()` added |
 | rtl-sdr 2.0.2 | `librtlsdr.so`, `tools/patches/librtlsdr-open-fd.patch` | GPL-2.0-or-later; `rtlsdr_open_fd()` added |
 | Leaflet 1.9.4 | `app/src/main/assets/web/` | BSD-2-Clause; built-in web map |
+| OpenStreetMap tile data | Loaded on demand from `tile.openstreetmap.org` (`grid` variant) | Map data © OpenStreetMap contributors, ODbL 1.0; follows the OSM tile usage policy, not bundled in the APK |
 | SSTV mode parameters and decoder architecture reference | `app/src/main/java/cn/pokebox/droidsdr/core/sstv/` | References J. L. Barber, SSTVEncoder2 (Apache-2.0) and robot36 (0BSD); no code copied |
 | AMap 3D Map SDK | Fetched at build time by `tools/fetch_amap_sdk.sh`, not in this repository | Proprietary software, not covered by GPL-3.0; used under the AMap developer license |
 | tar1090-db | `tools/build_aircraft_db.py`, `tools/build_airline_db.py` | Data source for the offline aircraft type and airline databases |
@@ -225,6 +226,7 @@ The AMap 3D Map SDK is proprietary software, is not part of this repository's so
 - [AlexandreRouma/hackrf](https://github.com/AlexandreRouma/hackrf), [libusb](https://github.com/libusb/libusb), [f4exb/libmirisdr-4](https://github.com/f4exb/libmirisdr-4), [osmocom/rtl-sdr](https://gitea.osmocom.org/sdr/rtl-sdr): USB device drivers.
 - [Olga Miller (SSTVEncoder2)](https://github.com/olgamiller/SSTVEncoder2), [Ahmet Inan (robot36)](https://github.com/xdsopl/robot36), [J. L. Barber](http://www.barberdsp.com/downloads/Dayton%20Paper.pdf): SSTV mode parameters and implementation references.
 - [Leaflet](https://leafletjs.com): web map rendering.
+- [OpenStreetMap](https://www.openstreetmap.org/copyright): free tile data for the `grid` variant ADS-B map and the built-in web map (© OpenStreetMap contributors, ODbL).
 - [wiedehopf/tar1090-db](https://github.com/wiedehopf/tar1090-db): offline aircraft type and airline database data.
 
 ## Donate

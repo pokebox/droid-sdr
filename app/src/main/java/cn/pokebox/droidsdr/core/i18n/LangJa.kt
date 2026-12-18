@@ -962,7 +962,14 @@ internal object LangJa {
         "鼠标" to "マウス",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "地図キャッシュ",
+        "已缓存 {n} 张瓦片 · {size}" to "キャッシュ済み {n} タイル · {size}",
+        "清除地图缓存" to "地図キャッシュを削除",
+        "地图缓存已清除" to "地図キャッシュを削除しました",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangJa {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

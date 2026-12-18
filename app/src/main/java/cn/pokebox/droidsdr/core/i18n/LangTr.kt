@@ -962,7 +962,14 @@ internal object LangTr {
         "鼠标" to "Fare",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "Harita önbelleği",
+        "已缓存 {n} 张瓦片 · {size}" to "Önbellekte {n} döşeme · {size}",
+        "清除地图缓存" to "Harita önbelleğini temizle",
+        "地图缓存已清除" to "Harita önbelleği temizlendi",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangTr {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

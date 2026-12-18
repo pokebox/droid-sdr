@@ -962,7 +962,14 @@ internal object LangPl {
         "鼠标" to "Mysz",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "Pamięć podręczna map",
+        "已缓存 {n} 张瓦片 · {size}" to "Zbuforowane kafelki: {n} · {size}",
+        "清除地图缓存" to "Wyczyść pamięć podręczną map",
+        "地图缓存已清除" to "Pamięć podręczna map wyczyszczona",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangPl {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

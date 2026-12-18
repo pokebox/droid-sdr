@@ -962,7 +962,14 @@ internal object LangKo {
         "鼠标" to "마우스",
     )
 
-    val map: Map<String, String> = buildMap(933) {
+    private val extra: Map<String, String> = mapOf(
+        "地图缓存" to "지도 캐시",
+        "已缓存 {n} 张瓦片 · {size}" to "캐시된 타일 {n}개 · {size}",
+        "清除地图缓存" to "지도 캐시 지우기",
+        "地图缓存已清除" to "지도 캐시를 지웠습니다",
+    )
+
+    val map: Map<String, String> = buildMap(937) {
         putAll(part1)
         putAll(part2)
         putAll(part3)
@@ -971,5 +978,6 @@ internal object LangKo {
         putAll(part6)
         putAll(part7)
         putAll(part8)
+        putAll(extra)
     }
 }

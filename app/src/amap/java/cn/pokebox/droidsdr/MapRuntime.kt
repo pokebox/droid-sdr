@@ -1,6 +1,7 @@
 package cn.pokebox.droidsdr
 
 import android.app.Application
+import android.content.Context
 import com.amap.api.maps.MapsInitializer
 
 /**
@@ -11,6 +12,13 @@ import com.amap.api.maps.MapsInitializer
  * 距离换算、不出设备（见 AndroidManifest 的定位注释），符合声明内容。
  */
 internal object MapRuntime {
+    /** 高德底图由 SDK 自行管理缓存，本应用不提供地图缓存清理入口。 */
+    val hasTileCache: Boolean = false
+
+    fun tileCacheStats(ctx: Context): Pair<Long, Int> = 0L to 0
+
+    fun clearTileCache(ctx: Context) {}
+
     fun init(app: Application) {
         runCatching {
             MapsInitializer.updatePrivacyShow(app, true, true)
