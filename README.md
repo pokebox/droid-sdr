@@ -1,5 +1,7 @@
 # droidSDR
 
+[简体中文](README.md) · [English](README.en.md)
+
 Android 平台的原生软件无线电客户端：通过 USB OTG 直接驱动 HackRF、RSP1 与 RTL-SDR，提供频谱瀑布、多通道解调、录音与回放发射、ADS-B、POCSAG、SSTV 解码，以及局域网网页控制。
 
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%7C%20arm64--v8a-lightgrey)
