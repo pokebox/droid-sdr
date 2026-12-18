@@ -30,7 +30,7 @@ val amapKey: String = localProps.getProperty("amap.key")?.trim().orEmpty()
 //
 // 两个源码集提供同一个入口（AdsbMapOverlay / LocalOpenAdsbMap / MapRuntime）：
 //   src/amap/java  高德 3D 底图，需要 jar + key
-//   src/grid/java  自绘黑底 + 经纬网格，零依赖
+//   src/grid/java  自绘黑底 + 经纬网格（可选 -PosmMap：免费 OpenStreetMap 在线瓦片），零依赖
 //
 // 默认按条件自动选：有 jar 且有 key 才编高德，否则回落网格。
 // 也可以用 -PwithAmap / -PwithoutAmap 强制指定（例如想验证网格版但手上已有 jar）。
@@ -40,6 +40,11 @@ val amapEnabled: Boolean = when {
     project.hasProperty("withAmap") -> true
     else -> amapJar.exists() && amapKey.isNotEmpty()
 }
+
+// 开源地图（OpenStreetMap）在线瓦片：只属于 grid 源码集的可选能力。
+// 默认关闭，grid-release / grid-debug 保持纯离线经纬网格；
+// 传入 -PosmMap 时编出免费无 Key 的 OpenStreetMap 地图版（osm-release）。
+val osmMapEnabled: Boolean = project.hasProperty("osmMap")
 
 android {
     namespace = "cn.pokebox.droidsdr"
@@ -59,6 +64,7 @@ android {
 
         buildConfigField("String", "AMAP_KEY", "\"$amapKey\"")
         buildConfigField("boolean", "AMAP_ENABLED", "$amapEnabled")
+        buildConfigField("boolean", "OSM_MAP_ENABLED", "$osmMapEnabled")
 
         // 高德 SDK 从 AndroidManifest 的 meta-data 读 Key，这里把占位符替换成实际值。
         // 未启用高德时留空，清单里的 meta-data 无副作用（对应源码集不参与编译）。

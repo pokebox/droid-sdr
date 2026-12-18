@@ -172,7 +172,7 @@ The VIS framing (7 data bits LSB-first, even parity, 30 ms per bit) and the
 
 OpenStreetMap map tiles
 -----------------------
-The `grid` variant of the ADS-B aircraft map loads standard raster tiles
+The `osm` variant of the ADS-B aircraft map loads standard raster tiles
 from https://tile.openstreetmap.org/ on demand at runtime; no API key is
 needed. Map data © OpenStreetMap contributors, available under the Open
 Database License (ODbL) 1.0: https://www.openstreetmap.org/copyright

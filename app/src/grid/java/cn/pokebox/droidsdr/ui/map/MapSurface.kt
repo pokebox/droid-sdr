@@ -38,6 +38,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -139,6 +140,7 @@ private val GridMapContainer: MapContainer = { modifier, initialCenter, _, onTap
 
     // 相机/尺寸变化后，按当前视野请求需要的 OSM 瓦片（未联网时自动只显示网格底图）
     androidx.compose.runtime.LaunchedEffect(tick, size) {
+        if (!BuildConfig.OSM_MAP_ENABLED) return@LaunchedEffect
         if (size.width < 2 || size.height < 2) return@LaunchedEffect
         val w = size.width.toFloat()
         val h = size.height.toFloat()
@@ -202,7 +204,7 @@ private val GridMapContainer: MapContainer = { modifier, initialCenter, _, onTap
                 textMeasurer = textMeasurer,
                 minLabelGapPx = with(density) { 64.dp.toPx() }
             )
-            if (projector != null && w >= 2f && h >= 2f) {
+            if (BuildConfig.OSM_MAP_ENABLED && projector != null && w >= 2f && h >= 2f) {
                 val z = osmZoomFor(spanKm, centerLat, h)
                 val drew = drawOsmTiles(
                     projector = projector,
