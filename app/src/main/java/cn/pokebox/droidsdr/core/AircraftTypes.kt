@@ -149,7 +149,7 @@ object AircraftTypes {
         AIRLINES[code]?.let { builtin ->
             // 英文界面优先用离线库的官方英文名，保留内置条目的 IATA 与品牌色
             val e = AirlineDb.lookup(code)
-            if (I18n.isEnglish && e != null) {
+            if (!I18n.isChinese && e != null) {
                 return Airline(
                     name = e.name,
                     iata = builtin.iata,

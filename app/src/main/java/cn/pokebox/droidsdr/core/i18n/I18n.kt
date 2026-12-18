@@ -13,42 +13,68 @@ import java.util.Locale
  * 界面语言选项。
  *
  * 默认 [SYSTEM] 跟随系统：中文系语言（普通话、粤语及港澳台等中文区域）用中文，
- * 其余所有语言一律用英文。显式选择写入 SharedPreferences，重启后保留。
+ * 系统语言在支持列表内时用对应语言，其余语言默认英文。显式选择写入 SharedPreferences，重启后保留。
+ *
+ * [label] 一律用母语写法：用户误切到看不懂的语言时，仍能凭母语名找回自己的语言。
  */
 enum class AppLanguage(val id: String, val label: String) {
     SYSTEM("system", "跟随系统"),
     ZH("zh", "简体中文"),
-    EN("en", "English");
+    EN("en", "English"),
+    JA("ja", "日本語"),
+    DE("de", "Deutsch"),
+    ES("es", "Español"),
+    PT("pt", "Português"),
+    RU("ru", "Русский"),
+    FR("fr", "Français"),
+    KO("ko", "한국어"),
+    IT("it", "Italiano"),
+    PL("pl", "Polski"),
+    TH("th", "ไทย"),
+    TR("tr", "Türkçe"),
+    ID("id", "Bahasa Indonesia");
+
+    /** 选择器里显示的名字：跟随系统按当前语言翻译，其余语言始终显示母语名。 */
+    val displayLabel: String
+        get() = if (this == SYSTEM) I18n.t("跟随系统") else label
 
     companion object {
         fun fromId(id: String?): AppLanguage = entries.firstOrNull { it.id == id } ?: SYSTEM
+
+        /** 有独立译文表的语言代码（不含跟随系统与中文原文）。 */
+        val TRANSLATED_CODES: Set<String> = entries
+            .filter { it != SYSTEM && it != ZH }
+            .map { it.id }
+            .toSet()
     }
 }
 
 /**
  * 运行时多语言。
  *
- * 文案以中文原文为 key（默认语言即中文，缺翻译时自动回落中文），英文表见 [EnglishStrings]。
+ * 文案以中文原文为 key，各语言译文表见 [Translations]（英文为 [EnglishStrings]）。
+ * 查找顺序：当前语言 → 英文 → 中文原文；中文模式直接返回原文。
  * 当前语言保存在 Compose 的 [mutableStateOf] 中：切换语言只触发重组，不重建 Activity，
  * 不影响正在运行的 SDR 接收、录音等状态，切换即时生效。
  *
  * 动态文案使用 `{name}` 占位符：`t("已存 {where}", "where" to path)`。
- * 同一个中文词在不同语境下英文不同时，用 [tn] 指定变体 key（`"关闭#off"`）。
+ * 同一个中文词在不同语境下译文不同时，用 [tn] 指定变体 key（`"关闭#off"`）。
  */
 object I18n {
 
     private const val PREFS = "sdrpp_native"
     private const val KEY = "language"
 
-    /** 用户选择（SYSTEM / ZH / EN）。 */
+    /** 用户选择（SYSTEM / ZH / EN / JA / ...）。 */
     var mode: AppLanguage by mutableStateOf(AppLanguage.SYSTEM)
         private set
 
-    /** 当前生效语言："zh" 或 "en"。读取它即建立 Compose 订阅。 */
+    /** 当前生效语言代码（"zh" / "en" / "ja" / ...）。读取它即建立 Compose 订阅。 */
     var lang: String by mutableStateOf("zh")
         private set
 
-    val isEnglish: Boolean get() = lang == "en"
+    /** 当前界面是否为中文（中文用中文文案与中文专有名称，其余语言优先英文官方名）。 */
+    val isChinese: Boolean get() = lang == "zh"
 
     fun init(app: Application) {
         val saved = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -79,29 +105,37 @@ object I18n {
     }
 
     private fun resolve(m: AppLanguage): String = when (m) {
-        AppLanguage.ZH -> "zh"
-        AppLanguage.EN -> "en"
         AppLanguage.SYSTEM -> {
-            // 中文系：普通话/繁体（zh-*，含港澳台）、粤语（yue）及其它汉语方言代码
-            when (systemLanguage().lowercase(Locale.ROOT)) {
-                "zh", "yue", "cmn", "wuu", "hak", "nan" -> "zh"
-                // 非中文系语言一律默认英文
+            val sys = systemLanguage().lowercase(Locale.ROOT)
+            when {
+                // 中文系：普通话/繁体（zh-*，含港澳台）、粤语（yue）及其它汉语方言代码
+                sys in CHINESE_FAMILY -> "zh"
+                sys in AppLanguage.TRANSLATED_CODES -> sys
+                // 非中文系且未支持的语言默认英文
                 else -> "en"
             }
         }
+        AppLanguage.ZH -> "zh"
+        else -> m.id
+    }
+
+    /** 当前语言的模板；找不到时回落到英文，再回落到中文原文。 */
+    private fun lookup(key: String): String {
+        val cur = lang
+        if (cur == "zh") return key
+        Translations.table(cur)?.get(key)?.let { return it }
+        return EnglishStrings.en[key] ?: key
     }
 
     /** 翻译中文原文；当前语言为中文时直接返回原文。 */
     fun t(zh: String, vararg args: Pair<String, Any?>): String {
-        val cur = lang
-        val template = if (cur == "en") EnglishStrings.en[zh] ?: zh else zh
+        val template = lookup(zh)
         return if (args.isEmpty()) template else format(template, args)
     }
 
-    /** 带语境变体的翻译：英文表按 `"原文#variant"` 查找，中文仍显示原文。 */
+    /** 带语境变体的翻译：各表按 `"原文#variant"` 查找，中文仍显示原文。 */
     fun tn(zh: String, variant: String, vararg args: Pair<String, Any?>): String {
-        val cur = lang
-        val template = if (cur == "en") EnglishStrings.en["$zh#$variant"] ?: EnglishStrings.en[zh] ?: zh else zh
+        val template = if (lang == "zh") zh else lookup("$zh#$variant")
         return if (args.isEmpty()) template else format(template, args)
     }
 
@@ -110,6 +144,8 @@ object I18n {
         for ((k, v) in args) s = s.replace("{$k}", v?.toString() ?: "")
         return s
     }
+
+    private val CHINESE_FAMILY = setOf("zh", "yue", "cmn", "wuu", "hak", "nan")
 }
 
 /**

@@ -61,7 +61,7 @@ object AirlineDb {
      * 国家英文名 → 中文。只覆盖 1090 MHz 上常见的注册国；没收录的照抄英文，
      * 不猜、不缩写成别的国家。
      */
-    fun countryLabel(en: String): String = if (I18n.isEnglish) en else COUNTRY_ZH[en] ?: en
+    fun countryLabel(en: String): String = if (!I18n.isChinese) en else COUNTRY_ZH[en] ?: en
 
     private val COUNTRY_ZH: Map<String, String> = mapOf(
         "China" to "中国", "Hong Kong" to "中国香港", "Macao" to "中国澳门",

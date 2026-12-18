@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,6 +28,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -522,14 +525,37 @@ fun ControlSidePanel(
         SectionDivider()
         BandPlanSection(onBandsReload)
         SectionDivider()
-        // 语言入口：抽屉菜单底部，任何状态下都能调，不依赖硬件，也不占用功能标签页
+        // 语言入口：抽屉菜单底部，任何状态下都能调，不依赖硬件，也不占用功能标签页。
+        // 语言较多（跟随系统 + 13 种），用一行当前值 + 弹窗单选列表，避免 chips 横向挤不下。
         PanelSection(tr("语言")) {
             val langCtx = LocalContext.current
-            ChipScrollRow(
-                options = AppLanguage.entries.toList(),
-                current = I18n.mode,
-                labelOf = { tr(it.label) }
-            ) { I18n.setLanguage(langCtx, it) }
+            var pickerOpen by remember { mutableStateOf(false) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { pickerOpen = true }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("界面语言"),
+                    style = t.body,
+                    color = c.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(I18n.mode.displayLabel, style = t.body, color = c.accentPrimary)
+                Spacer(Modifier.width(6.dp))
+                Text("▾", style = t.body, color = c.textSecondary)
+            }
+            if (pickerOpen) {
+                LanguagePickerDialog(
+                    current = I18n.mode,
+                    onDismiss = { pickerOpen = false }
+                ) { picked ->
+                    I18n.setLanguage(langCtx, picked)
+                    pickerOpen = false
+                }
+            }
         }
         SectionDivider()
 
@@ -1120,6 +1146,62 @@ private fun WebAuthDialog(
                 pass = ""
                 onSave("", "")
             }) { Text(tr("关闭鉴权"), color = c.textSecondary) }
+        }
+    )
+}
+
+/**
+ * 语言单选弹窗：第一项为「跟随系统」（按当前语言显示），其后各语言始终用母语名。
+ * 选中立即生效并关闭，切换只触发重组、不重建 Activity。
+ */
+@Composable
+private fun LanguagePickerDialog(
+    current: AppLanguage,
+    onDismiss: () -> Unit,
+    onPick: (AppLanguage) -> Unit
+) {
+    val c = SdrTheme.colors
+    val t = SdrTheme.type
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = c.bgSurface,
+        title = { Text(tr("语言"), style = t.title, color = c.textPrimary) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                AppLanguage.entries.forEach { lang ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPick(lang) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        RadioButton(
+                            selected = lang == current,
+                            onClick = { onPick(lang) },
+                            colors = RadioButtonDefaults.colors(
+                                selectedColor = c.accentPrimary,
+                                unselectedColor = c.textTertiary
+                            )
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            lang.displayLabel,
+                            style = t.body,
+                            color = if (lang == current) c.accentPrimary else c.textPrimary
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(tr("取消"), color = c.textSecondary)
+            }
         }
     )
 }
