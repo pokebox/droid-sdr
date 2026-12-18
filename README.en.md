@@ -55,6 +55,14 @@ Installation: copy the APK to the phone, open it with a file manager and allow i
 7. Extended decoding: for ADS-B, set the sample rate to 2 MS/s first, then enable it in the "ADS-B" tab; the SSTV and POCSAG tabs provide their own switches and outputs.
 8. Web control: enable the service under "Web control" in the drawer, then open `http://<phone LAN IP>:8090` in a browser; set up login authentication first.
 
+## Interface Languages
+
+The app follows the system language by default: Chinese-family locales (`zh`, Cantonese `yue`, etc.) show Chinese, locales in the supported list show that language, and all other languages default to English. You can also pin a language under "Language" at the bottom of the side drawer; the change applies instantly without interrupting reception and is kept across restarts.
+
+Supported languages: `简体中文`, `English`, `日本語`, `Deutsch`, `Español`, `Português`, `Русский`, `Français`, `한국어`, `Italiano`, `Polski`, `ไทย`, `Türkçe`, `Bahasa Indonesia`.
+
+UI strings are keyed by the Chinese source text; each language has its own lazily loaded translation table, falling back to English and then to Chinese. Switching languages recomposes the UI in place without recreating the Activity. On non-Chinese locales, ADS-B airline and aircraft type names use the English official names from the offline database.
+
 ## Supported Devices
 
 | Device | USB ID | Sample rates | Analog bandwidth | Gain and power | Transmit |
@@ -176,6 +184,7 @@ Environment: JDK 17, Android SDK Platform 35, CMake 3.22.1, Gradle 8.14, ABI arm
 - The AMap basemap requires your own key; the grid variant is a black background with a lat/lon grid and no street map.
 - While the app is running it holds the USB handle of the connected device; "Disconnect" does not release it. It is released only when the app exits or you switch devices, so other SDR software cannot use the device in the meantime.
 - Web control is plain HTTP / WebSocket on the LAN with no HTTPS; without authentication, any host on the LAN can read state and change receive parameters (transmit commands are rejected).
+- The built-in web console (`assets/web/`) and Chinese-specific data such as railway LBJ messages and locomotive types are currently Chinese-only and do not follow the interface language.
 
 ## Privacy and Permissions
 
