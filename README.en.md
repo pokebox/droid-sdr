@@ -5,7 +5,7 @@
 A native software-defined radio client for Android: drives HackRF, RSP1 and RTL-SDR directly over USB OTG, with spectrum/waterfall display, multi-channel demodulation, recording and IQ playback transmission, ADS-B, POCSAG and SSTV decoding, plus a LAN web console.
 
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%7C%20arm64--v8a-lightgrey)
-![Version](https://img.shields.io/badge/version-1.2.6%20(120)-blue)
+![Version](https://img.shields.io/badge/version-1.2.7%20(121)-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)
 ![C++](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)
 [![License](https://img.shields.io/badge/license-GPL--3.0-orange)](LICENSE)
