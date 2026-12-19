@@ -15,6 +15,18 @@ import cn.pokebox.droidsdr.core.LatLon
  * GCJ-02，转换由各底图自己的 [coords] 负责（见 `MapSurface` 的 `xform` 参数），
  * 叠加层不关心差别。
  */
+/**
+ * 与后端无关的相机快照：用于切换底图（高德 / OSM / 经纬网格）时保持位置与缩放比例。
+ *
+ * 坐标统一为 WGS-84；spanKm 是当前视口的纵向地理跨度（公里），bearing 为屏幕上方对应的方位角。
+ */
+internal data class MapCamera(
+    val lat: Double,
+    val lon: Double,
+    val spanKm: Double,
+    val bearing: Float
+)
+
 internal interface MapHandle {
     /**
      * 当前投影：把底图坐标系的经纬度映射成屏幕像素。
@@ -49,6 +61,9 @@ internal interface MapHandle {
      * [force] = false 时若目标已在视野内就不动，避免点一下列表画面乱跳。
      */
     fun focusOn(lat: Double, lon: Double, force: Boolean = false) = Unit
+
+    /** 取当前相机快照（WGS-84 中心、纵向跨度 km、方位角），供切换底图时保持视角。 */
+    fun cameraSnapshot(): MapCamera? = null
 }
 
 /**
@@ -60,6 +75,7 @@ internal typealias MapContainer = @Composable (
     modifier: Modifier,
     initialCenter: LatLon?,
     initialZoom: Float,
+    initialCamera: MapCamera?,
     onTap: (x: Float, y: Float) -> Unit,
     onBearing: (Float) -> Unit,
     onReady: (MapHandle) -> Unit

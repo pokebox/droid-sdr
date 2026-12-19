@@ -38,7 +38,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cn.pokebox.droidsdr.BuildConfig
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -64,7 +63,7 @@ import kotlin.math.tan
  * 坐标：ADS-B 与底图都在 WGS-84，[xform] 传恒等。
  */
 @Composable
-internal fun MapSurface(
+internal fun CustomMapSurface(
     adsb: AdsbState,
     me: LatLon?,
     selectedIcao: String?,
@@ -75,10 +74,14 @@ internal fun MapSurface(
     onBearingChange: (Float) -> Unit = {},
     labelExclusions: List<Rect> = emptyList(),
     onHandle: (MapHandle?) -> Unit = {},
-    coverage: RadarCoverage? = null
+    coverage: RadarCoverage? = null,
+    /** true：优先显示 OSM 在线瓦片（离线自动回落网格）；false：纯离线经纬网格。 */
+    osmEnabled: Boolean = true,
+    /** 从高德等其它底图切过来时带入的视角；网格内部 OSM/GRID 互切时由本容器自身状态保持。 */
+    initialCamera: MapCamera? = null
 ) {
     MapSurfaceCore(
-        container = GridMapContainer,
+        container = customMapContainer(osmEnabled, initialCamera),
         adsb = adsb,
         me = me,
         selectedIcao = selectedIcao,
@@ -89,7 +92,8 @@ internal fun MapSurface(
         onBearingChange = onBearingChange,
         labelExclusions = labelExclusions,
         onHandle = onHandle,
-        coverage = coverage
+        coverage = coverage,
+        initialCamera = initialCamera
         // 网格底图与 ADS-B 同为 WGS-84，不需要坐标转换
     )
 }
@@ -105,19 +109,31 @@ private const val KM_PER_DEG = 111.32
  * 手势自己处理（拖动平移、双指缩放），不消费点击 —— 点选由上层按投影换算，
  * 与高德版走同一条路径（`MapHandle.fromScreen` → 最近目标）。
  */
-private val GridMapContainer: MapContainer = { modifier, initialCenter, _, onTap, onBearing, onReady ->
+private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): MapContainer =
+    { modifier, initialCenter, _, cameraIn, onTap, onBearing, onReady ->
     val c = SdrTheme.colors
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val ctx = LocalContext.current
+    // 下拉框切换底图时可能会重组出新的 lambda；用状态读最新值，保证 remember 状态不丢
+    val osmOn by androidx.compose.runtime.rememberUpdatedState(osmEnabled)
     // 瓦片加载完成后 +1，Canvas 读取它建立重绘依赖
     var tileTick by remember { mutableIntStateOf(0) }
 
-    // 相机状态。初值优先用定位，没有就用第一个有位置的目标，再没有就落在（0,0）附近
-    var centerLat by remember { mutableDoubleStateOf(initialCenter?.lat ?: 22.6) }
-    var centerLon by remember { mutableDoubleStateOf(initialCenter?.lon ?: 113.8) }
-    var spanKm by remember { mutableDoubleStateOf(60.0) }
-    var bearing by remember { mutableFloatStateOf(0f) }
+    // 相机状态。切换底图带入的快照优先；否则用定位 / 第一个有位置的目标 / 默认点。
+    // spanKm 在这里先夹到本底图支持的范围（2~2000 km）：从高德最大级别切过来时
+    // 相当于按网格版支持的最大缩放显示。
+    val initCam = cameraIn ?: initialCamera
+    var centerLat by remember {
+        mutableDoubleStateOf(initCam?.lat ?: initialCenter?.lat ?: 22.6)
+    }
+    var centerLon by remember {
+        mutableDoubleStateOf(initCam?.lon ?: initialCenter?.lon ?: 113.8)
+    }
+    var spanKm by remember {
+        mutableDoubleStateOf((initCam?.spanKm ?: 60.0).coerceIn(SPAN_MIN_KM, SPAN_MAX_KM))
+    }
+    var bearing by remember { mutableFloatStateOf(initCam?.bearing ?: 0f) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var tick by remember { mutableStateOf(0) }
 
@@ -136,11 +152,14 @@ private val GridMapContainer: MapContainer = { modifier, initialCenter, _, onTap
         )
     }
 
-    androidx.compose.runtime.LaunchedEffect(Unit) { onReady(handle) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        onReady(handle)
+        if (bearing != 0f) onBearing(bearing)
+    }
 
     // 相机/尺寸变化后，按当前视野请求需要的 OSM 瓦片（未联网时自动只显示网格底图）
-    androidx.compose.runtime.LaunchedEffect(tick, size) {
-        if (!BuildConfig.OSM_MAP_ENABLED) return@LaunchedEffect
+    androidx.compose.runtime.LaunchedEffect(tick, size, osmOn) {
+        if (!osmOn) return@LaunchedEffect
         if (size.width < 2 || size.height < 2) return@LaunchedEffect
         val w = size.width.toFloat()
         val h = size.height.toFloat()
@@ -204,7 +223,7 @@ private val GridMapContainer: MapContainer = { modifier, initialCenter, _, onTap
                 textMeasurer = textMeasurer,
                 minLabelGapPx = with(density) { 64.dp.toPx() }
             )
-            if (BuildConfig.OSM_MAP_ENABLED && projector != null && w >= 2f && h >= 2f) {
+            if (osmOn && projector != null && w >= 2f && h >= 2f) {
                 val z = osmZoomFor(spanKm, centerLat, h)
                 val drew = drawOsmTiles(
                     projector = projector,
@@ -279,6 +298,9 @@ private class GridHandle(
     override fun focusOn(lat: Double, lon: Double, force: Boolean) {
         setCenter(lat, lon)
     }
+
+    override fun cameraSnapshot(): MapCamera =
+        MapCamera(centerLat(), centerLon(), spanKm(), bearingOf())
 }
 
 /**

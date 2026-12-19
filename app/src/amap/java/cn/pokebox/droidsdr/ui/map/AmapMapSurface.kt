@@ -15,6 +15,8 @@ import com.amap.api.maps.CameraUpdateFactory
 import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import android.graphics.Point
+import kotlin.math.cos
+import kotlin.math.pow
 
 /**
  * 高德底图后端。
@@ -23,7 +25,7 @@ import android.graphics.Point
  * 飞机/航迹/距离圈等叠加物由 [MapSurfaceCore] 用 Compose 画，与网格版共用同一份代码。
  */
 @Composable
-internal fun MapSurface(
+internal fun AmapMapSurface(
     adsb: AdsbState,
     me: LatLon?,
     selectedIcao: String?,
@@ -34,7 +36,8 @@ internal fun MapSurface(
     onBearingChange: (Float) -> Unit = {},
     labelExclusions: List<Rect> = emptyList(),
     onHandle: (MapHandle?) -> Unit = {},
-    coverage: RadarCoverage? = null
+    coverage: RadarCoverage? = null,
+    initialCamera: MapCamera? = null
 ) {
     MapSurfaceCore(
         container = AmapMapContainer,
@@ -49,20 +52,23 @@ internal fun MapSurface(
         labelExclusions = labelExclusions,
         onHandle = onHandle,
         coverage = coverage,
+        initialCamera = initialCamera,
         // 高德底图是 GCJ-02，叠加层的坐标必须先转过去
         xform = { la, lo -> ChinaCoord.wgs84ToGcj02(la, lo).let { LatLon(it.lat, it.lon) } }
     )
 }
 
-private val AmapMapContainer: MapContainer = { modifier, initialCenter, initialZoom, onTap, onBearing, onReady ->
-    AmapContainer(
-        modifier = modifier,
-        initialCenter = initialCenter,
-        initialZoom = initialZoom,
-        onMapTap = onTap,
-        onMapReady = { map -> onReady(AmapHandle(map, onBearing)) }
-    )
-}
+private val AmapMapContainer: MapContainer =
+    { modifier, initialCenter, initialZoom, initialCamera, onTap, onBearing, onReady ->
+        AmapContainer(
+            modifier = modifier,
+            initialCenter = initialCenter,
+            initialZoom = initialZoom,
+            initialCamera = initialCamera,
+            onMapTap = onTap,
+            onMapReady = { map -> onReady(AmapHandle(map, onBearing)) }
+        )
+    }
 
 /** 把高德 MapView 包成底图无关的 [MapHandle]。 */
 private class AmapHandle(
@@ -73,6 +79,9 @@ private class AmapHandle(
     /** 相机每变一次 +1。Compose 读它建立重绘依赖，拖动/旋转时无需重组。 */
     private var tick by mutableIntStateOf(0)
     override val cameraTick: Int get() = tick
+    /** 最近一次投影用的视口尺寸（px），用于切换底图时测量实际地理跨度。 */
+    private var lastWidthPx: Int = 0
+    private var lastHeightPx: Int = 0
 
     init {
         // 手势旋转 / 拖动 / 缩放都走这两个回调：不注册的话叠加层不会重绘，
@@ -93,6 +102,8 @@ private class AmapHandle(
 
     override fun projector(width: Float, height: Float): LocalProjector? {
         if (width < 2f || height < 2f) return null
+        lastWidthPx = width.toInt()
+        lastHeightPx = height.toInt()
         val proj = runCatching { map.projection }.getOrNull() ?: return null
         val cx = width / 2f
         val cy = height / 2f
@@ -168,5 +179,39 @@ private class AmapHandle(
                 )
             )
         }
+    }
+
+    /**
+     * 相机快照：中心从高德 GCJ-02 转回 WGS-84；纵向跨度不依赖高德 zoom 的刻度约定，
+     * 直接用投影把屏幕中心与底边中点换算成经纬度再求大圆距离 —— 与正常 On-Screen 比例一一对应。
+     * 投影不可用时退回墨卡托公式估算。
+     */
+    override fun cameraSnapshot(): MapCamera? {
+        val cam = runCatching { map.cameraPosition }.getOrNull() ?: return null
+        val target = cam.target ?: return null
+        val wgs = ChinaCoord.gcj02ToWgs84(target.latitude, target.longitude)
+        val spanKm = measuredVerticalSpanKm() ?: run {
+            val h = lastHeightPx.takeIf { it > 0 } ?: 800
+            val mpp = 156543.03392 * cos(Math.toRadians(wgs.lat)).coerceAtLeast(0.01) /
+                2.0.pow(cam.zoom.toDouble())
+            mpp * h / 1000.0
+        }
+        return MapCamera(wgs.lat, wgs.lon, spanKm, cam.bearing)
+    }
+
+    private fun measuredVerticalSpanKm(): Double? {
+        val w = lastWidthPx
+        val h = lastHeightPx
+        if (w < 2 || h < 2) return null
+        return runCatching {
+            val proj = map.projection
+            val center = proj.fromScreenLocation(Point(w / 2, h / 2))
+            val bottom = proj.fromScreenLocation(Point(w / 2, h))
+            val km = latLngDistanceKm(
+                center.latitude, center.longitude,
+                bottom.latitude, bottom.longitude
+            ) * 2.0
+            km.takeIf { it.isFinite() && it > 0.001 }
+        }.getOrNull()
     }
 }

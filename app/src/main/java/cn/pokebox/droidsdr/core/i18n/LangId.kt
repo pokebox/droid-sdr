@@ -967,6 +967,9 @@ internal object LangId {
         "已缓存 {n} 张瓦片 · {size}" to "{n} ubin di-cache · {size}",
         "清除地图缓存" to "Hapus cache peta",
         "地图缓存已清除" to "Cache peta dihapus",
+        "底图" to "Peta dasar",
+        "高德地图" to "AMap",
+        "经纬网格" to "Kisi lat/lon",
     )
 
     val map: Map<String, String> = buildMap(937) {

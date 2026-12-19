@@ -304,6 +304,8 @@ internal fun MapSurfaceCore(
     xform: (Double, Double) -> LatLon = { la, lo -> LatLon(la, lo) },
     /** 底图就绪后交出控制句柄，供页面层做"回北/定位"这类相机操作。 */
     onHandle: (MapHandle?) -> Unit = {},
+    /** 切换底图时带入的相机快照；null 时按 [me] / 默认缩放初始化。 */
+    initialCamera: MapCamera? = null,
     /**
      * 天线覆盖范围累积器。null = 不画这一层。
      *
@@ -432,6 +434,7 @@ internal fun MapSurfaceCore(
                 LatLon(it.lat!!, it.lon!!)
             },
             DEFAULT_MAP_ZOOM,
+            initialCamera,
             { px, py ->
                 handle?.let { h ->
                     val ll = h.fromScreen(px, py)

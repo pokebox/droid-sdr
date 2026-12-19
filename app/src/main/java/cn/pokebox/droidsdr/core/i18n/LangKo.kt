@@ -967,6 +967,9 @@ internal object LangKo {
         "已缓存 {n} 张瓦片 · {size}" to "캐시된 타일 {n}개 · {size}",
         "清除地图缓存" to "지도 캐시 지우기",
         "地图缓存已清除" to "지도 캐시를 지웠습니다",
+        "底图" to "배경 지도",
+        "高德地图" to "AMap",
+        "经纬网格" to "위경도 격자",
     )
 
     val map: Map<String, String> = buildMap(937) {

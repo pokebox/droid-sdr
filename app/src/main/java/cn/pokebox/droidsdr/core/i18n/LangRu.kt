@@ -967,6 +967,9 @@ internal object LangRu {
         "已缓存 {n} 张瓦片 · {size}" to "В кэше плиток: {n} · {size}",
         "清除地图缓存" to "Очистить кэш карт",
         "地图缓存已清除" to "Кэш карт очищен",
+        "底图" to "Подложка",
+        "高德地图" to "AMap",
+        "经纬网格" to "Сетка широты/долготы",
     )
 
     val map: Map<String, String> = buildMap(937) {

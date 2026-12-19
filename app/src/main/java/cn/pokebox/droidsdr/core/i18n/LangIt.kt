@@ -967,6 +967,9 @@ internal object LangIt {
         "已缓存 {n} 张瓦片 · {size}" to "{n} tasselli in cache · {size}",
         "清除地图缓存" to "Svuota cache mappe",
         "地图缓存已清除" to "Cache mappe svuotata",
+        "底图" to "Mappa di base",
+        "高德地图" to "AMap",
+        "经纬网格" to "Griglia lat/lon",
     )
 
     val map: Map<String, String> = buildMap(937) {

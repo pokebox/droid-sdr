@@ -967,6 +967,9 @@ internal object LangTr {
         "已缓存 {n} 张瓦片 · {size}" to "Önbellekte {n} döşeme · {size}",
         "清除地图缓存" to "Harita önbelleğini temizle",
         "地图缓存已清除" to "Harita önbelleği temizlendi",
+        "底图" to "Altlık harita",
+        "高德地图" to "AMap",
+        "经纬网格" to "Enlem/boylam ızgarası",
     )
 
     val map: Map<String, String> = buildMap(937) {

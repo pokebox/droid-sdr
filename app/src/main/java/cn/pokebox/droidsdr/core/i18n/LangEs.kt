@@ -967,6 +967,9 @@ internal object LangEs {
         "已缓存 {n} 张瓦片 · {size}" to "{n} teselas en caché · {size}",
         "清除地图缓存" to "Borrar caché de mapas",
         "地图缓存已清除" to "Caché de mapas borrada",
+        "底图" to "Mapa base",
+        "高德地图" to "AMap",
+        "经纬网格" to "Cuadrícula lat/lon",
     )
 
     val map: Map<String, String> = buildMap(937) {

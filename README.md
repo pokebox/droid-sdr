@@ -32,17 +32,16 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 
 ## 下载与安装
 
-预编译 APK 发布在 [GitHub Releases](https://github.com/pokebox/droid-sdr/releases) 页面，按版本下载对应资产即可；也可由源码构建，`tools/build_release.sh` 一次生成五个变体：
+预编译 APK 发布在 [GitHub Releases](https://github.com/pokebox/droid-sdr/releases) 页面，按版本下载对应资产即可；也可由源码构建，`tools/build_release.sh` 一次生成四个变体：
 
 | 变体 | 底图 | 依赖 | 适用 |
 |---|---|---|---|
-| `droidSDR-<版本>-amap-release-<时间>.apk` | 高德 3D | 高德 SDK + 自备 Key | 日常使用 |
-| `droidSDR-<版本>-osm-release-<时间>.apk` | OpenStreetMap 瓦片 + 离线经纬网格 | 无 | 免费开源地图（无需 Key，推荐开源分发） |
-| `droidSDR-<版本>-grid-release-<时间>.apk` | 自绘经纬网格 | 无 | 纯离线 / 小体积分发 |
-| `droidSDR-<版本>-amap-debug-<时间>.apk` | 高德 3D | 同上 | 调试 |
-| `droidSDR-<版本>-grid-debug-<时间>.apk` | 自绘经纬网格 | 无 | 调试 |
+| `droidSDR-<版本>-amap-release-<时间>.apk` | 高德 3D / OpenStreetMap / 经纬网格 | 高德 SDK + 自备 Key | 完整版（推荐日常使用） |
+| `droidSDR-<版本>-grid-release-<时间>.apk` | OpenStreetMap / 经纬网格 | 无 | 开源版（无需 Key，可自由分发） |
+| `droidSDR-<版本>-amap-debug-<时间>.apk` | 高德 3D / OpenStreetMap / 经纬网格 | 同上 | 完整版调试 |
+| `droidSDR-<版本>-grid-debug-<时间>.apk` | OpenStreetMap / 经纬网格 | 无 | 开源版调试 |
 
-系统要求：Android 8.0（API 26）及以上，arm64-v8a。三种底图版本功能一致，仅 ADS-B 地图底图不同：`amap` 使用高德 3D 底图（需 SDK 与 Key）；`osm` 使用 OpenStreetMap 标准瓦片（无需 Key，按需联网并缓存到应用缓存目录，保留 30 天、上限 256 MB；可在侧栏「地图缓存」查看占用并一键清除，系统设置里的「清除缓存」也会一并清掉地图数据；无网络时自动回落到自绘黑底经纬网格）；`grid` 为纯离线自绘经纬网格，不加载在线瓦片。高德 jar 与 Key 不入库，缺失时自动回退 `grid` 版。高德 SDK 为专有软件，不在本仓库源码中，也不适用本项目的 GPL-3.0 许可；`amap` 变体由使用者自行获取 SDK 构建，其二进制受高德开发者许可约束；可自由分发的开源产物为不含专有 SDK 的 `osm` 与 `grid` 变体。
+系统要求：Android 8.0（API 26）及以上，arm64-v8a。两个版本功能一致，仅地图后端不同：`amap` 为完整版，内置高德 3D 底图（需 SDK 与 Key），同时支持 OpenStreetMap 瓦片与纯离线经纬网格；`grid` 为开源版，不含高德 SDK，提供 OpenStreetMap 瓦片与经纬网格两种底图。地图页顶栏的「底图」下拉框可随时切换：完整版可选 高德 / OpenStreetMap / 经纬网格，开源版可选 OpenStreetMap / 经纬网格，选择会被记住。OpenStreetMap 模式无需 Key，按需联网并缓存到应用缓存目录，保留 30 天、上限 256 MB；可在侧栏「地图缓存」查看占用并一键清除，系统设置里的「清除缓存」也会一并清掉地图数据；无网络时自动回落到自绘黑底经纬网格。高德 jar 与 Key 不入库，缺失时自动回退 `grid` 开放版。高德 SDK 为专有软件，不在本仓库源码中，也不适用本项目的 GPL-3.0 许可；`amap` 变体由使用者自行获取 SDK 构建，其二进制受高德开发者许可约束；可自由分发的开源产物为不含专有 SDK 的 `grid` 变体。
 
 安装方式：将 APK 复制到手机，用文件管理器打开并允许安装未知来源应用（侧载）。配置了 `keystore.properties` 时，release 与 debug 均使用同一发布密钥签名；应用启动时校验签名指纹，重签或被篡改的安装包将被拒绝运行。构建与签名细节见 [docs/BUILD.md](docs/BUILD.md)。
 
@@ -107,7 +106,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - 采样率必须为 2 MS/s，开启后占用全带宽并切至 1090 MHz，音频通道暂停。
 - 解调与解码派生自 [dump1090](https://github.com/antirez/dump1090)，处理 DF11 / 17 / 18 报文；支持 ICAO 地址、呼号、高度、位置（CPR 全局与局部解码）、地速、航迹、垂直速率、应答机编码与信号强度。
 - 目标列表显示航司、机型、注册号、类别、信号强度（逐帧平滑与峰值）与累计帧数；离线航司库与机型库随应用分发。
-- 飞机地图支持高德 3D 底图、OpenStreetMap 在线瓦片（`osm` 版，无需 Key，离线自动回落自绘经纬网格）或纯离线经纬网格（`grid` 版）、航迹按高度渐变着色、三维垂距抽稀、天线覆盖范围图层、公制 / 英制切换、北向上 / 跟随手机切换。
+- 飞机地图支持高德 3D（完整版）、OpenStreetMap 在线瓦片（无需 Key，离线自动回落自绘经纬网格）与纯离线经纬网格，地图界面顶栏底图下拉框可随时切换、航迹按高度渐变着色、三维垂距抽稀、天线覆盖范围图层、公制 / 英制切换、北向上 / 跟随手机切换。
 - 定位权限仅用于计算目标相对本机的方位与距离，以及单帧 CPR 的本地解码；未授权时 ADS-B 照常工作，仅不显示距离与方位。
 - 开启网页控制后，可由 `/data/aircraft.json`（字段风格与 dump1090-fa 的 `aircraft.json` 一致）获取目标数据。
 
@@ -152,7 +151,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 
 ```bash
 ./tools/fetch_amap_sdk.sh          # 可选：获取高德 SDK（不入库）
-./tools/build_release.sh           # {高德, 开源地图, 网格} × release + {高德, 网格} × debug
+./tools/build_release.sh           # {完整版, 开源版} × {release, debug}
 ./tools/build_release.sh debug     # 仅高德 debug
 ```
 
@@ -183,7 +182,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - 发射仅 HackRF 支持且为半双工；RSP1 / RTL-SDR 仅接收。
 - ADS-B 需 2 MS/s 且独占全带宽，期间音频通道暂停；仅处理 DF11 / 17 / 18 报文。
 - 不含 DVB、DMR、P25、D-STAR 等数字电视与数字语音解码，也不支持 FLEX 寻呼。
-- 高德底图需自备 Key；`osm` 版使用 OpenStreetMap 标准瓦片（无需 Key，需要联网，已加载瓦片缓存在应用缓存目录；无网络时显示黑底经纬网格）；`grid` 版为纯离线经纬网格。
+- 高德底图需自备 Key（仅完整版提供）；OpenStreetMap 底图无需 Key，但需要联网，已加载瓦片缓存在应用缓存目录，无网络时显示黑底经纬网格；经纬网格底图纯离线可用。
 - 应用运行期间持有已连接设备的 USB 句柄，「断开设备」不会释放；退出应用或切换设备后才释放，期间其它 SDR 软件无法占用该设备。
 - 网页控制为局域网明文 HTTP / WebSocket，暂未提供 HTTPS；未设置鉴权时局域网内任意主机均可读取状态并修改接收参数（发射命令被拒绝）。
 - 内置网页控制台（`assets/web/`）与铁路 LBJ / 机车车型等中文专有数据目前仅提供中文，不随界面语言切换。
@@ -191,7 +190,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 ## 隐私与权限
 
 - 无账号体系、无广告、无统计或遥测上报；默认运行不访问互联网。
-- 联网仅用于在线地图瓦片（`amap` 版的高德底图、`osm` 版 ADS-B 地图的 OpenStreetMap 瓦片，以及内置网页中的高德 / OpenStreetMap 瓦片）以及本机局域网服务；网页控制（8090）与 rigctld（4532）均由用户开启。
+- 联网仅用于在线地图瓦片（完整版的高德底图或 OpenStreetMap 底图、开源版的 OpenStreetMap 底图，以及内置网页中的高德 / OpenStreetMap 瓦片）以及本机局域网服务；网页控制（8090）与 rigctld（4532）均由用户开启。
 - 定位权限仅用于 ADS-B 页面的相对方位与距离计算、单帧 CPR 本地解码；位置数据不写入磁盘、不参与联网请求。
 - 麦克风权限用于按住说话与 SSTV 麦克风接收；存储 / 媒体音频权限用于列出自定义目录中的录音文件与选择保存位置。
 - 前台服务、通知与唤醒锁权限用于接收期间的保活与录制状态展示。
@@ -203,7 +202,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 
 应用包含或链接多个第三方组件，其来源、修改说明与许可见 [NOTICE](NOTICE) 与 `app/src/main/assets/licenses/`。对外分发构建产物时须遵守 GPL-3.0 与各组件的许可义务（包括提供对应源码、保留声明）。应用内通过「菜单 → LICENSE」打开许可证页面，可查看本应用声明、第三方组件清单与各许可全文。
 
-高德 3D 地图 SDK 为专有软件，不在本仓库源码中，也不适用本项目的 GPL-3.0 许可。`tools/fetch_amap_sdk.sh` 仅在构建时由使用者自行下载 SDK；`amap` 变体 APK 及其中的高德二进制受高德开发者许可约束，不属于本项目以 GPL-3.0 分发的开源产物。开源构建请使用不含专有依赖的 `osm` 或 `grid` 变体。
+高德 3D 地图 SDK 为专有软件，不在本仓库源码中，也不适用本项目的 GPL-3.0 许可。`tools/fetch_amap_sdk.sh` 仅在构建时由使用者自行下载 SDK；`amap` 变体 APK 及其中的高德二进制受高德开发者许可约束，不属于本项目以 GPL-3.0 分发的开源产物。开源构建请使用不含专有依赖的 `grid` 变体。
 
 | 组件 | 位置 | 许可与说明 |
 |---|---|---|
@@ -214,7 +213,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 | libmirisdr-4 | `libmirisdr.so`、`tools/patches/libmirisdr-open-fd.patch` | GPL-2.0-or-later；增加 `mirisdr_open_fd()` |
 | rtl-sdr 2.0.2 | `librtlsdr.so`、`tools/patches/librtlsdr-open-fd.patch` | GPL-2.0-or-later；增加 `rtlsdr_open_fd()` |
 | Leaflet 1.9.4 | `app/src/main/assets/web/` | BSD-2-Clause；内置网页地图 |
-| OpenStreetMap 瓦片数据 | 运行时按需加载 `tile.openstreetmap.org`（`osm` 版） | 地图数据 © OpenStreetMap contributors，ODbL 1.0；遵循 OSM 瓦片使用政策，不随 APK 分发 |
+| OpenStreetMap 瓦片数据 | 运行时按需加载 `tile.openstreetmap.org`（完整版与开源版的 OSM 底图） | 地图数据 © OpenStreetMap contributors，ODbL 1.0；遵循 OSM 瓦片使用政策，不随 APK 分发 |
 | SSTV 模式参数与解调架构参考 | `app/src/main/java/cn/pokebox/droidsdr/core/sstv/` | 参考 J. L. Barber、SSTVEncoder2（Apache-2.0）、robot36（0BSD），未复制其代码 |
 | 高德 3D 地图 SDK | 构建时由 `tools/fetch_amap_sdk.sh` 获取，不在本仓库中 | 专有软件，不适用 GPL-3.0；按高德开发者许可使用 |
 | tar1090-db | `tools/build_aircraft_db.py`、`tools/build_airline_db.py` | 离线机型库与航司库的数据来源 |
@@ -227,7 +226,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 - [AlexandreRouma/hackrf](https://github.com/AlexandreRouma/hackrf)、[libusb](https://github.com/libusb/libusb)、[f4exb/libmirisdr-4](https://github.com/f4exb/libmirisdr-4)、[osmocom/rtl-sdr](https://gitea.osmocom.org/sdr/rtl-sdr)：USB 设备驱动。
 - [Olga Miller（SSTVEncoder2）](https://github.com/olgamiller/SSTVEncoder2)、[Ahmet Inan（robot36）](https://github.com/xdsopl/robot36)、[J. L. Barber](http://www.barberdsp.com/downloads/Dayton%20Paper.pdf)：SSTV 模式参数与实现参考。
 - [Leaflet](https://leafletjs.com)：网页地图渲染。
-- [OpenStreetMap](https://www.openstreetmap.org/copyright)：`osm` 版 ADS-B 地图与内置网页地图的免费瓦片数据（© OpenStreetMap contributors，ODbL）。
+- [OpenStreetMap](https://www.openstreetmap.org/copyright)：ADS-B 地图的 OSM 底图与内置网页地图的免费瓦片数据（© OpenStreetMap contributors，ODbL）。
 - [wiedehopf/tar1090-db](https://github.com/wiedehopf/tar1090-db)：离线机型库与航司库数据。
 
 ## 赞赏

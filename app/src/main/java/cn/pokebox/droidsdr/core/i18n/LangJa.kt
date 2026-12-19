@@ -967,6 +967,9 @@ internal object LangJa {
         "已缓存 {n} 张瓦片 · {size}" to "キャッシュ済み {n} タイル · {size}",
         "清除地图缓存" to "地図キャッシュを削除",
         "地图缓存已清除" to "地図キャッシュを削除しました",
+        "底图" to "ベースマップ",
+        "高德地图" to "AMap",
+        "经纬网格" to "緯度経度グリッド",
     )
 
     val map: Map<String, String> = buildMap(937) {

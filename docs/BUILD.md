@@ -66,7 +66,7 @@ gradle testDebugUnitTest               # 单元测试
 `-PwithNative` 不可省略，否则不含 `libsdrhost.so`，无法连接 HackRF
 （`build_release.sh` 已带）。
 
-### 3.1 一次出五个包（发版用）
+### 3.1 一次出四个包（发版用）
 
 ```bash
 ./tools/build_release.sh            # {高德, 开源地图, 网格} × release + {高德, 网格} × debug
@@ -76,16 +76,15 @@ gradle testDebugUnitTest               # 单元测试
 产物按版本号 + 后端 + 类型命名，统一落在 `dist/`（已在 .gitignore 里）：
 
 ```
-dist/droidSDR-1.1.6-amap-release-1031-2051.apk    27 MB
-dist/droidSDR-1.1.6-osm-release-1031-2051.apk     3.9 MB   # 免费 OpenStreetMap，无需 Key
-dist/droidSDR-1.1.6-grid-release-1031-2051.apk    3.9 MB   # 纯离线经纬网格
+dist/droidSDR-1.1.6-amap-release-1031-2051.apk    27 MB   # 完整版：高德 / OSM / 经纬网格
+dist/droidSDR-1.1.6-grid-release-1031-2051.apk   3.9 MB   # 开源版：OSM / 经纬网格
 dist/droidSDR-1.1.6-amap-debug-1031-2051.apk      57 MB
 dist/droidSDR-1.1.6-grid-debug-1031-2051.apk      43 MB
 ```
 
-五个包必须分五次 Gradle 调用：地图后端是靠源码集切换的，属于构建配置的一部分；
-`osm-release` 与 `grid-release` 共用 grid 源码集，由 `-PosmMap` 打开 OpenStreetMap 在线瓦片，
-默认关闭时是纯离线经纬网格。脚本已经把这五次的参数、命名、归档都封装好。
+四个包必须分四次 Gradle 调用：地图后端是靠源码集切换的，属于构建配置的一部分，
+一次调用产不出两种。脚本已经把四次的参数、命名、归档都封装好。
+两个版本都在地图页顶栏提供底图下拉框（完整版：高德 / OSM / 经纬网格；开源版：OSM / 经纬网格）。
 
 发版前改 `app/build.gradle.kts`：
 

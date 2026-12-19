@@ -967,6 +967,9 @@ internal object LangPl {
         "已缓存 {n} 张瓦片 · {size}" to "Zbuforowane kafelki: {n} · {size}",
         "清除地图缓存" to "Wyczyść pamięć podręczną map",
         "地图缓存已清除" to "Pamięć podręczna map wyczyszczona",
+        "底图" to "Mapa bazowa",
+        "高德地图" to "AMap",
+        "经纬网格" to "Siatka szer./dł.",
     )
 
     val map: Map<String, String> = buildMap(937) {

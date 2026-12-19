@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,10 +61,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import cn.pokebox.droidsdr.MapRuntime
 import cn.pokebox.droidsdr.core.Aircraft
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.core.LocationTracker
+import cn.pokebox.droidsdr.ui.map.BasemapMode
+import cn.pokebox.droidsdr.ui.map.BasemapPrefs
+import cn.pokebox.droidsdr.ui.map.MapCamera
 import cn.pokebox.droidsdr.ui.map.MapHandle
 import cn.pokebox.droidsdr.ui.map.MapSurface
 import cn.pokebox.droidsdr.ui.map.RadarCoverage
@@ -127,6 +133,14 @@ fun AdsbMapOverlay(
 
     // 定位权限与跟踪开关
     val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 当前底图与下拉框展开状态：完整版可选 高德 / OSM / 经纬网格，开源版可选 OSM / 经纬网格
+    var basemap by remember {
+        mutableStateOf(BasemapPrefs.load(ctx, MapRuntime.availableBasemaps))
+    }
+    var basemapMenu by remember { mutableStateOf(false) }
+    // 切换底图时从旧底图抓取的相机快照（WGS-84 中心 / 纵向跨度 / 方位角），
+    // 交给新底图作为初始视角；缩放超限由新底图夹到其支持的最大/最小值。
+    var initialCamera by remember { mutableStateOf<MapCamera?>(null) }
     var canLocate by remember { mutableStateOf(LocationTracker.hasPermission(ctx)) }
     val locPermission = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -199,6 +213,49 @@ fun AdsbMapOverlay(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    // 底图下拉框：完整版 高德/OSM/经纬网格，开源版 OSM/经纬网格
+                    Box {
+                        Text(
+                            text = basemap.displayLabel + " ▾",
+                            style = t.caption,
+                            fontSize = 11.sp,
+                            color = c.accentPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(c.bgSurface)
+                                .clickable { basemapMenu = true }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                        DropdownMenu(
+                            expanded = basemapMenu,
+                            onDismissRequest = { basemapMenu = false },
+                            containerColor = c.bgSurface
+                        ) {
+                            MapRuntime.availableBasemaps.forEach { mode ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            mode.displayLabel,
+                                            style = t.body,
+                                            color = if (mode == basemap) c.accentPrimary else c.textPrimary
+                                        )
+                                    },
+                                    onClick = {
+                                        if (mode != basemap) {
+                                            // 在切换前抓快照：新底图按这个中心、跨度和方位角打开
+                                            mapHandle?.cameraSnapshot()?.let { initialCamera = it }
+                                            basemap = mode
+                                            BasemapPrefs.save(ctx, mode)
+                                        }
+                                        basemapMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
                     // 显示单位：地图上直接能切，不用退出去再点一次。
                     // 放顶栏是因为右下角那三个是"地图操作"，混进去反而更乱。
                     Text(
@@ -238,6 +295,8 @@ fun AdsbMapOverlay(
                         me = me,
                         selectedIcao = selectedIcao,
                         onPick = { icao -> selectedIcao = if (selectedIcao == icao) null else icao },
+                        basemap = basemap,
+                        initialCamera = initialCamera,
                         modifier = Modifier.fillMaxSize(),
                         followHeading = followHeading,
                         onBearingChange = { mapBearing.value = it },

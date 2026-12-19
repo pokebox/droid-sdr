@@ -23,6 +23,9 @@ import com.amap.api.maps.model.CameraPosition
 import com.amap.api.maps.model.LatLng
 import cn.pokebox.droidsdr.core.ChinaCoord
 import cn.pokebox.droidsdr.core.LatLon
+import cn.pokebox.droidsdr.ui.map.MapCamera
+import cn.pokebox.droidsdr.ui.map.latLngDistanceKm
+import cn.pokebox.droidsdr.ui.map.zoomForSpanKm
 import kotlin.math.hypot
 
 /**
@@ -34,10 +37,12 @@ import kotlin.math.hypot
  * 2. 用 AndroidView 承载，尺寸由 Compose 约束给。
  */
 @Composable
-fun AmapContainer(
+internal fun AmapContainer(
     modifier: Modifier = Modifier,
     initialCenter: LatLon? = null,
     initialZoom: Float = AMAP_DEFAULT_ZOOM,
+    /** 从其它底图切过来时的相机快照（WGS-84）；不为空时优先于 initialCenter / initialZoom。 */
+    initialCamera: MapCamera? = null,
     /** 轻点地图（按屏幕坐标回调）。传入后高德收不到这次点击，POI 不会被选中。 */
     onMapTap: ((Float, Float) -> Unit)? = null,
     onMapReady: (AMap) -> Unit = {}
@@ -87,12 +92,65 @@ fun AmapContainer(
         // 关掉高德自己的 POI 回调：真正的拦截在 setOnTouchListener 里（吞掉轻点的 UP），
         // 这里只是断掉 SDK 内部的 POI 点击链路，避免以后有人接监听器时又被弹窗。
         map.setTouchPoiEnable(false)
-        if (initialCenter != null) {
+        val cam = initialCamera
+        if (cam != null) {
+            // 切换底图：沿用原中心（WGS-84 → GCJ-02）、方位角，并让屏幕上的纵向地理跨度
+            // 等于原底图的 spanKm。高德 zoom 与实际米/像素的映射可能和通用墨卡托公式有偏差，
+            // 所以先用粗换算落点，再用高德自己的投影实测一次实际跨度、按比例校正 zoom；
+            // 最后夹到高德支持的范围 [AMAP_MIN_ZOOM, AMAP_MAX_ZOOM]（超限按最大/最小显示）。
+            val g = ChinaCoord.wgs84ToGcj02(cam.lat, cam.lon)
+            val target = LatLng(g.lat, g.lon)
+            fun moveTo(zoom: Float) {
+                runCatching {
+                    map.moveCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder()
+                                .target(target)
+                                .zoom(zoom.coerceIn(AMAP_MIN_ZOOM, AMAP_MAX_ZOOM))
+                                .tilt(0f)
+                                .bearing(cam.bearing)
+                                .build()
+                        )
+                    )
+                }
+            }
+            fun correctZoom(retries: Int) {
+                mv.postDelayed({
+                    val ok = runCatching {
+                        val h = mv.height
+                        val w = mv.width
+                        if (h < 2 || w < 2) return@runCatching false
+                        val proj = map.projection
+                        val center = proj.fromScreenLocation(android.graphics.Point(w / 2, h / 2))
+                        val bottom = proj.fromScreenLocation(android.graphics.Point(w / 2, h))
+                        val actual = latLngDistanceKm(
+                            center.latitude, center.longitude,
+                            bottom.latitude, bottom.longitude
+                        ) * 2.0
+                        if (!actual.isFinite() || actual <= 0.001) return@runCatching false
+                        // 缩放每 +1 跨度减半：delta = log2(实际跨度 / 目标跨度)
+                        val delta = kotlin.math.ln(actual / cam.spanKm) / kotlin.math.ln(2.0)
+                        val cur = runCatching { map.cameraPosition.zoom }.getOrDefault(AMAP_DEFAULT_ZOOM)
+                        moveTo((cur + delta).toFloat())
+                        true
+                    }.getOrDefault(false)
+                    if (!ok && retries > 0) correctZoom(retries - 1)
+                }, if (retries == 2) 60L else 180L)
+            }
+            mv.post {
+                val hPx = mv.height.takeIf { it > 0 }
+                    ?: mv.context.resources.displayMetrics.heightPixels
+                moveTo(zoomForSpanKm(cam.spanKm, cam.lat, hPx))
+                correctZoom(2)
+            }
+        } else if (initialCenter != null) {
+            // 入参是 WGS-84，高德底图使用 GCJ-02，必须先转换，否则中心会偏几百米
+            val g = ChinaCoord.wgs84ToGcj02(initialCenter.lat, initialCenter.lon)
             map.moveCamera(
                 CameraUpdateFactory.newCameraPosition(
                     CameraPosition.Builder()
-                        .target(LatLng(initialCenter.lat, initialCenter.lon))
-                        .zoom(initialZoom)
+                        .target(LatLng(g.lat, g.lon))
+                        .zoom(initialZoom.coerceIn(AMAP_MIN_ZOOM, AMAP_MAX_ZOOM))
                         .tilt(0f)
                         .bearing(0f)
                         .build()
@@ -127,6 +185,10 @@ fun AmapContainer(
  * 地图页默认要看到 100 km 量级，取 8。
  */
 const val AMAP_DEFAULT_ZOOM = 8f
+
+/** 高德 3D 地图支持的缩放范围；切换底图时换算出的 zoom 会夹到这个区间。 */
+const val AMAP_MIN_ZOOM = 3f
+const val AMAP_MAX_ZOOM = 20f
 
 /**
  * 触摸闸门：把"轻点"从高德手里拿走，其余手势原样转交。

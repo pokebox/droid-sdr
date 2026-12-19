@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# 一次性产出发布用的五个包：{高德, 开源地图, 网格} × release + {高德, 网格} × debug
+# 一次性产出发布用的四个包：{完整版, 开源版} × {release, debug}
 #
-#   ./tools/build_release.sh            五个包全出
+#   ./tools/build_release.sh            四个包全出
 #   ./tools/build_release.sh debug      只出高德 debug（日常调试用）
 #
 # 产物统一放到 dist/，文件名带版本号、地图后端和构建类型，方便分发时区分。
 #
-# 为什么要跑五次 Gradle：地图后端是靠源码集/构建开关切换的（src/amap 或 src/grid，
-# grid 再由 -PosmMap 决定是否加载 OpenStreetMap 瓦片），属于构建配置的一部分，
-# 没法在一次 Gradle 调用里产出多种。五次调用之间 Gradle 会重建配置，
-# 但编译缓存仍然有效，实际耗时主要在打包。
+# 为什么要跑四次 Gradle：完整版/开源版靠源码集切换（src/amap 或 src/grid），
+# 属于构建配置的一部分，没法在一次 Gradle 调用里产出两种。四次调用之间
+# Gradle 会重建配置，但编译缓存仍然有效，实际耗时主要在打包。
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,8 +53,6 @@ if [ "${1:-}" = "debug" ]; then
 else
     build "-PwithAmap"    assembleRelease "amap-release"
     build "-PwithoutAmap" assembleRelease "grid-release"
-    # 开源地图版：grid 源码集 + 免费 OpenStreetMap 在线瓦片（无需 Key）
-    build "-PwithoutAmap -PosmMap" assembleRelease "osm-release"
     build "-PwithAmap"    assembleDebug   "amap-debug"
     build "-PwithoutAmap" assembleDebug   "grid-debug"
 fi

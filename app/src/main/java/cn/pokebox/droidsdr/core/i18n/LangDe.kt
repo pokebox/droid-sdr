@@ -967,6 +967,9 @@ internal object LangDe {
         "已缓存 {n} 张瓦片 · {size}" to "{n} Kacheln im Cache · {size}",
         "清除地图缓存" to "Karten-Cache leeren",
         "地图缓存已清除" to "Karten-Cache geleert",
+        "底图" to "Basiskarte",
+        "高德地图" to "AMap",
+        "经纬网格" to "Lat/Lon-Raster",
     )
 
     val map: Map<String, String> = buildMap(937) {
