@@ -3,7 +3,11 @@ package cn.pokebox.droidsdr.ui.map
 import android.graphics.Matrix
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -13,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -41,7 +46,6 @@ import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
-import kotlin.math.PI
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -116,7 +120,11 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
     val textMeasurer = rememberTextMeasurer()
     val ctx = LocalContext.current
     // 下拉框切换底图时可能会重组出新的 lambda；用状态读最新值，保证 remember 状态不丢
-    val osmOn by androidx.compose.runtime.rememberUpdatedState(osmEnabled)
+    val osmOn by rememberUpdatedState(osmEnabled)
+    // 手势协程只启动一次，回调必须用 rememberUpdatedState 取最新值：
+    // 否则闭包里会一直持有打开地图那一刻的 onTap（以及那一刻的飞机列表），新出现的飞机点不中。
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnBearing by rememberUpdatedState(onBearing)
     // 瓦片加载完成后 +1，Canvas 读取它建立重绘依赖
     var tileTick by remember { mutableIntStateOf(0) }
 
@@ -171,37 +179,61 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
     Box(
         modifier = modifier
             .onSizeChanged { size = it }
-            // 拖动平移、双指缩放；点击交给上层做目标拾取
+            // 单手势循环同时处理「轻点拾取飞机」和「拖动/缩放/旋转」。
+            // 不能把 detectTapGestures 与 detectTransformGestures 叠在两个 pointerInput 里：
+            // 前者会消费 down 事件，导致后者和点击识别互相抢占，表现为时灵时不灵。
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, rotation ->
-                    val w = size.width.toFloat()
-                    val h = size.height.toFloat()
-                    val cx = w / 2f
-                    val cy = h / 2f
-
-                    // 平移：直接问投影「手指挪动后，屏幕中心对着哪个经纬度」。
-                    // 手写三角函数反解容易把方向搞反（上下颠倒就是这么来的），
-                    // 借用 toGeo 后任何 bearing / 缩放都自动正确。
-                    val proj = handle.projector(w, h)
-                    if (proj != null && (pan.x != 0f || pan.y != 0f)) {
-                        val before = proj.toGeo(cx, cy)
-                        val after = proj.toGeo(cx - pan.x, cy - pan.y)
-                        if (before != null && after != null) {
-                            centerLat += after.lat - before.lat
-                            centerLon += after.lon - before.lon
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragging = false
+                    val touchSlop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (!dragging) {
+                            val moved = (pressed.first().position - down.position).getDistance()
+                            if (pressed.size > 1 || moved > touchSlop) dragging = true
                         }
+                        if (!dragging) continue
+
+                        val pan = event.calculatePan()
+                        val zoom = event.calculateZoom()
+                        val rotation = event.calculateRotation()
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        val cx = w / 2f
+                        val cy = h / 2f
+
+                        // 平移：直接问投影「手指挪动后，屏幕中心对着哪个经纬度」。
+                        // 手写三角函数反解容易把方向搞反（上下颠倒就是这么来的），
+                        // 借用 toGeo 后任何 bearing / 缩放都自动正确。
+                        val proj = handle.projector(w, h)
+                        if (proj != null && (pan.x != 0f || pan.y != 0f)) {
+                            val before = proj.toGeo(cx, cy)
+                            val after = proj.toGeo(cx - pan.x, cy - pan.y)
+                            if (before != null && after != null) {
+                                centerLat += after.lat - before.lat
+                                centerLon += after.lon - before.lon
+                            }
+                        }
+                        if (zoom != 1f) {
+                            spanKm = (spanKm / zoom).coerceIn(SPAN_MIN_KM, SPAN_MAX_KM)
+                        }
+                        // 双指旋转：和高德版一样，转的是地图方位角，指北针跟着走。
+                        // 取负号：gesture 的 rotation 在屏幕坐标系（y 向下）里顺时针为正，
+                        // 而 bearing 是"屏幕上方对应的地理方位" —— 地图顺时针转，bearing 变小。
+                        if (rotation != 0f) {
+                            bearing = (bearing - rotation + 360f) % 360f
+                            latestOnBearing(bearing)
+                        }
+                        tick++
+                        event.changes.forEach { it.consume() }
                     }
-                    if (zoom != 1f) {
-                        spanKm = (spanKm / zoom).coerceIn(SPAN_MIN_KM, SPAN_MAX_KM)
+                    // 全程未超过滑动阈值、也没有第二根手指：当作轻点，交给上层拾取飞机
+                    if (!dragging) {
+                        latestOnTap(down.position.x, down.position.y)
                     }
-                    // 双指旋转：和高德版一样，转的是地图方位角，指北针跟着走。
-                    // 取负号：gesture 的 rotation 在屏幕坐标系（y 向下）里顺时针为正，
-                    // 而 bearing 是"屏幕上方对应的地理方位" —— 地图顺时针转，bearing 变小。
-                    if (rotation != 0f) {
-                        bearing = (bearing - rotation + 360f) % 360f
-                        onBearing(bearing)
-                    }
-                    tick++
                 }
             }
     ) {

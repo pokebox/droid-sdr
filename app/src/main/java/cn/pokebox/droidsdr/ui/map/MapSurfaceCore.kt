@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextMeasurer
@@ -333,6 +334,8 @@ internal fun MapSurfaceCore(
 
     // 本组件在 root 中的原点：把外层给的 root 坐标遮挡区换算到 Canvas 坐标
     var boxOrigin by remember { mutableStateOf(Offset.Zero) }
+    // 地图视口尺寸（px）：点选目标时要按真实视口投影，否则自绘底图的缩放会被算错
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     // 选中飞机的信息卡是内部浮层，自己量
     var infoCardRect by remember { mutableStateOf<Rect?>(null) }
 
@@ -423,8 +426,13 @@ internal fun MapSurfaceCore(
 
     // 相机监听器只注册一次，闭包里要拿最新的回调，否则重组的回调会丢
     val onBearing = rememberUpdatedState(onBearingChange)
+    // 点击拾取也用最新目标列表，避免极端情况下读到旧快照
+    val latestAdsb by rememberUpdatedState(adsb)
 
-    Box(modifier.onGloballyPositioned { boxOrigin = it.positionInRoot() }) {
+    Box(modifier = modifier
+        .onGloballyPositioned { boxOrigin = it.positionInRoot() }
+        .onSizeChanged { viewportSize = it }
+    ) {
         // 底图由后端提供：高德是 MapView，网格版是自绘 Canvas。
         // 叠加层只通过 MapHandle 与它交互。
         container(
@@ -438,7 +446,15 @@ internal fun MapSurfaceCore(
             { px, py ->
                 handle?.let { h ->
                     val ll = h.fromScreen(px, py)
-                    if (ll != null) onPick(nearestAircraft(h, adsb, ll, pickRadiusPx, xform))
+                    if (ll != null) {
+                        onPick(
+                            nearestAircraft(
+                                h, latestAdsb, ll, pickRadiusPx, xform,
+                                viewportSize.width.toFloat(),
+                                viewportSize.height.toFloat()
+                            )
+                        )
+                    }
                 }
             },
             { b -> onBearing.value(b) },
@@ -679,9 +695,12 @@ private fun nearestAircraft(
     adsb: AdsbState,
     tapped: LatLon,
     radiusPx: Float,
-    xform: (Double, Double) -> LatLon
+    xform: (Double, Double) -> LatLon,
+    widthPx: Float,
+    heightPx: Float
 ): String? {
-    val proj = handle.projector(1e4f, 1e4f) ?: return null
+    if (widthPx < 2f || heightPx < 2f) return null
+    val proj = handle.projector(widthPx, heightPx) ?: return null
     val t = proj.toScreen(tapped.lat, tapped.lon)
     var best: String? = null
     var bestD = radiusPx
