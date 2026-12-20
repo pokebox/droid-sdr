@@ -35,6 +35,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -283,6 +284,23 @@ private const val RING_SEGMENTS = 48
  * 转换结果按数据刷新周期（2.5 s）缓存，不在绘制帧里算 —— 一次转换有 6 个
  * 三角函数，每帧几百次就是卡顿的主因。
  */
+/**
+ * 叠加层文字排版缓存。拖动/缩放时 Canvas 每帧重绘，而距离圈标签、中文"我"、
+ * 航司徽章等文字内容在相机移动时并没有变化；Compose 的 textMeasurer.measure
+ * 每次都要重新排版，几处加起来就能吃掉大半个帧预算。按 (文字, 样式) 缓存后
+ * 每帧只剩一次 Map 查找。
+ */
+internal class MapTextCache(private val tm: TextMeasurer) {
+    private val map = HashMap<Pair<String, TextStyle>, TextLayoutResult>(32)
+
+    fun measure(text: String, style: TextStyle): TextLayoutResult {
+        val key = text to style
+        map[key]?.let { return it }
+        if (map.size > 128) map.clear()
+        return tm.measure(text, style).also { map[key] = it }
+    }
+}
+
 @Composable
 internal fun MapSurfaceCore(
     container: MapContainer,
@@ -345,6 +363,11 @@ internal fun MapSurfaceCore(
     }
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val textCache = remember(textMeasurer) { MapTextCache(textMeasurer) }
+    // 距离圈虚线样式固定，不必每帧新建 PathEffect
+    val ringDash = remember(density) {
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 7.dp.toPx())) }
+    }
     // 半翼展 = planePx，所以图标整体约 2×planePx 宽。11.5dp 时约 60px，
     // 翼下短舱、平尾这些细节才分得出来 —— 9dp 太小，特征会糊成一团
     val planePx = with(density) { 11.5.dp.toPx() }
@@ -502,8 +525,9 @@ internal fun MapSurfaceCore(
             // ---- 距离圆 ----
             if (me != null && meGcj != null) {
                 drawRings(
-                    projector, meGcj, me, textMeasurer, t.caption,
+                    projector, meGcj, me, textCache, t.caption,
                     imperial = imperial,
+                    ringDash = ringDash,
                     // 外部浮层给的是 root 坐标，换算到本 Canvas；内部信息卡本来就是本坐标
                     avoid = labelExclusions.map {
                         Rect(
@@ -574,7 +598,7 @@ internal fun MapSurfaceCore(
 
                 val info = a.airlineInfo
                 if (showBadge && info != null) {
-                    drawAirlineBadge(o, info, planePx, textMeasurer, alpha)
+                    drawAirlineBadge(o, info, planePx, textCache, alpha)
                 }
 
                 if (a.icao == selectedIcao) {
@@ -590,7 +614,7 @@ internal fun MapSurfaceCore(
                         center = o,
                         style = Stroke(width = 1.5.dp.toPx())
                     )
-                    drawBubble(o, a, planePx, textMeasurer, t.caption, c, imperial)
+                    drawBubble(o, a, planePx, textCache, t.caption, c, imperial)
                 }
             }
 
@@ -611,7 +635,7 @@ internal fun MapSurfaceCore(
                         headingDeg = arrowHeading,
                         bearing = bearing,
                         sizePx = mePx,
-                        textMeasurer = textMeasurer,
+                        textCache = textCache,
                         style = t.caption
                     )
                 }
@@ -648,13 +672,13 @@ private fun DrawScope.drawAirlineBadge(
     anchor: Offset,
     airline: Airline,
     planePx: Float,
-    textMeasurer: TextMeasurer,
+    textCache: MapTextCache,
     alpha: Float
 ) {
     val label = airline.iata ?: return
     val brand = airline.color?.let { Color(it) } ?: return
     val fontPx = planePx * 0.52f
-    val laid = textMeasurer.measure(
+    val laid = textCache.measure(
         label,
         TextStyle(fontSize = fontPx.toSp(), color = Color.White, fontWeight = FontWeight.Bold)
     )
@@ -731,13 +755,21 @@ private fun DrawScope.drawRings(
     projector: LocalProjector,
     centerGcj: LatLon,
     me: LatLon,
-    textMeasurer: TextMeasurer,
+    textCache: MapTextCache,
     labelStyle: TextStyle,
     imperial: Boolean,
+    ringDash: PathEffect,
     avoid: List<Rect> = emptyList()
 ) {
     val cosLat = max(cos(Math.toRadians(me.lat)), 0.05)
     val centerScreen = projector.toScreen(centerGcj.lat, centerGcj.lon)
+
+    // "我"离视口太远（例如正在地图上查看另一个国家）：距离圈只会在屏幕边缘切出
+    // 几乎笔直的弧，而且半径可达数百万像素的虚线圆在 Skia 里开销极大 —— 直接不画。
+    val diag = kotlin.math.hypot(size.width, size.height)
+    if (kotlin.math.hypot(centerScreen.x - size.width / 2f, centerScreen.y - size.height / 2f) >
+        diag * 1.5f
+    ) return
 
     // 每像素对应多少公里：由"每度经度多少像素"反推
     val pxPerDegLon = projector.lonPxPerDeg()
@@ -762,10 +794,23 @@ private fun DrawScope.drawRings(
     val farKm = farPx * kmPerPx
     if (farKm <= 0) return
 
-    val dash = PathEffect.dashPathEffect(floatArrayOf(7.dp.toPx(), 7.dp.toPx()))
-    val labelStyle2 = labelStyle.copy(color = MapLabel, fontSize = labelStyle.fontSize * 0.85f)
+    // 只遍历可能与屏幕相交的半径区间：探索远离"我"的地点并放大时，"我"在屏幕外
+    // 几十个屏幕之外，若从 step 一路数到 farKm 会有上万次空转（实测单帧 rings 70+ ms）。
+    // 最近距离 = 圆心到屏幕矩形的距离，从它前一圈开始即可。
+    val nearX = centerScreen.x.coerceIn(0f, size.width)
+    val nearY = centerScreen.y.coerceIn(0f, size.height)
+    val nearPx = kotlin.math.hypot(centerScreen.x - nearX, centerScreen.y - nearY)
+    val nearKm = nearPx * kmPerPx
+    val firstIdx = ((nearKm / step).toLong() - 1L).coerceAtLeast(1L)
+    var r = firstIdx * step
 
-    var r = step
+    val labelStyle2 = labelStyle.copy(color = MapLabel, fontSize = labelStyle.fontSize * 0.85f)
+    val haloW = 2.5.dp.toPx()
+    val ringW = 1.2.dp.toPx()
+    // 采样点缓冲区整个循环复用，减少每帧分配
+    val xs = FloatArray(RING_SEGMENTS)
+    val ys = FloatArray(RING_SEGMENTS)
+
     // 已占用的位置：外层浮层 + 已经画下的标签牌。圆挤在一起时让后画的换锚点，避免压成一坨
     val plates = ArrayList<Rect>(4 + avoid.size).apply { addAll(avoid) }
     // 多留半圈：最外圈常常正好压在最远角落上，卡死在 farKm 会把它漏掉
@@ -775,11 +820,16 @@ private fun DrawScope.drawRings(
         // 与屏幕相交判断：圆心可能在屏幕外，但圆仍穿过视口
         val rPx = projector.approxRadiusPx(dLat, dLon)
         if (circleHitsScreen(centerScreen, rPx, size.width, size.height)) {
-            val path = Path()
+            // 本地仿射投影下采样出来的圈就是正圆（经度按 1/cosLat 补偿），
+            // 直接 drawCircle 比每帧构造/描边 48 边形 Path 便宜得多。
+            drawCircle(MapHalo, radius = rPx, center = centerScreen, style = Stroke(width = haloW))
+            drawCircle(
+                MapRing, radius = rPx, center = centerScreen,
+                style = Stroke(width = ringW, pathEffect = ringDash)
+            )
+
             // 采样点留下来选标签锚点：圆心或正北顶点滑出屏幕时，标签还能挂在
             // 仍然可见的那段弧上（见 [pickLabelPlate]）
-            val xs = FloatArray(RING_SEGMENTS)
-            val ys = FloatArray(RING_SEGMENTS)
             for (i in 0 until RING_SEGMENTS) {
                 val brg = Math.toRadians(i * 360.0 / RING_SEGMENTS)
                 val o = projector.toScreen(
@@ -788,15 +838,10 @@ private fun DrawScope.drawRings(
                 )
                 xs[i] = o.x
                 ys[i] = o.y
-                if (i == 0) path.moveTo(o.x, o.y) else path.lineTo(o.x, o.y)
             }
-            path.close()
-            // 白色描边 + 深色虚线：只在浅底上有虚线圈会糊，只在深底上没有描边会断
-            drawPath(path, MapHalo, style = Stroke(width = 2.5.dp.toPx()))
-            drawPath(path, MapRing, style = Stroke(width = 1.2.dp.toPx(), pathEffect = dash))
 
             val label = Units.ringLabel(r, imperial)
-            val laid = textMeasurer.measure(label, labelStyle2)
+            val laid = textCache.measure(label, labelStyle2)
             val plate = pickLabelPlate(
                 xs, ys, size.width, size.height,
                 bw = laid.size.width + 6.dp.toPx(),
@@ -1028,7 +1073,7 @@ private fun DrawScope.drawBubble(
     anchor: Offset,
     a: Aircraft,
     planePx: Float,
-    textMeasurer: TextMeasurer,
+    textCache: MapTextCache,
     style: TextStyle,
     c: SdrColors,
     imperial: Boolean
@@ -1038,8 +1083,8 @@ private fun DrawScope.drawBubble(
     val line1 = a.callsign?.trim()?.takeIf { it.isNotEmpty() } ?: a.icao
     val line2 = listOfNotNull(alt, speed.takeIf { it.isNotEmpty() }).joinToString(" · ")
 
-    val m1 = textMeasurer.measure(line1, style.copy(color = c.textPrimary))
-    val m2 = textMeasurer.measure(
+    val m1 = textCache.measure(line1, style.copy(color = c.textPrimary))
+    val m2 = textCache.measure(
         line2,
         style.copy(color = c.textSecondary, fontSize = style.fontSize * 0.85f)
     )
@@ -1098,7 +1143,7 @@ private fun DrawScope.drawMe(
     headingDeg: Float?,
     bearing: Float,
     sizePx: Float,
-    textMeasurer: TextMeasurer,
+    textCache: MapTextCache,
     style: TextStyle
 ) {
     if (headingDeg != null) {
@@ -1118,7 +1163,7 @@ private fun DrawScope.drawMe(
     }
 
     // 文字带白底，压在路网上也读得出来
-    val m = textMeasurer.measure(tr("我"), style.copy(color = MapInk))
+    val m = textCache.measure(tr("我"), style.copy(color = MapInk))
     val left = o.x - m.size.width / 2f
     val top = o.y + sizePx * 1.15f
     drawRoundRect(

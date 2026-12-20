@@ -19,6 +19,12 @@ internal data class OsmTile(val z: Int, val x: Int, val y: Int) {
     val key: String get() = "$z/$x/$y"
 }
 
+/** 数值化瓦片 ID：内存缓存用它做键，绘制路径每帧查缓存时不再分配字符串。 */
+internal fun tileId(z: Int, x: Int, y: Int): Long =
+    ((z.toLong() and 0x3FL) shl 40) or
+        ((x.toLong() and 0xFFFFFL) shl 20) or
+        (y.toLong() and 0xFFFFFL)
+
 /**
  * OpenStreetMap 标准瓦片的轻量加载器：零第三方依赖，无需 API Key。
  *
@@ -41,8 +47,8 @@ internal object OsmTiles {
     // LruCache 按条目数计（sizeOf 恒为 1）。宽屏平板一屏可见 150+ 张瓦片，
     // 容量要能同时装下相邻两三级缩放，来回缩放时才不会因淘汰而重新变黑。
     // RGB_565 单张约 128 KB，512 张上限约 64 MB。
-    private val mem = object : LruCache<String, Bitmap>(512) {
-        override fun sizeOf(key: String, value: Bitmap): Int = 1
+    private val mem = object : LruCache<Long, Bitmap>(512) {
+        override fun sizeOf(key: Long, value: Bitmap): Int = 1
     }
     private val decodeOpts = BitmapFactory.Options().apply {
         inPreferredConfig = Bitmap.Config.RGB_565
@@ -53,39 +59,33 @@ internal object OsmTiles {
         Thread(r, "osm-tiles").apply { isDaemon = true }
     }
     private val main = Handler(Looper.getMainLooper())
+    /** 瓦片加载回调合并：每 100 ms 最多通知一次 UI 重绘，避免逐张瓦片到达触发重绘风暴。 */
+    private val notifyLock = Any()
+    private var notifyScheduled = false
+    @Volatile private var notifyCallback: (() -> Unit)? = null
+    private val notifyRunnable = Runnable {
+        synchronized(notifyLock) { notifyScheduled = false }
+        notifyCallback?.invoke()
+    }
 
     /** 每次手动清空缓存 +1；在途任务发现代数变化后不再回写文件或内存。 */
     @Volatile private var generation = 0
     @Volatile private var pruned = false
     /** 最近一次 prefetch 期望的瓦片集合：快速缩放/拖动时，队列里已过时的瓦片直接跳过不加载。 */
-    @Volatile private var wanted: Set<String> = emptySet()
+    @Volatile private var wanted: Set<Long> = emptySet()
 
     // 放在 cacheDir：用户可在系统设置里「清除缓存」一并清掉地图瓦片，
     // 菜单里的「清除地图缓存」也清同一目录。
     private fun cacheRoot(ctx: Context): File = File(ctx.cacheDir, "osm_tiles")
 
     /** 取已缓存的瓦片；未命中返回 null（由 [prefetch] 负责发起加载）。 */
-    fun peek(tile: OsmTile): Bitmap? = mem.get(tile.key)
+    fun peek(tile: OsmTile): Bitmap? = peek(tile.z, tile.x, tile.y)
+
+    /** 按坐标取已缓存的瓦片，避免每帧构造临时 OsmTile / 字符串。 */
+    fun peek(z: Int, x: Int, y: Int): Bitmap? = mem.get(tileId(z, x, y))
 
     /** 内存里是否已有任意瓦片（用于决定是否启用地图纸底色占位）。 */
     fun hasCachedTiles(): Boolean = mem.size() > 0
-
-    /** 当前内存缓存里所有瓦片的坐标快照，按缩放级别升序（供缩放过渡时跨级别兜底绘制）。 */
-    fun cachedTiles(): List<OsmTile> {
-        val keys = mem.snapshot().keys
-        if (keys.isEmpty()) return emptyList()
-        val out = ArrayList<OsmTile>(keys.size)
-        for (k in keys) {
-            val p = k.split('/')
-            if (p.size != 3) continue
-            val z = p[0].toIntOrNull() ?: continue
-            val x = p[1].toIntOrNull() ?: continue
-            val y = p[2].toIntOrNull() ?: continue
-            out.add(OsmTile(z, x, y))
-        }
-        out.sortBy { it.z }
-        return out
-    }
 
     /**
      * 请求一批可见瓦片。已缓存/加载中/刚失败的会跳过；
@@ -100,15 +100,17 @@ internal object OsmTiles {
         }
         val now = System.currentTimeMillis()
         val gen = generation
-        wanted = tiles.mapTo(HashSet()) { it.key }
+        notifyCallback = onLoaded
+        wanted = tiles.mapTo(HashSet()) { tileId(it.z, it.x, it.y) }
         for (t in tiles) {
+            val id = tileId(t.z, t.x, t.y)
+            if (mem.get(id) != null) continue
             val k = t.key
-            if (mem.get(k) != null) continue
             val failed = failedAt[k]
             if (failed != null && now - failed < RETRY_COOLDOWN_MS) continue
             if (!inflight.add(k)) continue
             executor.execute {
-                if (k !in wanted) {
+                if (id !in wanted) {
                     inflight.remove(k)
                     return@execute
                 }
@@ -118,9 +120,14 @@ internal object OsmTiles {
                 inflight.remove(k)
                 if (gen != generation) return@execute
                 if (bmp != null) {
-                    mem.put(k, bmp)
+                    mem.put(id, bmp)
                     failedAt.remove(k)
-                    main.post(onLoaded)
+                    synchronized(notifyLock) {
+                        if (!notifyScheduled) {
+                            notifyScheduled = true
+                            main.postDelayed(notifyRunnable, 100L)
+                        }
+                    }
                 } else {
                     failedAt[k] = System.currentTimeMillis()
                 }
