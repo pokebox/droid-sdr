@@ -372,7 +372,7 @@ class SstvEngine(
         if (st.txRoute == SstvRoute.SOUND) startTxSpeaker(st, img) else startTxRadio(st, img)
     }
 
-    /** 走 HackRF：NFM/AM 调制，半双工占用设备。 */
+    /** 走电台发射：NFM/AM 调制。HackRF 半双工占用设备；PlutoSDR 全双工接收继续。 */
     private fun startTxRadio(st: SstvUiState, img: SstvImage) {
         // 总开关关着只能走扬声器：电台发送属于无线电发射，必须有授权与开关。
         // 界面已经把按钮藏了，这里再挡一层，防止旧状态或外部调用绕过。

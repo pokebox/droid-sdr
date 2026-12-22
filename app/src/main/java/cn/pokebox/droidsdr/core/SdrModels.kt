@@ -126,7 +126,7 @@ data class RdsInfo(
 enum class SourceKind(
     val id: String,
     val displayName: String,
-    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路。 */
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false。 */
     val canTransmit: Boolean,
     /** 该硬件可用的采样率档位（Hz）。 */
     val sampleRates: List<Int>,
@@ -135,7 +135,9 @@ enum class SourceKind(
     /** 有没有天线端口供电（Bias Tee）。RSP1 复刻版没有。 */
     val hasBiasTee: Boolean,
     /** 连接时的默认采样率。 */
-    val defaultSampleRate: Int
+    val defaultSampleRate: Int,
+    /** 发射时接收能否继续（全双工）。仅 PlutoSDR（AD9363 1T1R）为 true。 */
+    val fullDuplexTx: Boolean = false
 ) {
     /** HackRF：2–20 MS/s，7 个常用档。 */
     HACKRF(
@@ -198,19 +200,21 @@ enum class SourceKind(
      * 每样本 4 字节），8 MS/s 已是稳定档位，再往上会丢样。
      * 模拟带宽写的是 AD9363 的 RX RF 滤波器（200 kHz–56 MHz 连续），这里给常用档位，
      * Auto 跟随采样率。硬件增益 -10–71 dB，可在手动与 slow_attack AGC 间切换。
-     * 仅接收：发射链路未接入。
+     * 发射：AD9363 1T1R 全双工（RX/TX 独立 LO，共用采样时钟与 USB 2.0 带宽），
+     * 发射功率用衰减 0–89 dB 控制（0 为最大输出）。
      */
     PLUTOSDR(
         id = "plutosdr_source",
         displayName = "PlutoSDR",
-        canTransmit = false,
+        canTransmit = true,
         sampleRates = listOf(
             1_000_000, 1_536_000, 2_000_000, 2_400_000, 3_200_000,
             4_000_000, 5_000_000, 6_000_000, 8_000_000
         ),
         basebandBws = listOf(0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000),
         hasBiasTee = false,
-        defaultSampleRate = 2_000_000
+        defaultSampleRate = 2_000_000,
+        fullDuplexTx = true
     );
 
     companion object {
@@ -884,8 +888,15 @@ data class TxState(
     val pendingRename: String? = null,
     /** 文件列表弹窗是否打开。 */
     val listOpen: Boolean = false,
+    /** HackRF TX VGA 增益（0–47 dB）。 */
     val vgaGainDb: Int = 20,
+    /** HackRF TX RF 功放（+14 dB）。 */
     val amp: Boolean = false,
+    /**
+     * PlutoSDR 发射衰减幅度（0–89 dB）：0 为最大输出，数值越大发射功率越低。
+     * 与 [vgaGainDb] 分开存，避免在两种设备之间切换时把增益/衰减语义混用。
+     */
+    val plutoAttenDb: Int = 10,
     /**
      * 发射音量（0~100）：native 侧的 AGC 把麦克风语音拉到这个电平上，
      * 太小自动放大、太大自动缩小。100% ≈ 满频偏。

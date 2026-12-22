@@ -29,8 +29,16 @@
  * 样本格式：cf-ad9361-lpc 的 voltage0（I）/ voltage1（Q）是 16 bit 小端有符号
  * （le:S16/16>>0），每样本 4 字节；取高 8 位降成 int8 交错 IQ 喂给引擎。
  *
- * 仅接收：Pluto 的发射链路（cf-ad9361-dds-core-lpc、TX LO 与衰减）未接入，
- * canTx() 恒为 false，界面隐藏一切发射入口。
+ * 发射（1T1R 全双工）：
+ *   - TX 数据设备是 cf-ad9361-dds-core-lpc，output 方向 voltage0/voltage1 扫描通道
+ *     （le:S16/16>>0，AD9361 取高 12 位；int8 × 128 映射到 ±2^14 标称满度）。
+ *   - TX 走第三条 USB pipe（pipe 2）：OPEN 后循环 WRITEBUF；RX 仍在 pipe 1 上跑
+ *     READBUF，两条流并发，接收不中断。固件 iiod 默认 --nb-pipes 3（6 个 bulk 端点），
+ *     接口只有 2 对端点时接收照常、TX 自动不可用。
+ *   - 发射属性：TX_LO = altvoltage1 output frequency；衰减 = voltage0 output
+ *     hardwaregain（0 最大输出，范围 0 ~ -89 dB，这里用衰减幅度 0..89 表示）；
+ *     TX RF 带宽 = voltage0 output rf_bandwidth。采样率与 RX 共用同一时钟链，
+ *     写一次 sampling_frequency 同时作用于收发，因此全双工要求收发同速率。
  */
 #include <android/log.h>
 #include <libusb.h>
@@ -71,6 +79,15 @@ constexpr int kGainMaxDb = 71;
 /** 每块样本数：32768 帧 × 4 B = 128 KB，与内核 IIO 缓冲长度一致。 */
 constexpr int kSamplesPerBlock = 32768;
 constexpr int kBytesPerFrame = 4;
+
+/** TX 每块 16384 帧（64 KB，2 MS/s 下 8 ms）：块太大 PTT 延迟高，太小 USB 命令开销高。 */
+constexpr int kTxSamplesPerBlock = 16384;
+constexpr int kTxMinBw = 200000;
+constexpr int kTxMaxBw = 40000000;
+constexpr int kMaxTxAtten = 89;
+
+/** IIO 接口最多取 3 对 bulk 端点：pipe0 控制、pipe1 RX、pipe2 TX。 */
+constexpr int kMaxPipes = 3;
 
 /** 单次 bulk 传输的超时（毫秒）。读线程靠它周期性检查 running_，停流最多等这么久。 */
 constexpr unsigned kBulkTimeoutMs = 200;
@@ -368,7 +385,8 @@ struct Pipe {
 class PlutoSdrSource final : public Source {
 public:
     const char* id() const override { return "plutosdr_source"; }
-    bool canTx() const override { return false; }
+    bool canTx() const override { return txReady_.load(); }
+    bool fullDuplexTx() const override { return true; }
     bool healthy() const override { return !faulted_.load(); }
 
     bool openFd(int fd, int vid, int pid) override {
@@ -412,6 +430,7 @@ public:
     }
 
     void close() override {
+        txStop();
         stop();
         {
             std::lock_guard<std::mutex> lk(cmdMtx_);
@@ -430,6 +449,11 @@ public:
 
     /** 设备已拔掉：只收线程、丢句柄，不做任何 USB 操作（对失效 fd 传输会让 libusb abort）。 */
     void abandon() override {
+        txRunning_.store(false);
+        if (txThread_.joinable()) { txThread_.join(); }
+        txPipeOpen_.store(false);
+        txPull_ = nullptr;
+        txPullCtx_ = nullptr;
         running_.store(false);
         if (reader_.joinable()) { reader_.join(); }
         {
@@ -541,6 +565,135 @@ public:
         applyGainLocked();
     }
 
+    /**
+     * 启动全双工发射流（TX 用 pipe 2，RX 的 pipe 1 继续跑，不中断接收）。
+     *
+     * @param txGainDb 衰减幅度 dB：0 = 最大输出，89 = 最大衰减（写硬件时取负）
+     */
+    bool txStart(double centerHz, int sampleRateHz, int txGainDb, bool /*amp*/,
+                 TxPullFn pull, void* ctx) override {
+        if (!hdl_ || faulted_.load()) {
+            LOGE("txStart: device not usable (hdl=%p faulted=%d)", (void*) hdl_, (int) faulted_.load());
+            return false;
+        }
+        if (!txReady_.load() || !pull) {
+            LOGE("txStart: 无 TX 链路或回调为空（txReady=%d）", (int) txReady_.load());
+            return false;
+        }
+        std::lock_guard<std::mutex> txl(txMtx_);
+        bool expect = false;
+        if (!txRunning_.compare_exchange_strong(expect, true)) { return true; }
+        // 上一轮若因 USB 错误自行退出（未走 txStop）：先回收线程并关掉旧 pipe2
+        if (txThread_.joinable()) { txThread_.join(); }
+        if (txPipeOpen_.exchange(false)) { closePipe(2); }
+
+        int atten = txGainDb;
+        if (atten < 0) { atten = 0; }
+        if (atten > kMaxTxAtten) { atten = kMaxTxAtten; }
+        int txRate = sampleRateHz;
+        if (txRate <= 0) { txRate = (int) llround(rate_); }
+
+        bool loOk = true;
+        {
+            std::lock_guard<std::mutex> lk(cmdMtx_);
+            if (!hdl_) { txRunning_.store(false); return false; }
+
+            // 采样率与 RX 共用：调用方通常已经通过 setSampleRate 对齐；不一致时补写一次
+            if (llround(rate_) != txRate && rxSampling_.valid()) {
+                if (writeAttrLocked(rxSampling_, std::to_string(txRate))) {
+                    rate_ = txRate;
+                    lastBw_ = -1;
+                    applyBwLocked();
+                    LOGI("txStart: sampling_frequency = %d", txRate);
+                } else {
+                    LOGE("txStart: 写 sampling_frequency(%d) 失败", txRate);
+                }
+            }
+
+            // TX LO：失败不能继续发（频率不对是严重问题）
+            const long long f = llround(centerHz);
+            if (f <= 0 || !txLoFreq_.valid()) {
+                LOGE("txStart: 上下文里没有 TX_LO 属性（f=%lld）", f);
+                loOk = false;
+            } else if (f != lastTxLo_) {
+                if (writeAttrLocked(txLoFreq_, std::to_string(f))) {
+                    lastTxLo_ = f;
+                    LOGI("TX_LO = %lld Hz", f);
+                } else {
+                    LOGE("txStart: 写 TX_LO(%lld) 失败", f);
+                    loOk = false;
+                }
+            }
+
+            if (loOk) {
+                // 发射衰减：hardwaregain 为负值（-89..0），0 为最大输出
+                if (txAtten_.valid() && atten != lastTxAtten_) {
+                    const std::string val = atten == 0 ? std::string("0")
+                                                       : ("-" + std::to_string(atten));
+                    if (writeAttrLocked(txAtten_, val)) {
+                        lastTxAtten_ = atten;
+                        LOGI("TX hardwaregain = %s dB", val.c_str());
+                    } else {
+                        LOGE("txStart: 写 TX hardwaregain('%s') 失败", val.c_str());
+                    }
+                }
+                // TX RF 带宽：跟随发射采样率（200 kHz–40 MHz）
+                int tbw = txRate;
+                if (tbw < kTxMinBw) { tbw = kTxMinBw; }
+                if (tbw > kTxMaxBw) { tbw = kTxMaxBw; }
+                if (txBw_.valid() && tbw != lastTxBw_) {
+                    if (writeAttrLocked(txBw_, std::to_string(tbw))) {
+                        lastTxBw_ = tbw;
+                        LOGI("TX rf_bandwidth = %d Hz", tbw);
+                    }
+                }
+                // TX 端口：默认 A；写一次即可，失败不阻塞
+                if (txPort_.valid() && !txPortSet_) {
+                    if (writeAttrLocked(txPort_, "A")) { txPortSet_ = true; }
+                }
+            }
+        }
+        if (!loOk) {
+            txRunning_.store(false);
+            return false;
+        }
+
+        if (!openTxStream()) {
+            txRunning_.store(false);
+            return false;
+        }
+        txPull_ = pull;
+        txPullCtx_ = ctx;
+        txThread_ = std::thread([this] { txWriterLoop(); });
+        LOGI("tx started: %.0f Hz, %d Hz, atten %d dB, 全双工", centerHz, txRate, atten);
+        return true;
+    }
+
+    void txStop() override {
+        std::lock_guard<std::mutex> txl(txMtx_);
+        txRunning_.store(false);
+        if (txThread_.joinable()) { txThread_.join(); }
+        if (txPipeOpen_.exchange(false)) {
+            closePipe(2);
+            LOGI("tx stopped");
+        }
+        txPull_ = nullptr;
+        txPullCtx_ = nullptr;
+    }
+
+    void txSetFreq(double hz) override {
+        const long long f = llround(hz);
+        if (f <= 0) { return; }
+        std::lock_guard<std::mutex> lk(cmdMtx_);
+        if (!hdl_ || !txLoFreq_.valid() || f == lastTxLo_) { return; }
+        if (writeAttrLocked(txLoFreq_, std::to_string(f))) {
+            lastTxLo_ = f;
+            LOGI("TX_LO = %lld Hz", f);
+        } else {
+            LOGE("txSetFreq(%lld) 失败", f);
+        }
+    }
+
 private:
     // ---------------------------------------------------------------- USB 原语
 
@@ -555,11 +708,11 @@ private:
         }
 
         int chosenIf = -1;
-        uint8_t eps[4] = {0, 0, 0, 0};
-        int epCount = 0;
+        uint8_t eps[kMaxPipes * 2] = {0};
+        int chosenPairs = 0;
 
         auto tryInterface = [&](const libusb_interface_descriptor& d, bool requireName) -> bool {
-            if (d.bNumEndpoints < 2 || (d.bNumEndpoints % 2) != 0) { return false; }
+            if (d.bNumEndpoints < 4 || (d.bNumEndpoints % 2) != 0) { return false; }
             if (requireName) {
                 if (!d.iInterface) { return false; }
                 char nm[64] = {0};
@@ -569,7 +722,7 @@ private:
             } else {
                 if (d.bInterfaceClass != LIBUSB_CLASS_VENDOR_SPEC) { return false; }
             }
-            const int pairs = std::min(d.bNumEndpoints / 2, 2);
+            const int pairs = std::min(d.bNumEndpoints / 2, kMaxPipes);
             for (int i = 0; i < d.bNumEndpoints; i++) {
                 if ((d.endpoint[i].bmAttributes & LIBUSB_TRANSFER_TYPE_MASK) != LIBUSB_TRANSFER_TYPE_BULK) {
                     return false;
@@ -583,7 +736,7 @@ private:
                 eps[i * 2 + 1] = out;
             }
             if (pairs < 2) { return false; }   // 至少两对：pipe0 控制、pipe1 数据
-            epCount = 4;
+            chosenPairs = pairs;
             chosenIf = d.bInterfaceNumber;
             return true;
         };
@@ -599,16 +752,16 @@ private:
         }
         libusb_free_config_descriptor(cfg);
         if (!matched) {
-            LOGE("未找到 IIO 接口（需要含两对 bulk in/out 的厂商自定义接口）");
+            LOGE("未找到 IIO 接口（需要含成对 bulk in/out 的接口，至少 2 对）");
             return false;
         }
 
         ifnum_ = chosenIf;
-        epIn0_ = eps[0];
-        epOut0_ = eps[1];
-        epIn1_ = eps[2];
-        epOut1_ = eps[3];
-        (void) epCount;
+        nbPipes_ = chosenPairs;
+        for (int i = 0; i < kMaxPipes; i++) {
+            epIn_[i] = eps[i * 2];
+            epOut_[i] = eps[i * 2 + 1];
+        }
 
         if (libusb_kernel_driver_active(h, ifnum_) == 1) {
             (void) libusb_detach_kernel_driver(h, ifnum_);
@@ -619,13 +772,18 @@ private:
             LOGE("claim_interface(%d) failed: %d (%s)", ifnum_, r, libusb_error_name(r));
             return false;
         }
-        LOGI("interface %d claimed: pipe0 in=0x%02x out=0x%02x, pipe1 in=0x%02x out=0x%02x",
-             ifnum_, epIn0_, epOut0_, epIn1_, epOut1_);
+        LOGI("interface %d claimed: %d pipe(s) [p0 %02x/%02x p1 %02x/%02x p2 %02x/%02x]",
+             ifnum_, chosenPairs, epIn_[0], epOut_[0], epIn_[1], epOut_[1], epIn_[2], epOut_[2]);
+        if (chosenPairs < kMaxPipes) {
+            LOGE("IIO 接口只有 %d 对 bulk 端点：接收可用，TX 不可用（固件 iiod 需要 --nb-pipes 3）",
+                 chosenPairs);
+        }
         return true;
     }
 
     /** 厂商控制请求：bRequest 0=RESET_PIPES / 1=OPEN_PIPE / 2=CLOSE_PIPE。 */
     int vendorCtrl(uint8_t req, uint16_t wValue) {
+        std::lock_guard<std::mutex> lk(ctrlMtx_);
         if (!hdl_) { return LIBUSB_ERROR_NO_DEVICE; }
         const int r = libusb_control_transfer(
                 hdl_, LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_INTERFACE,
@@ -671,13 +829,18 @@ private:
         return true;
     }
 
-    /** 读一段整数响应行（十进制，可带负号）。abortable=true 时随 running_ 退出。 */
-    bool readInt(const Pipe& p, int& out, bool abortable, int budgetMs) {
+    /**
+     * 读一段整数响应行（十进制，可带负号）。
+     *
+     * @param abort 非空时循环期间只要 *abort == false 就返回 false；
+     *              空指针表示不因停流标志中止，只用 budgetMs 兜底。
+     */
+    bool readInt(const Pipe& p, int& out, const std::atomic<bool>* abort, int budgetMs) {
         const auto deadline = std::chrono::steady_clock::now()
                               + std::chrono::milliseconds(budgetMs);
         for (;;) {
-            if (abortable) {
-                if (!running_.load()) { return false; }
+            if (abort) {
+                if (!abort->load()) { return false; }
             } else if (std::chrono::steady_clock::now() > deadline) {
                 return false;
             }
@@ -710,15 +873,15 @@ private:
         }
     }
 
-    /** 精确读 len 字节；超时但已有部分数据时累加后继续。 */
-    bool readExact(const Pipe& p, void* dst, size_t len, bool abortable, int budgetMs) {
+    /** 精确读 len 字节；超时但已有部分数据时累加后继续。abort 语义同 [readInt]。 */
+    bool readExact(const Pipe& p, void* dst, size_t len, const std::atomic<bool>* abort, int budgetMs) {
         uint8_t* d = (uint8_t*) dst;
         size_t got = 0;
         const auto deadline = std::chrono::steady_clock::now()
                               + std::chrono::milliseconds(budgetMs);
         while (got < len) {
-            if (abortable) {
-                if (!running_.load()) { return false; }
+            if (abort) {
+                if (!abort->load()) { return false; }
             } else if (std::chrono::steady_clock::now() > deadline) {
                 return false;
             }
@@ -741,8 +904,9 @@ private:
         return true;
     }
 
-    Pipe ctrlPipe() const { return Pipe{epIn0_, epOut0_}; }
-    Pipe dataPipe() const { return Pipe{epIn1_, epOut1_}; }
+    Pipe ctrlPipe() const { return Pipe{epIn_[0], epOut_[0]}; }
+    Pipe dataPipe() const { return Pipe{epIn_[1], epOut_[1]}; }
+    Pipe txDataPipe() const { return Pipe{epIn_[2], epOut_[2]}; }
 
     // ---------------------------------------------------------------- IIOD 命令
 
@@ -754,13 +918,13 @@ private:
         const char* cmd = "PRINT\r\n";
         if (!bulkOut(p, cmd, strlen(cmd), kCtrlBudgetMs)) { return false; }
         int len = 0;
-        if (!readInt(p, len, false, kCtrlBudgetMs)) { return false; }
+        if (!readInt(p, len, nullptr, kCtrlBudgetMs)) { return false; }
         if (len <= 0) {
             LOGE("PRINT 返回长度异常: %d", len);
             return false;
         }
         xml.resize((size_t) len + 1);
-        if (!readExact(p, &xml[0], (size_t) len + 1, false, 6000)) { return false; }
+        if (!readExact(p, &xml[0], (size_t) len + 1, nullptr, 6000)) { return false; }
         xml.resize((size_t) len);   // 去掉末尾 '\n'
         return true;
     }
@@ -778,7 +942,7 @@ private:
         if (!bulkOut(p, cmd.data(), cmd.size(), kCtrlBudgetMs)) { return false; }
         if (!bulkOut(p, val.data(), val.size(), kCtrlBudgetMs)) { return false; }
         int resp = 0;
-        if (!readInt(p, resp, false, kCtrlBudgetMs)) { return false; }
+        if (!readInt(p, resp, nullptr, kCtrlBudgetMs)) { return false; }
         if (resp != (int) val.size()) {
             LOGE("WRITE %s %s %s = '%s' -> %s", a.devId.c_str(),
                  a.chanId.empty() ? "-" : a.chanId.c_str(), a.name.c_str(),
@@ -799,10 +963,10 @@ private:
         const Pipe p = ctrlPipe();
         if (!bulkOut(p, cmd.data(), cmd.size(), kCtrlBudgetMs)) { return false; }
         int len = 0;
-        if (!readInt(p, len, false, kCtrlBudgetMs)) { return false; }
+        if (!readInt(p, len, nullptr, kCtrlBudgetMs)) { return false; }
         if (len < 0) { return false; }
         out.resize((size_t) len + 1);
-        if (!readExact(p, &out[0], (size_t) len + 1, false, kCtrlBudgetMs)) { return false; }
+        if (!readExact(p, &out[0], (size_t) len + 1, nullptr, kCtrlBudgetMs)) { return false; }
         out.resize((size_t) len);
         return true;
     }
@@ -855,7 +1019,7 @@ private:
                 return false;
             }
             int resp = -1000;
-            if (!readInt(p, resp, false, kCtrlBudgetMs)) {
+            if (!readInt(p, resp, nullptr, kCtrlBudgetMs)) {
                 closePipe(1);
                 return false;
             }
@@ -864,7 +1028,7 @@ private:
                 const char* to = "TIMEOUT 1000\r\n";
                 if (bulkOut(p, to, strlen(to), kCtrlBudgetMs)) {
                     int r2 = -1000;
-                    if (readInt(p, r2, false, kCtrlBudgetMs) && r2 != 0) {
+                    if (readInt(p, r2, nullptr, kCtrlBudgetMs) && r2 != 0) {
                         LOGE("TIMEOUT 命令返回 %d", r2);
                     }
                 }
@@ -891,7 +1055,7 @@ private:
         bool gotMask = false;
         for (;;) {
             int n = 0;
-            if (!readInt(p, n, /*abortable=*/true, 0)) {
+            if (!readInt(p, n, &running_, 0)) {
                 return running_.load() ? -1 : -2;
             }
             if (n < 0) {
@@ -904,14 +1068,14 @@ private:
                 const size_t maskBytes = (size_t) maskWords_ * 8 + 1;
                 char mbuf[80];
                 if (maskBytes > sizeof(mbuf)) { return -1; }
-                if (!readExact(p, mbuf, maskBytes, true, 0)) {
+                if (!readExact(p, mbuf, maskBytes, &running_, 0)) {
                     return running_.load() ? -1 : -2;
                 }
                 gotMask = true;
             }
             if (n > len - got) { n = len - got; }   // 防御：不应超过请求长度
             if (n <= 0) { break; }
-            if (!readExact(p, dst + got, (size_t) n, true, 0)) {
+            if (!readExact(p, dst + got, (size_t) n, &running_, 0)) {
                 return running_.load() ? -1 : -2;
             }
             got += n;
@@ -958,14 +1122,132 @@ private:
         LOGI("reader thread exit (faulted=%d)", (int) faulted_.load());
     }
 
+    /** 打开 TX 流（pipe 2）：OPEN txDev samples mask；-EBUSY 时关管重试。 */
+    bool openTxStream() {
+        if (nbPipes_ < kMaxPipes) {
+            LOGE("openTxStream: 接口只有 %d 对端点，无空闲 pipe 给 TX", nbPipes_);
+            return false;
+        }
+        for (int attempt = 0; attempt < 20; attempt++) {
+            if (openPipe(2) != 0) {
+                LOGE("open tx pipe 2 failed");
+                return false;
+            }
+            const Pipe p = txDataPipe();
+            const std::string cmd = "OPEN " + txId_ + " " + std::to_string(kTxSamplesPerBlock)
+                                    + " " + txMaskHex_ + "\r\n";
+            if (!bulkOut(p, cmd.data(), cmd.size(), kCtrlBudgetMs)) {
+                closePipe(2);
+                return false;
+            }
+            int resp = -1000;
+            if (!readInt(p, resp, nullptr, kCtrlBudgetMs)) {
+                closePipe(2);
+                return false;
+            }
+            if (resp == 0) {
+                const char* to = "TIMEOUT 1000\r\n";
+                if (bulkOut(p, to, strlen(to), kCtrlBudgetMs)) {
+                    int r2 = -1000;
+                    if (readInt(p, r2, nullptr, kCtrlBudgetMs) && r2 != 0) {
+                        LOGE("TX TIMEOUT 命令返回 %d", r2);
+                    }
+                }
+                txPipeOpen_.store(true);
+                return true;
+            }
+            closePipe(2);
+            if (attempt == 19) {
+                LOGE("TX OPEN %s 失败: %s", txId_.c_str(), iioErrText(resp).c_str());
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        return false;
+    }
+
+    /**
+     * TX 线程：拉取 int8 IQ → 升成 int16（×128，对应 AD9361 ±2^14 标称满度）
+     * → 每块一条 WRITEBUF。块内读写在途用预算兜底（不随停流标志中止），
+     * 保证最后一整块能发完；循环条件在块与块之间检查 txRunning_。
+     */
+    void txWriterLoop() {
+        const Pipe p = txDataPipe();
+        const int frames = kTxSamplesPerBlock;
+        const size_t rawBytes = (size_t) frames * 4;
+        std::vector<int8_t> iq((size_t) frames * 2);
+        std::vector<uint8_t> raw(rawBytes);
+        const std::string writeCmd = "WRITEBUF " + txId_ + " " + std::to_string(rawBytes) + "\r\n";
+        int blocks = 0;
+        while (txRunning_.load()) {
+            TxPullFn pull = txPull_;
+            void* pctx = txPullCtx_;
+            if (!pull) { break; }
+            int got = pull(pctx, iq.data(), frames);
+            if (got < 0) { break; }
+            if (got > frames) { got = frames; }
+            if (got < frames) {
+                memset(iq.data() + (size_t) got * 2, 0, (size_t) (frames - got) * 2);
+            }
+            // int8 → 12 bit 对齐的 int16（小端）：±2^14 标称满度
+            const int8_t* s = iq.data();
+            uint8_t* d = raw.data();
+            for (int k = 0; k < frames; k++) {
+                const int16_t vi = (int16_t) ((int16_t) s[k * 2] * 128);
+                const int16_t vq = (int16_t) ((int16_t) s[k * 2 + 1] * 128);
+                d[k * 4 + 0] = (uint8_t) (vi & 0xFF);
+                d[k * 4 + 1] = (uint8_t) ((vi >> 8) & 0xFF);
+                d[k * 4 + 2] = (uint8_t) (vq & 0xFF);
+                d[k * 4 + 3] = (uint8_t) ((vq >> 8) & 0xFF);
+            }
+            if (!bulkOut(p, writeCmd.data(), writeCmd.size(), kCtrlBudgetMs)) {
+                LOGE("txWriter: WRITEBUF 命令发送失败");
+                break;
+            }
+            int ack = 0;
+            if (!readInt(p, ack, nullptr, kCtrlBudgetMs)) {
+                LOGE("txWriter: WRITEBUF 应答超时");
+                break;
+            }
+            if (ack < 0) {
+                LOGE("txWriter: WRITEBUF ack %s", iioErrText(ack).c_str());
+                break;
+            }
+            if (!bulkOut(p, raw.data(), raw.size(), kCtrlBudgetMs)) {
+                LOGE("txWriter: 发送数据块失败");
+                break;
+            }
+            int done = 0;
+            // 服务端 push 到 DMA 完成才回值；低采样率下一块 64 KB 最多几十毫秒，给 3 s 兜底
+            if (!readInt(p, done, nullptr, 3000)) {
+                LOGE("txWriter: WRITEBUF 完成应答超时");
+                break;
+            }
+            if (done < 0) {
+                LOGE("txWriter: WRITEBUF 完成返回 %s", iioErrText(done).c_str());
+                break;
+            }
+            blocks++;
+        }
+        txRunning_.store(false);
+        LOGI("tx writer exit (blocks=%d, faulted=%d)", blocks, (int) faulted_.load());
+    }
+
     // ---------------------------------------------------------------- 上下文解析
 
     void resetRefs() {
         loFreq_ = {}; rxSampling_ = {}; rxBw_ = {}; rxGain_ = {}; gainMode_ = {}; rfPort_ = {};
+        txLoFreq_ = {}; txBw_ = {}; txAtten_ = {}; txPort_ = {};
         phyIdx_ = -1; rxIdx_ = -1; rxId_.clear();
         rxW0Ord_ = -1; rxW1Ord_ = -1;
         maskWords_ = 0; maskHex_.clear();
+        txIdx_ = -1; txId_.clear();
+        txW0Ord_ = -1; txW1Ord_ = -1;
+        txMaskWords_ = 0; txMaskHex_.clear();
+        txReady_.store(false);
         lastLo_ = -1; lastBw_ = -1;
+        lastTxLo_ = -1; lastTxAtten_ = -1; lastTxBw_ = -1;
+        txPortSet_ = false;
     }
 
     void failOpen() {
@@ -1141,6 +1423,110 @@ private:
              gainMode_.chanId.c_str(), gainMode_.name.c_str(), gainMode_.valid() ? "ok" : "MISSING",
              maskHex_.c_str(), nbCh, c0.scanIndex, c1.scanIndex);
 
+        // ---------------------------------------------------------------- TX 设备与属性
+        // TX 数据设备：cf-ad9361-dds-core-lpc（output voltage0/voltage1 扫描通道）
+        txIdx_ = findDeviceByName(devs_, "cf-ad9361-dds-core-lpc", nullptr, nullptr);
+        if (txIdx_ < 0) {
+            for (int i = 0; i < (int) devs_.size(); i++) {
+                bool has0 = false, has1 = false;
+                for (const auto& c : devs_[(size_t) i].channels) {
+                    if (c.type == "output" && c.scan) {
+                        if (c.id == "voltage0") { has0 = true; }
+                        if (c.id == "voltage1") { has1 = true; }
+                    }
+                }
+                if (has0 && has1) { txIdx_ = i; break; }
+            }
+        }
+
+        // TX_LO：altvoltage1 output frequency（out_altvoltage1_TX_LO_frequency）
+        txLoFreq_ = findChanAttr(devs_, phyIdx_, "altvoltage1", 1,
+                                 "out_altvoltage1_TX_LO_frequency", "frequency");
+        if (!txLoFreq_.valid()) {
+            txLoFreq_ = findChanAttr(devs_, phyIdx_, nullptr, 1,
+                                     "out_altvoltage1_TX_LO_frequency", nullptr);
+        }
+        // TX 衰减：voltage0 output hardwaregain（0 最大输出，负值为衰减）
+        txAtten_ = findChanAttr(devs_, phyIdx_, "voltage0", 1,
+                                "out_voltage0_hardwaregain", "hardwaregain");
+        if (!txAtten_.valid()) {
+            txAtten_ = findChanAttr(devs_, phyIdx_, nullptr, 1,
+                                    "out_voltage0_hardwaregain", "hardwaregain");
+        }
+        if (!txAtten_.valid()) {
+            txAtten_ = findDevAttr(devs_, phyIdx_, "out_voltage0_hardwaregain", "hardwaregain");
+        }
+        // TX RF 带宽（out_voltage_rf_bandwidth，通道上短名 rf_bandwidth）
+        txBw_ = findChanAttr(devs_, phyIdx_, "voltage0", 1, "out_voltage0_rf_bandwidth", "rf_bandwidth");
+        if (!txBw_.valid()) {
+            txBw_ = findChanAttr(devs_, phyIdx_, "voltage0", 1, "out_voltage_rf_bandwidth", "rf_bandwidth");
+        }
+        if (!txBw_.valid()) {
+            txBw_ = findChanAttr(devs_, phyIdx_, nullptr, 1, "out_voltage_rf_bandwidth", "rf_bandwidth");
+        }
+        if (!txBw_.valid()) {
+            txBw_ = findDevAttr(devs_, phyIdx_, "out_voltage_rf_bandwidth", "rf_bandwidth");
+        }
+        txPort_ = findChanAttr(devs_, phyIdx_, "voltage0", 1,
+                               "out_voltage0_rf_port_select", "rf_port_select");
+        if (!txPort_.valid()) {
+            txPort_ = findChanAttr(devs_, phyIdx_, nullptr, 1,
+                                   "out_voltage0_rf_port_select", "rf_port_select");
+        }
+
+        bool txStreamOk = false;
+        if (txIdx_ >= 0) {
+            const XmlDevice& tx = devs_[(size_t) txIdx_];
+            txId_ = tx.id;
+            for (int ci = 0; ci < (int) tx.channels.size(); ci++) {
+                const XmlChannel& c = tx.channels[(size_t) ci];
+                if (!c.scan || c.type != "output") { continue; }
+                if (c.id == "voltage0" && txW0Ord_ < 0) { txW0Ord_ = ci; }
+                if (c.id == "voltage1" && txW1Ord_ < 0) { txW1Ord_ = ci; }
+            }
+            if (txW0Ord_ >= 0 && txW1Ord_ >= 0) {
+                const XmlChannel& t0 = tx.channels[(size_t) txW0Ord_];
+                const XmlChannel& t1 = tx.channels[(size_t) txW1Ord_];
+                const bool fmtOkTx =
+                        (t0.scanFormat.find("S16") != std::string::npos
+                         || t0.scanFormat.find("s16") != std::string::npos)
+                        && (t1.scanFormat.find("S16") != std::string::npos
+                            || t1.scanFormat.find("s16") != std::string::npos);
+                const int nbChTx = (int) tx.channels.size();
+                txMaskWords_ = (nbChTx + 31) / 32;
+                if (fmtOkTx && txMaskWords_ > 0 && txMaskWords_ <= 8) {
+                    std::vector<uint32_t> tmask((size_t) txMaskWords_, 0);
+                    tmask[(size_t) (txW0Ord_ / 32)] |= (1u << (txW0Ord_ % 32));
+                    tmask[(size_t) (txW1Ord_ / 32)] |= (1u << (txW1Ord_ % 32));
+                    char tword[16];
+                    txMaskHex_.clear();
+                    for (int w = txMaskWords_ - 1; w >= 0; w--) {
+                        snprintf(tword, sizeof(tword), "%08x", tmask[(size_t) w]);
+                        txMaskHex_ += tword;
+                    }
+                    txStreamOk = true;
+                } else {
+                    LOGE("TX 设备 %s 样本格式/通道数不支持（I='%s' Q='%s' ch=%d）",
+                         txId_.c_str(), t0.scanFormat.c_str(), t1.scanFormat.c_str(), nbChTx);
+                }
+            } else {
+                LOGE("TX 设备 %s 缺少 output voltage0/voltage1 扫描通道", txId_.c_str());
+            }
+        } else {
+            LOGE("上下文里没有 TX 数据设备（cf-ad9361-dds-core-lpc）");
+        }
+        txReady_.store(txStreamOk && txLoFreq_.valid() && nbPipes_ >= kMaxPipes);
+        LOGI("tx resolved: dev=%s(%d) lo=%s/%s/%s atten=%s/%s/%s bw=%s/%s/%s port=%s mask=%s ready=%d pipes=%d",
+             txIdx_ >= 0 ? txId_.c_str() : "-", txIdx_,
+             txLoFreq_.chanId.c_str(), txLoFreq_.name.c_str(), txLoFreq_.valid() ? "ok" : "MISSING",
+             txAtten_.chanId.empty() ? "-" : txAtten_.chanId.c_str(), txAtten_.name.c_str(),
+             txAtten_.valid() ? "ok" : "MISSING",
+             txBw_.chanId.empty() ? "-" : txBw_.chanId.c_str(), txBw_.name.c_str(),
+             txBw_.valid() ? "ok" : "MISSING",
+             txPort_.name.empty() ? "-" : txPort_.name.c_str(),
+             txMaskHex_.empty() ? "-" : txMaskHex_.c_str(),
+             (int) txReady_.load(), nbPipes_);
+
         if (!loFreq_.valid() || !rxSampling_.valid()) {
             LOGE("缺少必要属性（RX_LO 或 sampling_frequency）");
             return false;
@@ -1159,12 +1545,23 @@ private:
 
     libusb_device_handle* hdl_ = nullptr;
     int ifnum_ = -1;
-    uint8_t epIn0_ = 0, epOut0_ = 0, epIn1_ = 0, epOut1_ = 0;
+    int nbPipes_ = 0;
+    uint8_t epIn_[kMaxPipes] = {0, 0, 0};
+    uint8_t epOut_[kMaxPipes] = {0, 0, 0};
 
+    std::mutex ctrlMtx_;                // 串行化 vendor 控制请求（open/close pipe）
     std::mutex cmdMtx_;                 // 串行化 pipe 0 的「命令 + 响应」
     std::thread reader_;
     std::atomic<bool> running_{false};
     std::atomic<bool> faulted_{false};
+
+    // ---- 发射（pipe 2，与 RX 的 pipe 1 并发）----
+    std::mutex txMtx_;                  // 串行化 txStart/txStop
+    std::thread txThread_;
+    std::atomic<bool> txRunning_{false};
+    std::atomic<bool> txPipeOpen_{false};
+    TxPullFn txPull_ = nullptr;
+    void* txPullCtx_ = nullptr;
 
     std::vector<XmlDevice> devs_;
     int phyIdx_ = -1;
@@ -1175,7 +1572,16 @@ private:
     int maskWords_ = 0;
     std::string maskHex_;
 
+    int txIdx_ = -1;
+    std::string txId_;
+    int txW0Ord_ = -1;
+    int txW1Ord_ = -1;
+    int txMaskWords_ = 0;
+    std::string txMaskHex_;
+    std::atomic<bool> txReady_{false};
+
     AttrRef loFreq_, rxSampling_, rxBw_, rxGain_, gainMode_, rfPort_;
+    AttrRef txLoFreq_, txAtten_, txBw_, txPort_;
 
     double rate_ = 2'000'000.0;
     double center_ = 100'000'000.0;
@@ -1184,6 +1590,10 @@ private:
     bool gainAuto_ = true;
     long long lastLo_ = -1;
     int lastBw_ = -1;
+    long long lastTxLo_ = -1;
+    int lastTxAtten_ = -1;
+    int lastTxBw_ = -1;
+    bool txPortSet_ = false;
 };
 
 PlutoSdrSource g_instance;

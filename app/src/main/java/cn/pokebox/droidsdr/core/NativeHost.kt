@@ -60,7 +60,7 @@ object SdrNative {
     /** 当前打开的源 id；空串 = 没有设备。 */
     external fun currentSource(): String
 
-    /** 当前源能不能发射。RSP1 / RTL-SDR 恒为 false。 */
+    /** 当前源能不能发射。RSP1 / RTL-SDR 恒为 false；PlutoSDR 按固件 TX 设备与空闲 USB pipe 决定。 */
     external fun canTransmit(): Boolean
 
     external fun start(): Boolean
@@ -160,7 +160,15 @@ object SdrNative {
 
     // ---------------- IQ 录制 / 发射 ----------------
 
-    /** 把 WAV 里的 IQ 通过 HackRF 发出去（半双工：发射期间接收会停）。 */
+    /**
+     * 播放 WAV 里的 IQ。
+     *
+     * HackRF 半双工（发射期间接收暂停，结束后恢复原参数）；PlutoSDR 全双工
+     * （接收继续，若文件采样率与当前不同会临时统一切到文件速率再恢复）。
+     *
+     * @param vgaGain HackRF：TX VGA 增益 dB（0–47）；PlutoSDR：发射衰减 dB（0–89，0 最大输出）
+     * @param amp     HackRF +14 dB 功放；PlutoSDR 忽略
+     */
     external fun txPlay(path: String, centerHz: Long, vgaGain: Int, amp: Boolean): Boolean
 
     external fun txStop()
@@ -173,7 +181,7 @@ object SdrNative {
     // ---------------- 对讲（PTT）----------------
 
     /**
-     * 开始对讲发射（半双工：会先停接收）。
+     * 开始对讲发射（HackRF 半双工先停接收；PlutoSDR 全双工保持接收）。
      *
      * @param mode 0=NFM 1=WFM 2=AM。三种模式的频偏、音频带宽、预加重、
      *             是否带 19k 立体声导频都由 native 侧的 profile 决定，
@@ -188,6 +196,11 @@ object SdrNative {
      * @param trimHz 频率微调（Hz）。HackRF 晶振误差到 430MHz 有 ±8.6kHz，
      *               比 12.5k 信道的一半还宽——偏了就是"灯亮、完全没声"。
      *               发射中还能用 pttSetTrim 继续改。
+     * @param vgaGain HackRF：TX VGA dB；PlutoSDR：发射衰减 dB（0–89，0 最大输出）
+     * @param amp     HackRF +14 dB 功放；PlutoSDR 忽略
+     *
+     * HackRF 走半双工（先停接收）；PlutoSDR 全双工：调制速率跟随当前接收采样率，
+     * RX 流不中断，TX 走独立 pipe 与独立 TX_LO。
      */
     external fun pttStart(
         mode: Int,

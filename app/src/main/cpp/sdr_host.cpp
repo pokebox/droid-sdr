@@ -38,6 +38,7 @@
 
 #define TAG "sdrhost"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
+#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 namespace {
@@ -204,9 +205,61 @@ static void applyRxFreq(int64_t logicalHz) {
         int64_t baseHz = 0;
         /** 当前实际设给 LO 的频率，避免滑块重复触发时白写寄存器。 */
         int64_t curHz = 0;
+        /**
+         * 调制输出采样率：HackRF 固定 2 MS/s；PlutoSDR 全双工与 RX 共用采样时钟，
+         * 跟随当前引擎速率（2/4/8 MS/s 等），避免为了发射去改整机速率而干扰接收。
+         * 只在 pttStart 设置、pttWorker 启动前写定，会话期间不变。
+         */
+        double outRate = 2000000.0;
         std::thread worker;
     };
     PttState g_ptt;
+
+    /**
+     * 拉流式发射源（PlutoSDR）的数据源 1：WAV IQ 回放。
+     *
+     * 返回帧数；数据发完时把 active 置 false 并返回最后一帧数（下一轮由调用方停流），
+     * 取消时返回 -1。
+     */
+    int txPlayPull(void* ctx, int8_t* dst, int frames) {
+        TxState* t = (TxState*) ctx;
+        if (!t || t->cancel.load() || !t->active.load()) { return -1; }
+        const size_t need = (size_t) frames * 2;
+        const size_t remain = t->pos < t->data.size() ? t->data.size() - t->pos : 0;
+        if (remain == 0) { t->active.store(false); return -1; }
+        const size_t n = std::min(need, remain);
+        memcpy(dst, t->data.data() + t->pos, n);
+        t->pos += n;
+        if (t->pos >= t->data.size()) {
+            // 尾部已全部拷入本块；源层会补齐零并发出，调用方看到 active=false 后停流
+            t->active.store(false);
+        }
+        return (int) (n / 2);
+    }
+
+    /**
+     * 拉流式发射源的数据源 2：PTT / SSTV 的调制 IQ 队列。
+     *
+     * 与 HackRF 的 pttTxCallback 等价：队列不足时补零并累计 zeroFilled；
+     * g_ptt.on 变 false 时返回 -1 让源层停流。
+     */
+    int pttPull(void*, int8_t* dst, int frames) {
+        if (!g_ptt.on.load()) { return -1; }
+        const size_t need = (size_t) frames * 2;
+        size_t n = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_ptt.mtx);
+            const size_t avail = g_ptt.iq.size() > g_ptt.iqR ? g_ptt.iq.size() - g_ptt.iqR : 0;
+            n = std::min(need, avail);
+            if (n > 0) { memcpy(dst, g_ptt.iq.data() + g_ptt.iqR, n); }
+            g_ptt.iqR += n;
+        }
+        if (n < need) {
+            memset(dst + n, 0, need - n);
+            g_ptt.zeroFilled.fetch_add((long long) (need - n), std::memory_order_relaxed);
+        }
+        return frames;
+    }
 
     /**
      * 语音队列 → 2 MS/s IQ。
@@ -217,35 +270,37 @@ static void applyRxFreq(int64_t logicalHz) {
      * 19k/38k 共用一个相位累加器（38k = 19k×2），查表代替 sin/cos。
      */
     void pttWorker() {
-        constexpr double kOut = 2000000.0;
+        // HackRF 固定 2 MS/s；Pluto 全双工跟随 RX 采样率（由 pttStart 写定）
+        const double kOut = g_ptt.outRate > 1e5 ? g_ptt.outRate : 2000000.0;
         constexpr double kIn = 48000.0;
         const double step = kIn / kOut;
-        const int block = 40000;          // 20ms
+        const int block = std::max(256, (int) llround(kOut * 0.02)); // 20ms
         const double wfm = 19000.0 / kOut; // 19k 每样本的相位增量（0..1 归一）
 
         // 本地输入缓冲：一"块"最多吃掉 960 个 48k 样本，留一点余量给插值的分数位。
-        // 关键点是它**在锁外**使用：生成 20 ms IQ 要跑 40000 次 sin 查表，
-        // 一直握着锁的话，Java 的 pttPushRaw 和 libhackrf 的 TX 回调都得排队等它，
+        // 关键点是它**在锁外**使用：生成 20 ms IQ 要跑数万次 sin 查表，
+        // 一直握着锁的话，Java 的 pttPushRaw 和 TX 拉流线程都得排队等它，
         // 队列一空就补零——空中就是断续。锁里只留 memcpy 和几个下标。
         float inBuf[1024];
         std::vector<int8_t> chunk;
-        chunk.reserve((size_t)block * 2);
+        chunk.reserve((size_t) block * 2);
 
         while (g_ptt.on.load()) {
             int inN = 0;
             int nOut = 0;
             double frac = 0.0;
             bool starved = false;
-            // 先看未播 IQ 有多深：worker 的产能远高于 2 MS/s，不卡住它就会把
+            // 先看未播 IQ 有多深：worker 的产能远高于输出速率，不卡住它就会把
             // 整个 36 秒一次转完，pcm 队列永远是空的——上层拿 pcm.size 做流控就没意义了，
             // 而且 native 那个 1 秒上限会把中段的音频直接丢掉（听感就是"跳了一段"）。
-            // 卡在 240 ms：既给 USB 回调留足余量，又让 pcm 成为真正的积压信号。
+            // 卡在 240 ms：既给 USB 消费留足余量，又让 pcm 成为真正的积压信号。
             bool tooDeep = false;
             {
                 std::lock_guard<std::mutex> lk(g_ptt.mtx);
                 const size_t unplayed = g_ptt.iq.size() > g_ptt.iqR
                                         ? g_ptt.iq.size() - g_ptt.iqR : 0;
-                tooDeep = unplayed > 960000;   // 240 ms @ 2 MS/s，int8 交错 = 4 MB/s
+                const size_t depth = (size_t) (kOut * 0.24) * 2;   // 240 ms int8 交错字节数
+                tooDeep = unplayed > depth;
             }
             if (tooDeep) {
                 // 睡在锁**外面**：握着锁睡等于把生产者和 USB 回调一起饿死，
@@ -359,7 +414,7 @@ static void applyRxFreq(int64_t logicalHz) {
 
             {
                 std::lock_guard<std::mutex> lk(g_ptt.mtx);
-                const size_t capIq = 2000000 / 2 * 2;   // 400ms 上限
+                const size_t capIq = (size_t) (kOut * 0.4) * 2;   // 400ms 上限
                 if (g_ptt.iq.size() > capIq && g_ptt.iqR > 0) {
                     g_ptt.iq.erase(g_ptt.iq.begin(), g_ptt.iq.begin() + (long)g_ptt.iqR);
                     g_ptt.iqR = 0;
@@ -553,13 +608,91 @@ static uint64_t loadWavToIq(const std::string& path, std::vector<int8_t>& out, u
     return got / 2;
 }
 
+/**
+ * txPlay 的 PlutoSDR 全双工分支：不停止接收，经 Source::txStart 拉流式发送。
+ *
+ * 采样率与 RX 共用（AD9361 单一时钟链）：若 WAV 采样率与当前接收速率不一致，
+ * 先把整机与引擎切到文件速率、RX 流在 Pluto 源内部重启到同一速率，收发并行；
+ * 发完再整套恢复。当文件速率就是当前速率时，接收流完全不重启。
+ */
+static void runPlutoTxPlay(std::vector<int8_t> iq, long long centerHz, int attenDb,
+                           bool /*ampUnused*/, uint32_t sr) {
+    sdrsrc::Source* src = g_src;
+    const double savedSr = sdr::Engine::get().sampleRate();
+    const uint64_t savedFreq = (uint64_t) sdr::Engine::get().center();
+    const int savedBw = g_basebandBw.load();
+
+    // AD9361 时钟链范围约 0.52–61.44 MS/s；超出范围的 WAV 夹到边界（速率不再等于录音时音调会偏）
+    uint32_t playSr = sr;
+    if (playSr < 520833u) { playSr = 520833u; }
+    if (playSr > 61440000u) { playSr = 61440000u; }
+    if (playSr != sr) {
+        LOGW("tx(pluto): 文件采样率 %u 超出 AD9361 范围，按 %u 发射", sr, playSr);
+    }
+    sr = playSr;
+
+    g_tx.data = std::move(iq);
+    g_tx.pos = 0;
+    g_tx.cancel.store(false);
+    g_tx.active.store(true);
+
+    // 文件采样率与当前接收速率不一致时切到文件速率（RX 流会被源内部重起到同速率）
+    bool rateChanged = std::fabs(savedSr - (double) sr) > 1.0;
+    if (rateChanged) {
+        sdr::Engine::get().setSampleRate((double) sr);
+        if (src && src->setSampleRate((double) sr)) {
+            src->setBasebandBw(savedBw);
+            LOGI("tx(pluto): 采样率切到 %u（收发同速率）", sr);
+        } else {
+            LOGE("tx(pluto): 切换采样率 %u 失败，恢复原速率", sr);
+            sdr::Engine::get().setSampleRate(savedSr);
+            rateChanged = false;
+        }
+    }
+
+    bool started = false;
+    if (src && src->canTx()) {
+        started = src->txStart((double) centerHz, (int) sr, attenDb, false, &txPlayPull, &g_tx);
+    }
+    if (started) {
+        LOGI("tx(pluto) start: %lld Hz, %u Hz, 衰减 %d dB, 全双工（RX 继续）",
+             centerHz, sr, attenDb);
+        const auto maxWait = std::chrono::milliseconds(
+            (long long) (g_tx.data.size() * 500 / (sr ? (double) sr : 2000000.0)) + 3000);
+        const auto startedAt = std::chrono::steady_clock::now();
+        while (g_tx.active.load() && !g_tx.cancel.load()) {
+            if (std::chrono::steady_clock::now() - startedAt > maxWait) {
+                LOGE("tx(pluto): 等待超时，强制收尾");
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (src) { src->txStop(); }
+    } else {
+        LOGE("tx(pluto): txStart 失败");
+    }
+    g_tx.active.store(false);
+    g_tx.data.clear();
+    g_tx.data.shrink_to_fit();
+
+    if (rateChanged && src) {
+        sdr::Engine::get().setSampleRate(savedSr);
+        if (src->setSampleRate(savedSr)) {
+            src->setBasebandBw(savedBw);
+        }
+        // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
+        applyRxFreq((int64_t) savedFreq);
+    }
+    g_txRunning.store(false);
+    LOGI("tx(pluto) done");
+}
+
 JNIEXPORT jboolean JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
         JNIEnv* env, jobject, jstring path, jlong centerHz, jint vgaGain, jboolean amp) {
-    // 发射链路只存在于 HackRF：RSP1 / RTL-SDR 是纯接收设备，
-    // 界面已经把入口禁掉了，这里再挡一层，避免老版本 UI 或外部调用打进来。
+    // RSP1 / RTL-SDR 是纯接收设备，界面已经把入口禁掉了，这里再挡一层。
     if (!g_src || !g_src->canTx()) { LOGE("txPlay: 当前信号源不支持发射"); return JNI_FALSE; }
-    if (!g_dev) { LOGE("txPlay: 设备未打开"); return JNI_FALSE; }
+    if (!g_dev && !g_src->fullDuplexTx()) { LOGE("txPlay: 设备未打开"); return JNI_FALSE; }
     if (g_txRunning.load()) { LOGE("txPlay: 正在发射"); return JNI_FALSE; }
     const std::string p = jstr(env, path);
     std::vector<int8_t> iq;
@@ -569,6 +702,15 @@ Java_cn_pokebox_droidsdr_core_SdrNative_txPlay(
 
     g_txRunning.store(true);
     if (g_txThread.joinable()) { g_txThread.join(); }
+
+    // PlutoSDR：全双工，走 Source::txStart（第三条 pipe + WRITEBUF）
+    if (!g_dev) {
+        g_txThread = std::thread([iq = std::move(iq), centerHz, vgaGain, sr]() mutable {
+            runPlutoTxPlay(std::move(iq), (long long) centerHz, (int) vgaGain, false, sr);
+        });
+        return JNI_TRUE;
+    }
+
     // TX 会改采样率和中心频率，发完必须还原，否则接收侧频谱整个错位
     const double savedSr = sdr::Engine::get().sampleRate();
     const uint64_t savedFreq = (uint64_t)sdr::Engine::get().center();
@@ -661,27 +803,38 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
         JNIEnv*, jobject, jint mode, jlong centerHz, jint vgaGain, jboolean amp,
         jint level, jint devHz, jint ctcssIdx, jboolean testTone, jint trimHz) {
     if (!g_src || !g_src->canTx()) { LOGE("pttStart: 当前信号源不支持发射"); return JNI_FALSE; }
-    if (!g_dev) { LOGE("pttStart: 设备未打开"); return JNI_FALSE; }
+    // g_dev 非空 = HackRF（半双工）；否则 = 拉流式全双工源（PlutoSDR）
+    const bool soft = (g_dev == nullptr);
+    if (soft && !g_src->fullDuplexTx()) { LOGE("pttStart: 设备未打开"); return JNI_FALSE; }
     if (g_ptt.on.load()) { return JNI_TRUE; }
 
-    // 半双工：先停接收
-    const bool wasRx = g_rxRunning.exchange(false);
-    if (wasRx) {
-        if (g_src) { g_src->stop(); }
-        sdr::Engine::get().stop();
+    bool wasRx = false;
+    double savedSr = 0.0;
+    uint64_t savedFreq = 0;
+    if (!soft) {
+        // HackRF 半双工：先停接收
+        wasRx = g_rxRunning.exchange(false);
+        if (wasRx) {
+            if (g_src) { g_src->stop(); }
+            sdr::Engine::get().stop();
+        }
+        savedSr = sdr::Engine::get().sampleRate();
+        savedFreq = (uint64_t)sdr::Engine::get().center();
     }
 
-    const double savedSr = sdr::Engine::get().sampleRate();
-    const uint64_t savedFreq = (uint64_t)sdr::Engine::get().center();
+    // 调制输出采样率：HackRF 固定 2 MS/s；Pluto 全双工跟随当前 RX 速率（收发共用时钟）
+    double outRate = 2000000.0;
+    if (soft) {
+        const double er = sdr::Engine::get().sampleRate();
+        if (er >= 520000.0 && er <= 61440000.0) { outRate = er; }
+    }
 
     {
         std::lock_guard<std::mutex> lk(g_ptt.mtx);
         g_ptt.pcm.clear();
         g_ptt.iq.clear();
-        // 一次性留够：IQ 队列 400ms 上限 2 MB，再加两个 20ms 块。
-        // 不预留的话，append 时 vector 扩容要在持锁状态下 memcpy 上兆字节，
-        // hackrf 的 TX 回调会被卡住，一样是欠载。
-        g_ptt.iq.reserve(2000000 + 2 * 40000 * 2);
+        // 一次性留够：IQ 队列 400ms 上限 + 两个 20ms 块，避免持锁扩容 memcpy 卡住拉流线程
+        g_ptt.iq.reserve((size_t) (outRate * 0.5) * 2 + 2 * 4096);
         g_ptt.iqR = 0;
         g_ptt.phase = 0.0;
         g_ptt.ipos = 0.0;
@@ -703,7 +856,8 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
     // 用户可能刚从 NFM 切到 WFM，ctcssIdx 还留着上次的值，所以这里必须按模式卡住。
     const float ctcss = (mode == 0 && ctcssIdx > 0 && ctcssIdx < kCtcssCount)
                         ? kCtcssHz[ctcssIdx] : 0.0f;
-    g_ptt.toneInc = ctcss > 0.0f ? (double)ctcss / 2000000.0 : 0.0;
+    g_ptt.outRate = outRate;
+    g_ptt.toneInc = ctcss > 0.0f ? (double) ctcss / outRate : 0.0;
     g_ptt.toneAmp = ctcss > 0.0f ? kCtcssAmp : 0.0f;
     g_ptt.testTone = (testTone == JNI_TRUE);
     g_ptt.baseHz = (int64_t)centerHz;
@@ -713,32 +867,45 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttStart(
     if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
     g_ptt.worker = std::thread(pttWorker);
 
-    hackrf_set_sample_rate(g_dev, 2000000.0);
-    hackrf_set_freq(g_dev, (uint64_t)((int64_t)centerHz + (int64_t)trimHz));
-    hackrf_set_txvga_gain(g_dev, (uint32_t)vgaGain);
-    hackrf_set_amp_enable(g_dev, amp ? 1 : 0);
+    bool started = false;
+    if (soft) {
+        // PlutoSDR 全双工：RX 继续在 pipe 1 跑，TX 走 pipe 2；vgaGain 槽位传的是衰减 dB
+        started = g_src->txStart((double) ((int64_t) centerHz + (int64_t) trimHz),
+                                 (int) llround(outRate), (int) vgaGain, false,
+                                 &pttPull, nullptr);
+        if (!started) { LOGE("ptt(pluto): txStart 失败（衰减 %d dB, %.0f Hz）", (int) vgaGain, outRate); }
+    } else {
+        hackrf_set_sample_rate(g_dev, 2000000.0);
+        hackrf_set_freq(g_dev, (uint64_t) ((int64_t) centerHz + (int64_t) trimHz));
+        hackrf_set_txvga_gain(g_dev, (uint32_t) vgaGain);
+        hackrf_set_amp_enable(g_dev, amp ? 1 : 0);
+        const int r = hackrf_start_tx(g_dev, pttTxCallback, nullptr);
+        started = (r == HACKRF_SUCCESS);
+        if (!started) { LOGE("ptt start failed: %d (%s)", r, hackrf_error_name((hackrf_error) r)); }
+    }
 
-    const int r = hackrf_start_tx(g_dev, pttTxCallback, nullptr);
-    if (r != HACKRF_SUCCESS) {
-        LOGE("ptt start failed: %d (%s)", r, hackrf_error_name((hackrf_error)r));
+    if (!started) {
         g_ptt.on.store(false);
         if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
-        hackrf_set_amp_enable(g_dev, 0);
-        if (wasRx) {
-            if (g_src) { g_src->setSampleRate(savedSr); }
-            // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
-            applyRxFreq((int64_t)savedFreq);
-            sdr::Engine::get().start();
-            if (g_src && g_src->start()) {
-                g_rxRunning.store(true);
+        if (!soft) {
+            hackrf_set_amp_enable(g_dev, 0);
+            if (wasRx) {
+                if (g_src) { g_src->setSampleRate(savedSr); }
+                // 恢复接收频率时要带偏移（savedFreq 是逻辑频率，不是硬件频率）
+                applyRxFreq((int64_t) savedFreq);
+                sdr::Engine::get().start();
+                if (g_src && g_src->start()) {
+                    g_rxRunning.store(true);
+                }
             }
         }
         return JNI_FALSE;
     }
-    LOGI("ptt start: %lld Hz (微调 %+d), %s, dev %.0f Hz, 音频 %.0f~%.0f Hz, 预加重 %.0fµs/+%.1fdB, 音量 %d%%, 亚音 %.1f Hz%s%s",
-         (long long)((int64_t)centerHz + (int64_t)trimHz), (int)trimHz,
+    LOGI("ptt start: %lld Hz (微调 %+d), %s, %.0f Hz, %s, dev %.0f Hz, 音频 %.0f~%.0f Hz, 预加重 %.0fµs/+%.1fdB, 音量 %d%%, 亚音 %.1f Hz%s%s",
+         (long long) ((int64_t) centerHz + (int64_t) trimHz), (int) trimHz,
+         soft ? "全双工(RX 继续)" : "半双工", outRate,
          prof.name, prof.deviation, prof.hpHz, prof.lpHz,
-         prof.preemphUs, prof.preemphDb, (int)level, ctcss,
+         prof.preemphUs, prof.preemphDb, (int) level, ctcss,
          prof.stereo ? "（含 19k 导频）" : "",
          g_ptt.testTone ? "（测试音 1kHz）" : "");
     return JNI_TRUE;
@@ -810,27 +977,41 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttQueued(JNIEnv*, jobject) {
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttStop(JNIEnv*, jobject) {
     if (!g_ptt.on.exchange(false)) { return; }
-    hackrf_stop_tx(g_dev);
-    if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
-    hackrf_set_amp_enable(g_dev, 0);
-    {
-        std::lock_guard<std::mutex> lk(g_ptt.mtx);
-        g_ptt.pcm.clear();
-        g_ptt.iq.clear();
-        // 一次性留够：IQ 队列 400ms 上限 2 MB，再加两个 20ms 块。
-        // 不预留的话，append 时 vector 扩容要在持锁状态下 memcpy 上兆字节，
-        // hackrf 的 TX 回调会被卡住，一样是欠载。
-        g_ptt.iq.reserve(2000000 + 2 * 40000 * 2);
-        g_ptt.iqR = 0;
-    }
-    // 恢复接收：频率和采样率都还原成通话前的值
-    if (g_src) {
-        g_src->setSampleRate(sdr::Engine::get().sampleRate());
-        applyRxFreq((int64_t)llround(sdr::Engine::get().center()));
-    }
-    sdr::Engine::get().start();
-    if (g_src && g_src->start()) {
-        g_rxRunning.store(true);
+    if (g_dev) {
+        // HackRF 半双工：停发射并恢复接收
+        hackrf_stop_tx(g_dev);
+        if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
+        hackrf_set_amp_enable(g_dev, 0);
+        {
+            std::lock_guard<std::mutex> lk(g_ptt.mtx);
+            g_ptt.pcm.clear();
+            g_ptt.iq.clear();
+            g_ptt.iqR = 0;
+        }
+        // 恢复接收：频率和采样率都还原成通话前的值
+        if (g_src) {
+            g_src->setSampleRate(sdr::Engine::get().sampleRate());
+            applyRxFreq((int64_t) llround(sdr::Engine::get().center()));
+        }
+        sdr::Engine::get().start();
+        if (g_src && g_src->start()) {
+            g_rxRunning.store(true);
+        }
+    } else {
+        // PlutoSDR 全双工：只停 TX 流（pipe 2），RX 流与频率/采样率原样保持
+        if (g_src) { g_src->txStop(); }
+        if (g_ptt.worker.joinable()) { g_ptt.worker.join(); }
+        {
+            std::lock_guard<std::mutex> lk(g_ptt.mtx);
+            g_ptt.pcm.clear();
+            g_ptt.iq.clear();
+            g_ptt.iqR = 0;
+        }
+        // 模块 400ms 上限的队列容量恢复成小预留即可（下一次 pttStart 会按 outRate 重算）
+        {
+            std::lock_guard<std::mutex> lk(g_ptt.mtx);
+            g_ptt.iq.shrink_to_fit();
+        }
     }
     LOGI("ptt stop");
 }
@@ -862,11 +1043,15 @@ Java_cn_pokebox_droidsdr_core_SdrNative_pttSetLevel(JNIEnv*, jobject, jint level
  */
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_pttSetTrim(JNIEnv*, jobject, jint hz) {
-    if (!g_dev || !g_ptt.on.load()) { return; }
-    const int64_t want = g_ptt.baseHz + (int64_t)hz;
+    if (!g_ptt.on.load()) { return; }
+    const int64_t want = g_ptt.baseHz + (int64_t) hz;
     if (want == g_ptt.curHz) { return; }     // 滑块会连续触发，频率没变就别写
     g_ptt.curHz = want;
-    hackrf_set_freq(g_dev, (uint64_t)want);
+    if (g_dev) {
+        hackrf_set_freq(g_dev, (uint64_t) want);
+    } else if (g_src) {
+        g_src->txSetFreq((double) want);     // PlutoSDR：写 TX_LO（不影响 RX_LO）
+    }
 }
 
 /** AGC 状态：[0] 输入电平 dBFS [1] AGC 之后 dBFS [2] 当前增益 dB。 */

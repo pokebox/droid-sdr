@@ -779,10 +779,10 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             // 当前设备的源类型在连接时已经确定，这里只补一句能力说明：
             // 只收不发的设备要让用户知道发射入口为什么消失。
             Text(
-                if (state.source.kind.canTransmit) {
-                    tr("半双工：发射期间接收暂停")
-                } else {
-                    tr("仅接收设备：发射功能不可用")
+                when {
+                    state.source.kind.fullDuplexTx -> tr("全双工：发射期间接收继续")
+                    state.source.kind.canTransmit -> tr("半双工：发射期间接收暂停")
+                    else -> tr("仅接收设备：发射功能不可用")
                 },
                 style = t.hint,
                 color = c.textHint

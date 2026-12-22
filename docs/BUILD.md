@@ -136,6 +136,11 @@ PlutoSDR 不引入新的 `.so`：`app/src/main/cpp/sdr_source_plutosdr.cpp` 直�
 文本协议（控制请求 `RESET_PIPES` / `OPEN_PIPE` / `CLOSE_PIPE`，pipe 0 走
 `PRINT` / `READ` / `WRITE`，pipe 1 走 `OPEN` / `TIMEOUT` / `READBUF`）。
 设备开机后默认带 USB IIO 接口（出厂固件 v0.3x 起），无需额外安装驱动。
+发射走第三条 USB pipe（pipe 2）：TX 设备 `cf-ad9361-dds-core-lpc` 通过 `OPEN` +
+循环 `WRITEBUF` 写入 16 bit 小端 IQ（int8 × 128 对齐 12 bit），与 pipe 1 的 RX
+并发运行，实现全双工；TX_LO（`altvoltage1`）、TX 衰减（`out_voltage0_hardwaregain`）
+与 TX 带宽（`out_voltage_rf_bandwidth`）在发射启动时下发。接口只有 2 对 bulk 端点时
+接收仍可用、发射自动禁用（日志 `sdrsrc_pluto` 会提示 iiod 需要 `--nb-pipes 3`）。
 
 **为什么都要改**：Android 不允许 libusb 枚举 `/dev/bus/usb`，fd 必须由 Java 层
 （`UsbManager.openDevice`）传下来。三个上游库都没有这个入口：
@@ -174,7 +179,7 @@ libusb + libhackrf；直接用它会缺 `mirisdr.h` / `rtl-sdr.h`。
 | HackRF | `1d50:*` | 2–20 MS/s | MAX2837 17 档 + Auto | 有（半双工） |
 | RSP1 / 复刻版 | `1df7:2500` 等 | 1.3–10 MS/s | MSi001 8 档 | 无 |
 | RTL-SDR | `0bda:2832/2838` | 0.9–3.2 MS/s | 无 | 无 |
-| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 1–8 MS/s（USB 2.0 上限） | AD9363 模拟低通 6 档 + Auto | 无 |
+| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 1–8 MS/s（USB 2.0 上限） | AD9363 模拟低通 6 档 + Auto | 有，1T1R 全双工（pipe 2 `WRITEBUF`；TX 衰减 0–89 dB） |
 
 RSP1 走 libmirisdr 而不是 SDRplay 官方 API：官方 API 带设备白名单，国内复刻版
 会被直接拒绝，而两者在 USB 层是同一颗 MSi2500。样本格式取 `504_S8`（8 bit 交错 IQ），

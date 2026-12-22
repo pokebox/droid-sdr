@@ -982,6 +982,15 @@ internal object EnglishStrings {
         "-10–71 dB；AD9363 RX 硬件增益" to "-10–71 dB; AD9363 RX hardware gain",
         "未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR、PlutoSDR；" to "No device detected. Supports HackRF, RSP1 (including clones), RTL-SDR, PlutoSDR;",
         "PlutoSDR 的 IIO-over-USB（iiod）协议参考；未链接、未复制其代码" to "IIO-over-USB (iiod) protocol reference for PlutoSDR; no code linked or copied",
+        // PlutoSDR 全双工发射
+        "全双工：发射期间接收继续" to "Full-duplex: RX continues while transmitting",
+        "全双工：发射期间接收继续；收发共用采样率与 USB 2.0 带宽" to "Full-duplex: RX continues while transmitting; RX/TX share the sample rate and USB 2.0 bandwidth",
+        "发射衰减" to "TX attenuation",
+        "0 为最大输出，增大即降低发射功率" to "0 = maximum output; higher values reduce TX power",
+        "0 为最大输出；全双工发射不中断接收" to "0 = maximum output; full-duplex TX keeps RX running",
+        "衰减 {gain} dB" to "Attenuation {gain} dB",
+        "补晶振与温漂误差；发射前补偿" to "Compensate crystal and thermal drift before transmitting",
+        "重放需带发射链路的设备（HackRF / PlutoSDR）。" to "Replay requires a device with a transmit chain (HackRF / PlutoSDR).",
     )
 
     val en: Map<String, String> = buildMap(936) {

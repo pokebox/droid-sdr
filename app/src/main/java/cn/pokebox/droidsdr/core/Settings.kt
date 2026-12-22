@@ -223,6 +223,11 @@ class Settings(context: Context) {
         get() = sp.getBoolean("txAmp", false)
         set(v) = sp.edit().putBoolean("txAmp", v).apply()
 
+    /** PlutoSDR 发射衰减幅度（0–89 dB，0 为最大输出）。 */
+    var txPlutoAttenDb: Int
+        get() = sp.getInt("txPlutoAtten", 10).coerceIn(0, 89)
+        set(v) = sp.edit().putInt("txPlutoAtten", v.coerceIn(0, 89)).apply()
+
     /** 发射音量（AGC 目标电平，0~100）。 */
     var txLevelPercent: Int
         get() = sp.getInt("txLevel", 85)
@@ -522,6 +527,7 @@ class Settings(context: Context) {
         // 发射参数：对讲音量与频率微调是"调到能用"之后不想再调一遍的东西
         sp.putInt("txVgaGain", state.tx.vgaGainDb)
         sp.putBoolean("txAmp", state.tx.amp)
+        sp.putInt("txPlutoAtten", state.tx.plutoAttenDb)
         sp.putInt("txLevel", state.tx.levelPercent)
         sp.putInt("txFreqTrim", state.tx.freqTrimHz)
         sp.putInt("txNfmDev", state.tx.nfmDevHz)
@@ -615,6 +621,7 @@ class Settings(context: Context) {
             tx = TxState(
                 vgaGainDb = txVgaGainDb,
                 amp = txAmp,
+                plutoAttenDb = txPlutoAttenDb,
                 levelPercent = txLevelPercent,
                 freqTrimHz = txFreqTrimHz,
                 nfmDevHz = txNfmDevHz,

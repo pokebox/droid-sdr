@@ -25,8 +25,44 @@ public:
     /** 与 Kotlin 侧 SourceKind.id 一致的标识。 */
     virtual const char* id() const = 0;
 
-    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false。 */
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false；Pluto 打开后按固件 TX 设备是否存在决定。 */
     virtual bool canTx() const = 0;
+
+    /**
+     * 发射能否与接收同时进行（全双工）。
+     *
+     * HackRF 半双工 false（发射前必须停接收）；PlutoSDR 1T1R 全双工 true，
+     * 收发共用采样时钟与 USB 2.0 带宽。
+     */
+    virtual bool fullDuplexTx() const { return false; }
+
+    /**
+     * 发射数据拉取回调：填充最多 frames 帧交错 int8 IQ（每帧 2 字节：I, Q）。
+     *
+     * 返回：
+     *   >0  实际填充帧数（不足 frames 的部分由源层补零）
+     *   =0  暂无数据（源层补零并计入欠载）
+     *   <0  发射结束（源层写完当前块后停流）
+     */
+    using TxPullFn = int (*)(void* ctx, int8_t* dst, int frames);
+
+    /**
+     * 启动拉流式发射（HackRF 不走这里，仍用 libhackrf 回调）。
+     *
+     * @param centerHz   TX LO 频率
+     * @param sampleRate 发射采样率（Pluto 与 RX 共用时钟；调用方需保证整机采样率已对齐）
+     * @param txGainDb   增益语义由源定义：Pluto 为衰减幅度 dB（0 最大输出，89 最小）
+     * @param amp        仅 HackRF 的 +14 dB 功放；Pluto 忽略
+     *
+     * @return false = 发射流打不开（设备无 TX 设备 / 无空闲 USB pipe / OPEN 失败）。
+     */
+    virtual bool txStart(double, int, int, bool, TxPullFn, void*) { return false; }
+
+    /** 停止发射流并回收发射线程（可重复调用）。 */
+    virtual void txStop() {}
+
+    /** 发射中实时改 TX 频率（PTT 微调滑块）。 */
+    virtual void txSetFreq(double) {}
 
     /* ---- 生命周期 ---- */
 

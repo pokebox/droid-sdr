@@ -2459,12 +2459,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val ok = runCatching {
             // 频偏档位只对 NFM 生效：WFM 必须保持 75k，传 2500 过去整条广播就废了
             val dev = if (vfo.mode == DemodMode.NFM) st.tx.nfmDevHz else 0
+            // 第三个参数（native 的 vgaGain 槽位）按源解释：HackRF = TX VGA dB；
+            // PlutoSDR = 发射衰减幅度 dB（0 最大输出）。amp 仅 HackRF 有。
+            val pluto = st.source.kind == SourceKind.PLUTOSDR
             // 频率微调只作用于对讲：IQ 回放必须严格按文件头里的中心频率发
             SdrNative.pttStart(
                 modeId,
                 vfo.freqHz,
-                st.tx.vgaGainDb,
-                st.tx.amp,
+                if (pluto) st.tx.plutoAttenDb else st.tx.vgaGainDb,
+                if (pluto) false else st.tx.amp,
                 st.tx.levelPercent,
                 dev,
                 st.tx.ctcssIdx,
@@ -2561,6 +2564,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** PlutoSDR 发射衰减幅度（0–89 dB，0 为最大输出）。 */
+    fun setTxPlutoAtten(db: Int) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(plutoAttenDb = db.coerceIn(0, 89)))
+        persist()
+    }
+
     /**
      * 发射音量（0~100）：AGC 的目标电平。
      *
@@ -2630,7 +2639,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * 频率/采样率**一律用录制时的**（采样率 native 从 WAV 头读，频率从这里传），
      * 跟当前瀑布图看哪个频段无关——否则等于把录在 433 的波形从 100 发出去，必然不对。
-     * 发射期间接收会停（半双工），结束后按原参数恢复，不影响接收侧设置。
+     * HackRF 发射期间接收会停（半双工），结束后按原参数恢复；
+     * PlutoSDR 全双工，接收继续运行（收发共用采样率，文件速率不同时会临时切换）。
      *
      * 路径优先用 [TxState.selectedPath]（外部文件复制出来的缓存副本），
      * 没有才回落到录制目录里的同名文件。
@@ -2663,12 +2673,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val path = st.tx.selectedPath ?: File(txDir(), name).absolutePath
+        val pluto = st.source.kind == SourceKind.PLUTOSDR
         val ok = runCatching {
             SdrNative.txPlay(
                 path,
                 freq,
-                st.tx.vgaGainDb,
-                st.tx.amp
+                if (pluto) st.tx.plutoAttenDb else st.tx.vgaGainDb,
+                if (pluto) false else st.tx.amp
             )
         }.getOrDefault(false)
         _uiState.value = _uiState.value.copy(
@@ -3333,8 +3344,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 DemodMode.AM, DemodMode.DSB -> 2
                 else -> null
             }
-            override fun txGain(): Int = _uiState.value.tx.vgaGainDb
-            override fun txAmp(): Boolean = _uiState.value.tx.amp
+            override fun txGain(): Int = if (_uiState.value.source.kind == SourceKind.PLUTOSDR) {
+                _uiState.value.tx.plutoAttenDb
+            } else {
+                _uiState.value.tx.vgaGainDb
+            }
+            override fun txAmp(): Boolean =
+                _uiState.value.source.kind != SourceKind.PLUTOSDR && _uiState.value.tx.amp
             override fun txDevHz(): Int = _uiState.value.tx.nfmDevHz
             override fun txTrimHz(): Int = _uiState.value.tx.freqTrimHz
             override fun connected(): Boolean = _uiState.value.connection == ConnectionState.Connected
