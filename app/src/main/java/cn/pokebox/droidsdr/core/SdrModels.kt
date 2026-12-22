@@ -117,7 +117,7 @@ data class RdsInfo(
 /**
  * 信号源种类。
  *
- * 三种硬件的差别是**真实的**，不做归一化：能不能发射、采样率范围、模拟带宽档位、
+ * 四种硬件的差别是**真实的**，不做归一化：能不能发射、采样率范围、模拟带宽档位、
  * 有几个增益旋钮，全都按硬件原样列在这里。界面据此决定显示哪些控件，
  * 而不是给一个"看起来都能用"的统一面板。
  *
@@ -189,6 +189,28 @@ enum class SourceKind(
         basebandBws = emptyList(),
         hasBiasTee = true,
         defaultSampleRate = 2_400_000
+    ),
+
+    /**
+     * PlutoSDR（ADALM-PLUTO：AD9363 + Zynq），经 USB IIO-over-USB（iiod 协议）直连。
+     *
+     * 芯片本身可到 61.44 MS/s，但 Pluto 的 USB 只到 USB 2.0 高速（约 40 MB/s 上限，
+     * 每样本 4 字节），8 MS/s 已是稳定档位，再往上会丢样。
+     * 模拟带宽写的是 AD9363 的 RX RF 滤波器（200 kHz–56 MHz 连续），这里给常用档位，
+     * Auto 跟随采样率。硬件增益 -10–71 dB，可在手动与 slow_attack AGC 间切换。
+     * 仅接收：发射链路未接入。
+     */
+    PLUTOSDR(
+        id = "plutosdr_source",
+        displayName = "PlutoSDR",
+        canTransmit = false,
+        sampleRates = listOf(
+            1_000_000, 1_536_000, 2_000_000, 2_400_000, 3_200_000,
+            4_000_000, 5_000_000, 6_000_000, 8_000_000
+        ),
+        basebandBws = listOf(0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000),
+        hasBiasTee = false,
+        defaultSampleRate = 2_000_000
     );
 
     companion object {
@@ -198,12 +220,14 @@ enum class SourceKind(
          * 按 USB VID 判断。
          *
          * 复刻版 RSP1 与正品共用 1df7:2500（MSi2500 的芯片 ID），所以按厂商整段认领；
-         * 0bda 是 Realtek（RTL2832U），1d50 是 HackRF 项目的 VID。
+         * 0bda 是 Realtek（RTL2832U），1d50 是 HackRF 项目的 VID，
+         * 0456 是 Analog Devices（ADALM-PLUTO；其它 ADI 设备没有 "IIO" 接口，打开时报失败）。
          */
         fun fromVendorId(vid: Int): SourceKind? = when (vid) {
             0x1d50 -> HACKRF
             0x1df7 -> RSP1
             0x0bda -> RTLSDR
+            0x0456 -> PLUTOSDR
             else -> null
         }
     }
@@ -243,7 +267,8 @@ enum class ConnectionError {
  * 信号源参数。
  *
  * 字段按硬件分组：HackRF 的 LNA/VGA/AMP 只在 [SourceKind.HACKRF] 下有意义，
- * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益。
+ * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益，
+ * PlutoSDR 是单级硬件增益 + AGC 模式（[plutoGainDb] / [plutoGainAuto]）。
  * 共用的是采样率、抽取、IQ 校正、调谐偏移——这些是引擎侧的，与硬件无关。
  *
  * 没有"总增益"：合成参数会让两个入口互相覆盖，所以分开暴露。
@@ -276,6 +301,10 @@ data class SourceConfig(
     val rtlTunerGainTenthDb: Int = 280,
     /** RTL-SDR tuner 自动增益（R820T 内部 AGC），打开时手动值不生效。 */
     val rtlGainAuto: Boolean = true,
+    /** PlutoSDR RX 手动增益（AD9363 hardwaregain，-10–71 dB）。 */
+    val plutoGainDb: Int = 40,
+    /** PlutoSDR 自动增益（slow_attack AGC）；打开时手动值不生效。 */
+    val plutoGainAuto: Boolean = true,
     /**
      * 抽取比（1/2/4/8/16/32/64）。
      *

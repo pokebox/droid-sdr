@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-A native software-defined radio client for Android: drives HackRF, RSP1 and RTL-SDR directly over USB OTG, with spectrum/waterfall display, multi-channel demodulation, recording and IQ playback transmission, ADS-B, POCSAG and SSTV decoding, plus a LAN web console.
+A native software-defined radio client for Android: drives HackRF, RSP1, RTL-SDR and PlutoSDR directly over USB OTG, with spectrum/waterfall display, multi-channel demodulation, recording and IQ playback transmission, ADS-B, POCSAG and SSTV decoding, plus a LAN web console.
 
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%7C%20arm64--v8a-lightgrey)
 ![Version](https://img.shields.io/badge/version-1.2.7%20(121)-blue)
@@ -22,7 +22,7 @@ droidSDR turns an Android phone into a hardware-connected SDR receiver and signa
 
 Inspired by the desktop SDR application [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus); some DSP and RDS code is derived from it (GPL-3.0). See [Acknowledgements](#acknowledgements) and [NOTICE](NOTICE).
 
-- **Three USB device families**: HackRF (half-duplex TX/RX), RSP1 / MSi2500 (including third-party clones), RTL-SDR (RTL2832U + R820T / R828D / E4000).
+- **Four USB device families**: HackRF (half-duplex TX/RX), RSP1 / MSi2500 (including third-party clones), RTL-SDR (RTL2832U + R820T / R828D / E4000), PlutoSDR (ADALM-PLUTO / AD9363, IIO-over-USB direct, receive only).
 - **8 demodulation modes**: NFM, WFM, AM, DSB, USB, LSB, CW, RAW; up to 50 concurrent VFOs, each with independent frequency, mode, bandwidth, squelch and volume.
 - **Extended decoding**: ADS-B (1090 MHz aircraft messages and map), POCSAG paging (including railway train-approach warning parsing), SSTV (14 modes, RX/TX) and band-limited scanning.
 - **Recording, playback and transmit**: raw IQ recording, channel audio recording (WAV / OGG Opus), mixer and internal mix recording; HackRF supports push-to-talk, SSTV over the air and IQ file playback transmission.
@@ -71,13 +71,15 @@ UI strings are keyed by the Chinese source text; each language has its own lazil
 | HackRF | `1d50:*` | 2 / 4 / 5 / 8 / 10 / 16 / 20 MS/s | MAX2837, 17 steps + Auto | LNA 0–40 dB (8 dB steps), VGA 0–62 dB (2 dB steps), AMP +14 dB, Bias Tee | Yes, half-duplex |
 | RSP1 / MSi2500 (including clones) | `1df7:*` | 1.536 / 2 / 2.4 / 3.2 / 4 / 6 / 8 / 10 MS/s | MSi001, 8 steps (200 kHz–8 MHz) | Baseband 0–59 dB, LNA attenuation −24 dB, mixer attenuation −19 dB | Receive only, no Bias Tee |
 | RTL-SDR (RTL2832U) | `0bda:2832` / `0bda:2838` | 1.024 / 1.2 / 1.536 / 2 / 2.048 / 2.4 / 3.2 MS/s | None (set by tuner and sample rate) | Tuner 0–49.6 dB (auto / manual, driver snaps to supported steps), Bias Tee | Receive only |
+| PlutoSDR (ADALM-PLUTO) | `0456:b673` | 1 / 1.536 / 2 / 2.4 / 3.2 / 4 / 5 / 6 / 8 MS/s | AD9363 analog low-pass, 6 steps (Auto / 1 / 2 / 4 / 8 / 16 MHz) | Manual hardware gain −10–71 dB, slow_attack auto gain | Receive only |
 
 Notes:
 
 - USB OTG direct connection only; network sources such as rtl_tcp, SpyServer, SDR++ server and SoapySDR are not supported.
 - RSP1 uses the open-source [libmirisdr](https://github.com/f4exb/libmirisdr-4) driver rather than the official SDRplay API, so it works with clones outside the official whitelist; USB transfers prefer BULK with a 128 KB URB.
+- PlutoSDR does not link libiio: the native layer talks to the device's IIO-over-USB interface over libusb and implements the minimal iiod text protocol subset needed for reception (PRINT / READ / WRITE / OPEN / READBUF), parsing the context XML at open time to locate the AD9361 PHY and cf-ad9361-lpc channels. USB is USB 2.0 High Speed only, so sample rates are capped at 8 MS/s; reception only, no transmit.
 - "Disconnect" does not release the USB handle; it only stops streaming. The device is really closed when the app exits or you switch devices. While droidSDR is running it holds the device and other SDR software cannot open it; see section 5.1 of [docs/BUILD.md](docs/BUILD.md).
-- Sample rate steps for all three devices come from the hardware capability table; the UI and the web `/api/state` `source.caps` use the same data.
+- Sample rate steps for all four devices come from the hardware capability table; the UI and the web `/api/state` `source.caps` use the same data.
 
 ## Demodulation Modes
 
@@ -178,8 +180,8 @@ Environment: JDK 17, Android SDK Platform 35, CMake 3.22.1, Gradle 8.14, ABI arm
 ## Known Limitations
 
 - Android 8.0+ and arm64-v8a only; no desktop, iOS or 32-bit builds.
-- USB direct connection to HackRF / RSP1 / RTL-SDR only; network SDR protocols are not supported, and offline "receive" playback from IQ files is not supported (only IQ recording and transmit playback).
-- Transmit is supported only on HackRF and is half-duplex; RSP1 / RTL-SDR are receive-only.
+- USB direct connection to HackRF / RSP1 / RTL-SDR / PlutoSDR only; network SDR protocols (including Pluto's `ip:` network IIO interface) are not supported, and offline "receive" playback from IQ files is not supported (only IQ recording and transmit playback).
+- Transmit is supported only on HackRF and is half-duplex; RSP1 / RTL-SDR / PlutoSDR are receive-only (Pluto's AD9363 has a transmit chain, but it is not wired up in this app).
 - ADS-B requires 2 MS/s and occupies the full bandwidth, pausing audio channels; only DF11 / 17 / 18 messages are handled.
 - No digital TV or digital voice decoding such as DVB, DMR, P25 or D-STAR; FLEX paging is not supported either.
 - The AMap basemap requires your own key (full version only); the OpenStreetMap basemap needs no key but requires network access and caches loaded tiles in the app cache directory, showing the black background with a lat/lon grid when offline; the lat/lon grid basemap works fully offline.
@@ -212,6 +214,7 @@ The AMap 3D Map SDK is proprietary software, is not part of this repository's so
 | libusb 1.0.27 | `app/src/main/jniLibs/arm64-v8a/libusb-1.0.so` | LGPL-2.1-or-later |
 | libmirisdr-4 | `libmirisdr.so`, `tools/patches/libmirisdr-open-fd.patch` | GPL-2.0-or-later; `mirisdr_open_fd()` added |
 | rtl-sdr 2.0.2 | `librtlsdr.so`, `tools/patches/librtlsdr-open-fd.patch` | GPL-2.0-or-later; `rtlsdr_open_fd()` added |
+| libiio (protocol reference) | `app/src/main/cpp/sdr_source_plutosdr.cpp` | LGPL-2.1-or-later; IIO-over-USB (iiod) command formats reference libiio 0.25/0.26 `usb.c`, `iiod-client.c` and `iiod/parser.y`; no code linked or copied |
 | Leaflet 1.9.4 | `app/src/main/assets/web/` | BSD-2-Clause; built-in web map |
 | OpenStreetMap tile data | Loaded on demand from `tile.openstreetmap.org` (OSM basemap in both variants) | Map data © OpenStreetMap contributors, ODbL 1.0; follows the OSM tile usage policy, not bundled in the APK |
 | SSTV mode parameters and decoder architecture reference | `app/src/main/java/cn/pokebox/droidsdr/core/sstv/` | References J. L. Barber, SSTVEncoder2 (Apache-2.0) and robot36 (0BSD); no code copied |
@@ -224,6 +227,7 @@ The AMap 3D Map SDK is proprietary software, is not part of this repository's so
 
 - [dump1090](https://github.com/antirez/dump1090) (Salvatore Sanfilippo): foundation for ADS-B demodulation and decoding.
 - [AlexandreRouma/hackrf](https://github.com/AlexandreRouma/hackrf), [libusb](https://github.com/libusb/libusb), [f4exb/libmirisdr-4](https://github.com/f4exb/libmirisdr-4), [osmocom/rtl-sdr](https://gitea.osmocom.org/sdr/rtl-sdr): USB device drivers.
+- [libiio](https://github.com/analogdevicesinc/libiio), [plutosdr-fw](https://github.com/analogdevicesinc/plutosdr-fw): IIO-over-USB (iiod) protocol and firmware reference for PlutoSDR.
 - [Olga Miller (SSTVEncoder2)](https://github.com/olgamiller/SSTVEncoder2), [Ahmet Inan (robot36)](https://github.com/xdsopl/robot36), [J. L. Barber](http://www.barberdsp.com/downloads/Dayton%20Paper.pdf): SSTV mode parameters and implementation references.
 - [Leaflet](https://leafletjs.com): web map rendering.
 - [OpenStreetMap](https://www.openstreetmap.org/copyright): free tile data for the ADS-B OSM basemap and the built-in web map (© OpenStreetMap contributors, ODbL).

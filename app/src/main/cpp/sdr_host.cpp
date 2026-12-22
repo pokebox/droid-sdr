@@ -6,11 +6,12 @@
  * 解调器、FIR、多相重采样、AGC、去加重都直接复用，只把 VOLK 换成标量桩。
  * 应用层负责：设备参数下发、VFO 管理、音频/录制搬运。
  *
- * 设备侧有三套实现（见 sdr_source.h）：
+ * 设备侧有四套实现（见 sdr_source.h）：
  *   HackRF     收发半双工，发射/PTT 只在这一路存在
  *   RSP1 系列   MSi2500，只收（国内复刻版走 libmirisdr，绕开官方 API 的白名单）
  *   RTL-SDR     RTL2832U，只收
- * 三条路径都在各自回调里把样本转成 int8 交错 IQ，引擎与解调链完全不感知差异。
+ *   PlutoSDR    ADALM-PLUTO（AD9363），libusb 直连 IIO-over-USB，只收
+ * 四条路径都在各自回调里把样本转成 int8 交错 IQ，引擎与解调链完全不感知差异。
  *
  * 数据通路见 radio_engine.h。
  */
@@ -112,6 +113,7 @@ static void applyRxFreq(int64_t logicalHz) {
         if (id == "hackrf_source") { return sdrsrc::createHackRf(); }
         if (id == "rsp1_source") { return sdrsrc::createRsp1(); }
         if (id == "rtlsdr_source") { return sdrsrc::createRtlSdr(); }
+        if (id == "plutosdr_source") { return sdrsrc::createPlutoSdr(); }
         return nullptr;
     }
 
@@ -127,6 +129,7 @@ static void applyRxFreq(int64_t logicalHz) {
             case 0x1d50: return sdrsrc::createHackRf();   // HackRF / rad1o
             case 0x1df7: return sdrsrc::createRsp1();     // SDRplay RSP1 及复刻
             case 0x0bda: return sdrsrc::createRtlSdr();   // Realtek RTL2832U
+            case 0x0456: return sdrsrc::createPlutoSdr(); // ADALM-PLUTO（AD9363）
             default: return nullptr;
         }
     }
@@ -136,6 +139,7 @@ static void applyRxFreq(int64_t logicalHz) {
         if (id == "hackrf_source") { return vid == 0x1d50; }
         if (id == "rsp1_source") { return vid == 0x1df7; }
         if (id == "rtlsdr_source") { return vid == 0x0bda; }
+        if (id == "plutosdr_source") { return vid == 0x0456; }
         return false;
     }
 
@@ -454,11 +458,11 @@ Java_cn_pokebox_droidsdr_core_SdrNative_initialize(
 
 JNIEXPORT jobjectArray JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_availableSources(JNIEnv* env, jobject) {
-    // 三套实现都编在同一个 .so 里。数组形式保持不变，前端按 id 匹配。
-    static const char* kIds[] = {"hackrf_source", "rsp1_source", "rtlsdr_source"};
+    // 四套实现都编在同一个 .so 里。数组形式保持不变，前端按 id 匹配。
+    static const char* kIds[] = {"hackrf_source", "rsp1_source", "rtlsdr_source", "plutosdr_source"};
     jclass strCls = env->FindClass("java/lang/String");
-    jobjectArray arr = env->NewObjectArray(3, strCls, nullptr);
-    for (int i = 0; i < 3; i++) {
+    jobjectArray arr = env->NewObjectArray(4, strCls, nullptr);
+    for (int i = 0; i < 4; i++) {
         env->SetObjectArrayElement(arr, i, env->NewStringUTF(kIds[i]));
     }
     return arr;
@@ -1110,6 +1114,17 @@ Java_cn_pokebox_droidsdr_core_SdrNative_setRtlTunerGain(JNIEnv*, jobject, jint t
 JNIEXPORT void JNICALL
 Java_cn_pokebox_droidsdr_core_SdrNative_setRtlGainAuto(JNIEnv*, jobject, jboolean on) {
     if (g_src) { g_src->setRtlGainAuto(on == JNI_TRUE); }
+}
+
+/**
+ * PlutoSDR（AD9363）：RX 增益。
+ *
+ * @param db       manual 模式硬件增益，-10–71 dB
+ * @param autoGain true = slow_attack（片内 AGC），false = manual
+ */
+JNIEXPORT void JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_setPlutoGain(JNIEnv*, jobject, jint db, jboolean autoGain) {
+    if (g_src) { g_src->setPlutoGain((int) db, autoGain == JNI_TRUE); }
 }
 
 // ---------------------------------------------------------------- FFT

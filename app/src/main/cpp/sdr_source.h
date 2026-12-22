@@ -1,13 +1,14 @@
 /**
  * 接收设备的统一接口。
  *
- * 三套硬件在 USB 层完全不相干：
+ * 四套硬件在 USB 层完全不相干：
  *   HackRF     —— libhackrf，收发半双工，2–20 MS/s
  *   RSP1 系列   —— MSi2500 + MSi001（libmirisdr），收only，1.3–15 MS/s
  *   RTL-SDR    —— RTL2832U + R820T/E4000（librtlsdr），收only，0.9–3.2 MS/s
+ *   PlutoSDR   —— ADALM-PLUTO（AD9363），libusb 直连 IIO-over-USB（iiod 文本协议），收only
  *
  * 但上层只关心这几件事：开设备、起停数据流、调频率/采样率/带宽、转增益旋钮。
- * 三条路径都在各自的回调里把样本转成 **8 bit 交错 IQ**（int8），
+ * 四条路径都在各自的回调里把样本转成 **8 bit 交错 IQ**（int8），
  * 直接喂给 sdr::Engine::onIq —— 引擎与解调链因此完全不感知硬件差异。
  */
 #pragma once
@@ -32,7 +33,7 @@ public:
     /**
      * 用 Java 层打开的 USB fd 取设备。
      *
-     * Android 不允许 libusb 枚举 /dev/bus/usb，三条实现都靠
+     * Android 不允许 libusb 枚举 /dev/bus/usb，四条实现都靠
      * libusb_wrap_sys_device()（libhackrf 里是 hackrf_open_by_fd）绕过。
      */
     virtual bool openFd(int fd, int vid, int pid) = 0;
@@ -117,11 +118,20 @@ public:
 
     /** RTL-SDR：自动增益（R820T 内部 AGC）。 */
     virtual void setRtlGainAuto(bool) {}
+
+    /**
+     * PlutoSDR（AD9363）：RX 增益。
+     *
+     * @param db       manual 模式下的硬件增益，-10–71 dB（驱动按当前频段吸附到增益表档位）
+     * @param autoGain true = slow_attack（片内 AGC），false = manual
+     */
+    virtual void setPlutoGain(int, bool) {}
 };
 
 Source* createHackRf();
 Source* createRsp1();
 Source* createRtlSdr();
+Source* createPlutoSdr();
 
 /**
  * HackRF 的 device handle。

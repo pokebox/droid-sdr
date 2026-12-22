@@ -152,8 +152,8 @@ fun ControlSidePanel(
         ConnectionBlock(state, controller)
 
         PanelSection(tr("采样率")) {
-            // 档位跟着源走：HackRF 2–20M、RSP1 1.536–8M、RTL-SDR 1.024–3.2M。
-            // 不是"隐藏掉几个选项"，而是这三套硬件根本没有同一组速率。
+            // 档位跟着源走：HackRF 2–20M、RSP1 1.536–8M、RTL-SDR 1.024–3.2M、PlutoSDR 1–8M。
+            // 不是"隐藏掉几个选项"，而是这几套硬件根本没有同一组速率。
             RateChooser(
                 rates = state.source.kind.sampleRates,
                 current = state.source.sampleRateHz,
@@ -185,7 +185,7 @@ fun ControlSidePanel(
             )
 
             Spacer(Modifier.height(12.dp))
-            // LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显。三种源都有这个问题
+            // LO 泄漏在 0 Hz 是一根尖峰，拨到硬件中心时最明显。各类零中频源都有这个问题
             // （零中频架构的通病），所以这一项不按源隐藏。
             ToggleLine(
                 title = tr("IQ 校正（去直流）"),
@@ -237,10 +237,10 @@ fun ControlSidePanel(
                     enabled = state.connection == ConnectionState.Connected
                 ) { controller.setBasebandBw(it) }
                 Text(
-                    if (state.source.kind == SourceKind.HACKRF) {
-                        tr("自动：按采样率确定；收窄抑制邻道。")
-                    } else {
-                        tr("MSi001 八档带通；收窄抑制邻道强信号。")
+                    when (state.source.kind) {
+                        SourceKind.HACKRF -> tr("自动：按采样率确定；收窄抑制邻道。")
+                        SourceKind.PLUTOSDR -> tr("AD9363 模拟低通；自动档跟随采样率。")
+                        else -> tr("MSi001 八档带通；收窄抑制邻道强信号。")
                     },
                     style = t.hint,
                     color = c.textHint
@@ -359,6 +359,29 @@ fun ControlSidePanel(
                         enabled = state.connection == ConnectionState.Connected && !state.source.rtlGainAuto,
                         disabledHint = if (state.source.rtlGainAuto) tr("自动增益下不可调") else tr("连接设备后可调"),
                         onChange = { controller.setRtlTunerGain((it * 10).toInt()) }
+                    )
+                }
+
+                SourceKind.PLUTOSDR -> {
+                    // AD9363 只有一级 RX 增益（hardwaregain）与一个 AGC 模式开关：
+                    // slow_attack 时硬件增益不可写，切手动后滑块才生效。
+                    ToggleLine(
+                        title = tr("自动增益（slow_attack）"),
+                        subtitle = tr("AD9363 片内 AGC；强信号过载时切手动"),
+                        checked = state.source.plutoGainAuto,
+                        enabled = state.connection == ConnectionState.Connected
+                    ) { controller.setPlutoGainAuto(it) }
+                    Spacer(Modifier.height(10.dp))
+                    ValueSlider(
+                        title = tr("硬件增益"),
+                        value = state.source.plutoGainDb.toFloat(),
+                        range = -10f..71f,
+                        step = 1f,
+                        label = "${state.source.plutoGainDb} dB",
+                        hint = tr("-10–71 dB；AD9363 RX 硬件增益"),
+                        enabled = state.connection == ConnectionState.Connected && !state.source.plutoGainAuto,
+                        disabledHint = if (state.source.plutoGainAuto) tr("自动增益下不可调") else tr("连接设备后可调"),
+                        onChange = { controller.setPlutoGain(kotlin.math.round(it).toInt()) }
                     )
                 }
             }
@@ -770,7 +793,7 @@ private fun ConnectionBlock(state: SdrUiState, controller: SdrController) {
             val devices = state.devices
             if (devices.isEmpty()) {
                 Text(
-                    tr("未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR；") +
+                    tr("未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR、PlutoSDR；") +
                         tr("接入后重新扫描。"),
                     style = t.hint,
                     color = c.textHint

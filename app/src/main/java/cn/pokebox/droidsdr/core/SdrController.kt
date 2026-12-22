@@ -3395,7 +3395,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
         // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
-        // RTL-SDR 直接交给 tuner AGC —— 1090M 的脉冲信号强度变化很大。
+        // RTL-SDR 直接交给 tuner AGC —— 1090M 的脉冲信号强度变化很大；
+        // PlutoSDR 用高增益手动档（1090M 远弱，慢速 AGC 在稀疏脉冲下响应太迟）。
         val gainPreset = when (st.source.kind) {
             SourceKind.HACKRF -> st.source.copy(
                 lnaGainDb = 40, vgaGainDb = 40, ampEnabled = true
@@ -3404,6 +3405,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 rsp1BasebandGainDb = 55, rsp1LnaReduced = false, rsp1MixerReduced = false
             )
             SourceKind.RTLSDR -> st.source.copy(rtlGainAuto = true)
+            SourceKind.PLUTOSDR -> st.source.copy(plutoGainAuto = false, plutoGainDb = 55)
         }
         val rigWasOn = _uiState.value.rigServerOn
         _uiState.value = st.copy(
@@ -3462,6 +3464,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     }
                     SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
                     SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+                    SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(55, false)
                 }
                 SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
                 _uiState.value.vfos.forEach {
@@ -3536,6 +3539,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                                         SdrNative.setRtlTunerGain(src.rtlTunerGainTenthDb)
                                     }
                                 }
+                                SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(src.plutoGainDb, src.plutoGainAuto)
                             }
                             SdrNative.setCenterFrequency(center)
                         }
@@ -3750,6 +3754,31 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(source = st.source.copy(rtlGainAuto = on))
         persist()
         if (SdrNative.available) SdrNative.setRtlGainAuto(on)
+    }
+
+    /**
+     * PlutoSDR 手动硬件增益（-10–71 dB）。
+     *
+     * 界面在自动增益下禁用滑块，切手动走 [setPlutoGainAuto]；这里直接把
+     * plutoGainAuto 一并置 false，保证经网页 API 或脚本调用时状态仍自洽。
+     */
+    fun setPlutoGain(db: Int) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.PLUTOSDR) return
+        val v = db.coerceIn(-10, 71)
+        _uiState.value = st.copy(source = st.source.copy(plutoGainDb = v, plutoGainAuto = false))
+        persist()
+        if (SdrNative.available) SdrNative.setPlutoGain(v, false)
+    }
+
+    /** PlutoSDR 自动增益（slow_attack / manual）。 */
+    fun setPlutoGainAuto(on: Boolean) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.PLUTOSDR) return
+        val src = st.source.copy(plutoGainAuto = on)
+        _uiState.value = st.copy(source = src)
+        persist()
+        if (SdrNative.available) SdrNative.setPlutoGain(src.plutoGainDb, on)
     }
 
     /**
@@ -4384,6 +4413,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         if (!s.rtlGainAuto) { SdrNative.setRtlTunerGain(s.rtlTunerGainTenthDb) }
                         SdrNative.setBiasTee(s.biasTee)
                     }
+                    SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(s.plutoGainDb, s.plutoGainAuto)
                 }
                 SdrNative.setCenterFrequency(hwCenter)
                 SdrNative.setFftSize(st.display.fftSize)

@@ -64,6 +64,7 @@ add_library(sdrhost SHARED
         sdr_source_hackrf.cpp
         sdr_source_rsp1.cpp
         sdr_source_rtlsdr.cpp
+        sdr_source_plutosdr.cpp
         radio_engine.cpp
         adsb_demod.cpp
         rds/rds.cpp)

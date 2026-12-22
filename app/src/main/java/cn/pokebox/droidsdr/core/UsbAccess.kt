@@ -44,15 +44,16 @@ class UsbAccess(private val context: Context) {
         /**
          * 已知 SDR 厂商 ID。
          *
-         * 只列真正接进来的三种：
+         * 只列真正接进来的四种：
          *   0x1d50 HackRF（greatscottgadgets 的项目 VID）
          *   0x1df7 SDRplay / MSi2500（RSP1 正品与国内复刻版共用 2500 这个 PID）
          *   0x0bda Realtek（RTL2832U）
+         *   0x0456 Analog Devices（ADALM-PLUTO；非 Pluto 的 ADI 设备没有 "IIO" 接口）
          *
          * 不认识的设备一律不列：拿错误的驱动去 open 一台无关的 USB 设备，
          * 比"没找到设备"更难排查。
          */
-        private val KNOWN_VIDS = setOf(0x1d50, 0x1df7, 0x0bda)
+        private val KNOWN_VIDS = setOf(0x1d50, 0x1df7, 0x0bda, 0x0456)
     }
 
     private val manager: UsbManager =

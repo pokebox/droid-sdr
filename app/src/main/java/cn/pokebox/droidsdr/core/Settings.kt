@@ -55,6 +55,16 @@ class Settings(context: Context) {
         get() = sp.getBoolean("rtlGainAuto", true)
         set(v) = sp.edit().putBoolean("rtlGainAuto", v).apply()
 
+    /** PlutoSDR 手动硬件增益（dB，-10–71）。 */
+    var plutoGainDb: Int
+        get() = sp.getInt("plutoGainDb", 40).coerceIn(-10, 71)
+        set(v) = sp.edit().putInt("plutoGainDb", v.coerceIn(-10, 71)).apply()
+
+    /** PlutoSDR 自动增益（slow_attack）。 */
+    var plutoGainAuto: Boolean
+        get() = sp.getBoolean("plutoGainAuto", true)
+        set(v) = sp.edit().putBoolean("plutoGainAuto", v).apply()
+
     var lnaGain: Int
         get() = sp.getInt("lnaGain", 24)
         set(v) = sp.edit().putInt("lnaGain", v).apply()
@@ -476,6 +486,8 @@ class Settings(context: Context) {
         sp.putBoolean("rsp1MixRed", state.source.rsp1MixerReduced)
         sp.putInt("rtlGain", state.source.rtlTunerGainTenthDb)
         sp.putBoolean("rtlGainAuto", state.source.rtlGainAuto)
+        sp.putInt("plutoGainDb", state.source.plutoGainDb)
+        sp.putBoolean("plutoGainAuto", state.source.plutoGainAuto)
         sp.putInt("decimation", state.source.decimation)
         sp.putBoolean("iqCorrection", state.source.iqCorrection)
         sp.putInt("fftSize", state.display.fftSize)
@@ -552,6 +564,8 @@ class Settings(context: Context) {
                 rsp1MixerReduced = rsp1MixerReduced,
                 rtlTunerGainTenthDb = rtlTunerGainTenthDb,
                 rtlGainAuto = rtlGainAuto,
+                plutoGainDb = plutoGainDb,
+                plutoGainAuto = plutoGainAuto,
                 tuningOffsetHz = tuningOffsetHz,
                 decimation = decimation,
                 iqCorrection = iqCorrection

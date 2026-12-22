@@ -974,6 +974,14 @@ internal object EnglishStrings {
         "底图" to "Basemap",
         "高德地图" to "AMap",
         "经纬网格" to "Lat/Lon grid",
+        // PlutoSDR
+        "AD9363 模拟低通；自动档跟随采样率。" to "AD9363 analog low-pass; Auto follows the sample rate.",
+        "自动增益（slow_attack）" to "Auto gain (slow_attack)",
+        "AD9363 片内 AGC；强信号过载时切手动" to "AD9363 on-chip AGC; switch to manual when strong signals overload",
+        "硬件增益" to "Hardware gain",
+        "-10–71 dB；AD9363 RX 硬件增益" to "-10–71 dB; AD9363 RX hardware gain",
+        "未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR、PlutoSDR；" to "No device detected. Supports HackRF, RSP1 (including clones), RTL-SDR, PlutoSDR;",
+        "PlutoSDR 的 IIO-over-USB（iiod）协议参考；未链接、未复制其代码" to "IIO-over-USB (iiod) protocol reference for PlutoSDR; no code linked or copied",
     )
 
     val en: Map<String, String> = buildMap(936) {

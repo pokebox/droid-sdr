@@ -62,6 +62,8 @@ class WebApi(private val controller: SdrController) {
             put("rsp1MixerReduced", st.source.rsp1MixerReduced)
             put("rtlTunerGainTenthDb", st.source.rtlTunerGainTenthDb)
             put("rtlGainAuto", st.source.rtlGainAuto)
+            put("plutoGainDb", st.source.plutoGainDb)
+            put("plutoGainAuto", st.source.plutoGainAuto)
             put("iqCorrection", st.source.iqCorrection)
 
             // 硬件能力：网页的选项必须来自这里，不能在页面里写死一份
@@ -76,6 +78,7 @@ class WebApi(private val controller: SdrController) {
                 put("gainKind", when (capsKind) {
                     SourceKind.HACKRF -> "hackrf"
                     SourceKind.RSP1 -> "rsp1"
+                    SourceKind.PLUTOSDR -> "pluto"
                     else -> "rtl"
                 })
             })
@@ -307,6 +310,8 @@ class WebApi(private val controller: SdrController) {
             )
             "setRtlTunerGain" -> controller.setRtlTunerGain(o.reqInt("db"))
             "setRtlGainAuto" -> controller.setRtlGainAuto(o.reqBool("on"))
+            "setPlutoGain" -> controller.setPlutoGain(o.reqInt("db"))
+            "setPlutoGainAuto" -> controller.setPlutoGainAuto(o.reqBool("on"))
 
             // ---------------- 通道 ----------------
             "addVfo" -> controller.addVfo()

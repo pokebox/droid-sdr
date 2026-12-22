@@ -121,7 +121,7 @@ keytool -list -v -keystore droidSDR-release.jks -alias droidSDR   # 取 SHA1
 
 对外发过包后更换密钥等同于更换应用身份，老用户需卸载重装。密钥库须离线备份。
 
-## 5. 三种设备的 native 依赖
+## 5. 四种设备的 native 依赖
 
 | 文件 | 大小 | 来源 |
 |---|---|---|
@@ -130,6 +130,12 @@ keytool -list -v -keystore droidSDR-release.jks -alias droidSDR   # 取 SHA1
 | `jniLibs/arm64-v8a/libmirisdr.so` | 38 KB | `f4exb/libmirisdr-4` + 本仓库补丁 |
 | `jniLibs/arm64-v8a/librtlsdr.so` | 78 KB | `osmocom/rtl-sdr` v2.0.2 + 本仓库补丁 |
 | `cpp/third_party/include/{hackrf,mirisdr,rtl-sdr,libusb-1.0}.h` | — | 同上 |
+
+PlutoSDR 不引入新的 `.so`：`app/src/main/cpp/sdr_source_plutosdr.cpp` 直接基于已有的
+`libusb-1.0.so`，打开接口字符串为 `IIO` 的厂商自定义接口，使用 ADI libiio 的 iiod
+文本协议（控制请求 `RESET_PIPES` / `OPEN_PIPE` / `CLOSE_PIPE`，pipe 0 走
+`PRINT` / `READ` / `WRITE`，pipe 1 走 `OPEN` / `TIMEOUT` / `READBUF`）。
+设备开机后默认带 USB IIO 接口（出厂固件 v0.3x 起），无需额外安装驱动。
 
 **为什么都要改**：Android 不允许 libusb 枚举 `/dev/bus/usb`，fd 必须由 Java 层
 （`UsbManager.openDevice`）传下来。三个上游库都没有这个入口：
@@ -168,6 +174,7 @@ libusb + libhackrf；直接用它会缺 `mirisdr.h` / `rtl-sdr.h`。
 | HackRF | `1d50:*` | 2–20 MS/s | MAX2837 17 档 + Auto | 有（半双工） |
 | RSP1 / 复刻版 | `1df7:2500` 等 | 1.3–10 MS/s | MSi001 8 档 | 无 |
 | RTL-SDR | `0bda:2832/2838` | 0.9–3.2 MS/s | 无 | 无 |
+| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 1–8 MS/s（USB 2.0 上限） | AD9363 模拟低通 6 档 + Auto | 无 |
 
 RSP1 走 libmirisdr 而不是 SDRplay 官方 API：官方 API 带设备白名单，国内复刻版
 会被直接拒绝，而两者在 USB 层是同一颗 MSi2500。样本格式取 `504_S8`（8 bit 交错 IQ），

@@ -9,7 +9,7 @@ import android.util.Log
  * 不是编译期常量。
  *
  * native 侧（`sdr_host.cpp` + `sdr_source_*.cpp` + `radio_engine.cpp`）负责：
- * 三套设备驱动（HackRF / RSP1 / RTL-SDR）、FFT、每条 VFO 的解调链、音频混音、IQ 录制。
+ * 四套设备驱动（HackRF / RSP1 / RTL-SDR / PlutoSDR）、FFT、每条 VFO 的解调链、音频混音、IQ 录制。
  * Kotlin 侧只做参数转发、手势、绘制。
  */
 object SdrNative {
@@ -40,7 +40,7 @@ object SdrNative {
 
     external fun initialize(root: String, resDir: String): Boolean
 
-    /** 编进库里的源 id 列表（`hackrf_source` / `rsp1_source` / `rtlsdr_source`）。 */
+    /** 编进库里的源 id 列表（`hackrf_source` / `rsp1_source` / `rtlsdr_source` / `plutosdr_source`）。 */
     external fun availableSources(): Array<String>
 
     /**
@@ -48,7 +48,7 @@ object SdrNative {
      *
      * Android 不允许 native 枚举 /dev/bus/usb，必须先由 Kotlin 侧
      * UsbManager.requestPermission → openDevice → getFileDescriptor，
-     * 再把 fd 交给 libusb_wrap_sys_device（三套驱动各自包装）。
+     * 再把 fd 交给 libusb_wrap_sys_device（四套驱动各自包装）。
      *
      * 具体走哪套驱动由 VID/PID 决定（复刻版 RSP1 与正品同为 1df7:2500）。
      */
@@ -120,6 +120,16 @@ object SdrNative {
 
     /** tuner 自动增益（R820T 内部 AGC）。 */
     external fun setRtlGainAuto(on: Boolean)
+
+    // ---------------- PlutoSDR（ADALM-PLUTO，AD9363）----------------
+
+    /**
+     * RX 增益。
+     *
+     * @param db manual 模式硬件增益，-10–71 dB（驱动按频段吸附到增益表档位）
+     * @param autoGain true = slow_attack（片内 AGC），false = manual
+     */
+    external fun setPlutoGain(db: Int, autoGain: Boolean)
 
     /** 抽取比（1/2/4/8/16/32/64）。返回实际生效值。 */
     external fun setDecimation(ratio: Int): Int
