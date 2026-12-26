@@ -158,6 +158,24 @@ android {
     }
 }
 
+// 高德底图启用时必须同时有 jar 与原生库：jar 只含 Java 层，GLMapEngine 等原生方法在
+// libAMapSDK_MAP_*.so / libapssdk.so 里。缺了 .so 编译照常通过、APK 也发得出来，
+// 但运行到地图页只有高德 logo 和黑屏（UnsatisfiedLinkError nativeMainThreadTrigger），
+// 而且这两个文件被 .gitignore 排除，新 worktree 很容易漏拷 —— 所以在构建期直接拦下。
+if (amapEnabled) {
+    val amapJniDir = file("src/main/jniLibs/arm64-v8a")
+    val missing = listOf("libAMapSDK_MAP_v11_3_100.so", "libapssdk.so")
+        .filterNot { amapJniDir.resolve(it).exists() }
+    if (missing.isNotEmpty()) {
+        throw GradleException(
+            "高德底图已启用（存在 libs/amap3dmap-11.3.100.jar 与 amap.key）但缺少原生库: " +
+                "${missing.joinToString()}（位于 app/src/main/jniLibs/arm64-v8a/，" +
+                "请运行 tools/fetch_amap_sdk.sh 或从已有工作区复制；" +
+                "只想构建网格版请加 -PwithoutAmap）"
+        )
+    }
+}
+
 dependencies {
     // 高德 3D 地图 SDK：jar 不进仓库，用 tools/fetch_amap_sdk.sh 获取。
     // 未启用高德（无 jar 或无 key）时不引入，对应源码集也不会编译。
