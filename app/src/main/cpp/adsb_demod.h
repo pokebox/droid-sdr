@@ -57,6 +57,8 @@ public:
         /// 噪声底（dBFS），界面显示用。
         float noiseDb = -100.0f;
         float peakDb = -100.0f;
+        /// 最近一块扣除前的基带直流幅度（满量程为 1），诊断残余本振泄漏用。
+        float dcMag = 0.0f;
         /** 采样率是否满足解调要求（≥ 2 MSPS）。false 时解调结果没有意义，界面要提示用户改。 */
         bool rateOk = true;
     };
@@ -148,6 +150,8 @@ private:
 
     float _noise = 0.0f;
     float _peak = 0.0f;
+    /// 最近一块估计出的基带直流幅度（扣除前），只用于诊断日志。
+    float _dcMag = 0.0f;
     bool _primed = false;
 
     mutable std::mutex _outMtx;

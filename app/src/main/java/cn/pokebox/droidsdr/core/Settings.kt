@@ -96,6 +96,16 @@ class Settings(context: Context) {
         get() = sp.getBoolean("iqCorrection", false)
         set(v) = sp.edit().putBoolean("iqCorrection", v).apply()
 
+    /**
+     * ADS-B 本振偏移（Hz）：0 = 居中，±[SourceKind.ADSB_LO_OFFSET_HZ] = 挪开 500 kHz。
+     * 存储值只认这三档，其余一律回落居中。
+     */
+    var adsbLoOffsetHz: Int
+        get() = sp.getInt("adsbLoOffsetHz", 0).let {
+            if (it == SourceKind.ADSB_LO_OFFSET_HZ || it == -SourceKind.ADSB_LO_OFFSET_HZ) it else 0
+        }
+        set(v) = sp.edit().putInt("adsbLoOffsetHz", v).apply()
+
     var fftSize: Int
         // 默认 65536：4096 在 2 MS/s 下是 488 Hz/bin，窄带载波只有一两个像素宽。
         // 已保存过配置的用户保留自己的选择，不会被静默改掉。
@@ -495,6 +505,7 @@ class Settings(context: Context) {
         sp.putBoolean("plutoGainAuto", state.source.plutoGainAuto)
         sp.putInt("decimation", state.source.decimation)
         sp.putBoolean("iqCorrection", state.source.iqCorrection)
+        sp.putInt("adsbLoOffsetHz", state.adsbOffsetHz)
         sp.putInt("fftSize", state.display.fftSize)
         sp.putInt("fftRate", state.display.fftRateHz)
         sp.putInt("fftWindow", state.display.fftWindow)
@@ -576,6 +587,7 @@ class Settings(context: Context) {
                 decimation = decimation,
                 iqCorrection = iqCorrection
             ),
+            adsbOffsetHz = adsbLoOffsetHz,
             hwCenterHz = freq,
             view = ViewState(centerHz = freq, spanHz = sr.toLong()),
             display = DisplayConfig(

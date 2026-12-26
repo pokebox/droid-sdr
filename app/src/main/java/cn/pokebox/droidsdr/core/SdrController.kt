@@ -1426,7 +1426,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 兜底夹紧：ADS-B 模式下硬件中心只有一个合法值 1090 MHz。
         // 任何漏网的调谐路径都会在这里被拽回去 —— 否则解调器拿到的不是 1090 附近的 IQ，
         // 现象就是"飞机突然一架都没有了"，而且从界面上完全看不出是频率被动过。
-        pendingCenter = if (_uiState.value.adsbMode) ADSB_FREQ_HZ else hz
+        pendingCenter = if (_uiState.value.adsbMode) {
+            adsbLoHz(_uiState.value.adsbOffsetHz)
+        } else {
+            hz
+        }
         if (tuneJob?.isActive == true) return
         tuneJob = viewModelScope.launch(Dispatchers.IO) {
             while (pendingCenter > 0L) {
@@ -3389,14 +3393,72 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var rfBeforeAdsb: Triple<SourceConfig, Long, ViewState>? = null
 
     /**
+     * ADS-B 本振偏移归一化：只认 0 / ±[SourceKind.ADSB_LO_OFFSET_HZ]，且当前信号源
+     * 必须有足够宽的采样率档位（见 [SourceKind.adsbRateForOffset]）；不满足回落居中。
+     */
+    private fun normalizeAdsbOffset(kind: SourceKind, hz: Int): Int {
+        val ok = hz == 0 || hz == SourceKind.ADSB_LO_OFFSET_HZ || hz == -SourceKind.ADSB_LO_OFFSET_HZ
+        return if (ok && kind.adsbRateForOffset(hz) > 0) hz else 0
+    }
+
+    /** ADS-B 模式下硬件实际调到的本振：1090 MHz + 本振偏移；信号落在基带的 −偏移 处。 */
+    private fun adsbLoHz(offsetHz: Int): Long = ADSB_FREQ_HZ + offsetHz
+
+    /** 下发 ADS-B 增益预设（调用方必须在 IO 线程）；数值与 [enterAdsbMode] 的预设一致。 */
+    private fun adsbApplyGain(kind: SourceKind) {
+        when (kind) {
+            SourceKind.HACKRF -> {
+                SdrNative.setLnaGain(40)
+                SdrNative.setVgaGain(40)
+                SdrNative.setAmpEnable(true)
+            }
+            SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
+            SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+            SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(55, false)
+        }
+    }
+
+    /**
+     * ADS-B 参数下发失败（设备失联）：丢弃句柄、停解调，并把界面整套还原到进入 ADS-B
+     * 之前的状态。与 [setAdsbEnabled] 关闭不同，这里不再回写采样率 —— 句柄已作废，
+     * 等用户重连。
+     */
+    private suspend fun restoreAfterAdsbFailure(message: String) {
+        invalidateDeviceHandle(message)
+        adsb.stop()
+        withContext(Dispatchers.Main) {
+            val cur = _uiState.value
+            val back = rfBeforeAdsb
+            rfBeforeAdsb = null
+            _uiState.value = if (back == null) {
+                cur.copy(adsbMode = false)
+            } else {
+                cur.copy(
+                    adsbMode = false,
+                    source = back.first,
+                    hwCenterHz = back.second,
+                    view = back.third
+                )
+            }
+            reportError(ConnectionError.SourceStartFailed)
+            // 已经退回普通接收，通知文字也要跟着退回去
+            refreshRxNotification()
+        }
+    }
+
+    /**
      * 一键切到 ADS-B 模式并开始解码。
      *
      * 这几个参数不是随手定的：
-     * - **2 MSPS**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本，解调最稳；
-     *   更高采样率没有收益（只会让每比特样本变多、CPU 变高），更低则解不出来。
+     * - **采样率**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本；
+     *   高于 2 MSPS 时解调器按 0.5 µs 符号中心插值。PlutoSDR 取 2.56 MS/s
+     *   （AD9361 时钟链无法生成精确 2.0M）；开了本振偏移则按
+     *   [SourceKind.adsbRateForOffset] 取能容纳偏移后带宽的最小档。
+     * - **本振**：默认 1090 MHz；[SdrUiState.adsbOffsetHz] 非 0 时挪开 ±500 kHz，
+     *   让零中频残余直流离开信号中心。解调器只看幅度，对 500 kHz 的基带偏移不敏感。
      * - **抽取必须 1**：抽取到 1 MSPS 以下每比特不足一个样本。
-     * - **LNA 40 / VGA 40 / AMP 开**：1090 MHz 的应答信号到地面只有 -80 ~ -95 dBm，
-     *   增益不开满连前导码都看不到。
+     * - **LNA 40 / VGA 40 / AMP 开**（按源预设）：1090 MHz 的应答信号到地面只有
+     *   -80 ~ -95 dBm，增益不开满连前导码都看不到。
      *
      * 通道会被静音 —— 解码时不需要听中心频率上的噪声。
      */
@@ -3408,7 +3470,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
-        val adsbRate = st.source.kind.adsbSampleRate
+        val offset = normalizeAdsbOffset(st.source.kind, st.adsbOffsetHz)
+        val adsbRate = st.source.kind.adsbRateForOffset(offset)
+        val loHz = adsbLoHz(offset)
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
         // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
@@ -3430,9 +3494,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 sampleRateHz = adsbRate,
                 decimation = 1
             ),
-            hwCenterHz = ADSB_FREQ_HZ,
-            view = ViewState(ADSB_FREQ_HZ, adsbRate.toLong()),
-            adsbMode = true
+            hwCenterHz = loHz,
+            view = ViewState(loHz, adsbRate.toLong()),
+            adsbMode = true,
+            adsbOffsetHz = offset
         )
         // ADS-B 占满整段带宽，联动不能再改频率/模式，直接关掉服务。
         // 必须放在上面这次赋值之后：setRigServerEnabled 也要改 uiState，
@@ -3450,40 +3515,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 val ok = runCatching { SdrNative.setSampleRate(adsbRate) }
                     .getOrDefault(false)
                 if (!ok) {
-                    invalidateDeviceHandle(tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000)))
-                    adsb.stop()
-                    withContext(Dispatchers.Main) {
-                        val cur = _uiState.value
-                        val back = rfBeforeAdsb
-                        rfBeforeAdsb = null
-                        _uiState.value = if (back == null) {
-                            cur.copy(adsbMode = false)
-                        } else {
-                            cur.copy(
-                                adsbMode = false,
-                                source = back.first,
-                                hwCenterHz = back.second,
-                                view = back.third
-                            )
-                        }
-                        reportError(ConnectionError.SourceStartFailed)
-                        // 已经退回普通接收，通知文字也要跟着退回去
-                        refreshRxNotification()
-                    }
+                    restoreAfterAdsbFailure(
+                        tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000))
+                    )
                     return@launch
                 }
                 SdrNative.setDecimation(1)
-                when (st.source.kind) {
-                    SourceKind.HACKRF -> {
-                        SdrNative.setLnaGain(40)
-                        SdrNative.setVgaGain(40)
-                        SdrNative.setAmpEnable(true)
-                    }
-                    SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
-                    SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
-                    SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(55, false)
-                }
-                SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
+                adsbApplyGain(st.source.kind)
+                SdrNative.setCenterFrequency(loHz)
                 _uiState.value.vfos.forEach {
                     runCatching { SdrNative.vfoSetMuted(it.id, true) }
                 }
@@ -3492,6 +3531,50 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 adsb.start()
             }
         } else {
+            adsb.start()
+        }
+    }
+
+    /**
+     * 设置 ADS-B 本振偏移（Hz：0 / ±500 kHz）。
+     *
+     * 不在 ADS-B 模式时只记下偏好，下次进入生效；正在解码时立即热切换：
+     * 停解调 → 换采样率与本振 → 重启解调（不恢复进入 ADS-B 前的射频参数，
+     * 那套快照只在退出 ADS-B 时还原）。失败则与进入失败同样整套还原。
+     */
+    fun setAdsbOffsetHz(hz: Int) {
+        val st = _uiState.value
+        val want = normalizeAdsbOffset(st.source.kind, hz)
+        if (want == st.adsbOffsetHz) return
+        if (!st.adsbMode) {
+            _uiState.value = st.copy(adsbOffsetHz = want)
+            persist()
+            return
+        }
+        val kind = st.source.kind
+        val adsbRate = kind.adsbRateForOffset(want)
+        val loHz = adsbLoHz(want)
+        _uiState.value = st.copy(
+            adsbOffsetHz = want,
+            source = st.source.copy(sampleRateHz = adsbRate, decimation = 1),
+            hwCenterHz = loHz,
+            view = ViewState(loHz, adsbRate.toLong())
+        )
+        persist()
+        if (!SdrNative.available) return
+        viewModelScope.launch(Dispatchers.IO) {
+            adsb.stop()
+            val ok = runCatching { SdrNative.setSampleRate(adsbRate) }
+                .getOrDefault(false)
+            if (!ok) {
+                restoreAfterAdsbFailure(
+                    tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000))
+                )
+                return@launch
+            }
+            SdrNative.setDecimation(1)
+            adsbApplyGain(kind)
+            SdrNative.setCenterFrequency(loHz)
             adsb.start()
         }
     }

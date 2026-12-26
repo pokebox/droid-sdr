@@ -58,6 +58,8 @@ internal object EnglishStrings {
         "ADS-B 占用 1089–1091 MHz 全带宽，音频通道已暂停" to "ADS-B occupies the full 1089–1091 MHz bandwidth; audio channels paused",
         "ADS-B 开 / 停" to "ADS-B on / off",
         "ADS-B 未启用" to "ADS-B off",
+        "本振偏移" to "LO offset",
+        "居中" to "Center",
         "ADS-B 模式下不可用（整段带宽归解码器）" to "Unavailable in ADS-B mode (full bandwidth used by decoder)",
         "ADS-B 解码中 · 1090 MHz" to "ADS-B decoding · 1090 MHz",
         "ADS-B 解调与解码派生（adsb_demod.cpp、AdsbDecoder.kt）" to "ADS-B demodulation and decoding derived from dump1090 (adsb_demod.cpp, AdsbDecoder.kt)",

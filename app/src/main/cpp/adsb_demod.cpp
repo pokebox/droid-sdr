@@ -166,6 +166,7 @@ void AdsbDemod::reset() {
     _scan = 0;
     _noise = 0.0f;
     _peak = 0.0f;
+    _dcMag = 0.0f;
     _primed = false;
     _out.clear();
     std::lock_guard<std::mutex> sk(_statMtx);
@@ -179,9 +180,31 @@ void AdsbDemod::appendMagnitude(const float* iq, int count) {
     const size_t oldSize = _mag.size();
     _mag.reserve(_mag.size() + (size_t)count + 2);
 
+    /*
+     * 按块扣除 I/Q 直流均值。
+     *
+     * 零中频接收机（尤其是 PlutoSDR 的 AD9363 在高增益手动档下）在基带 0 Hz
+     * 留有残余直流：本振泄漏与 ADC 失配混在一起，无法完全靠片上校准消掉。
+     * 它在包络上叠加一个恒定向量 —— 抬高低电平、压缩 PPM 两个半比特的落差，
+     * 强直流下前导码的"高点 > 低点"判据会直接失效。
+     *
+     * 用块均值而不是高通滤波器：ADS-B 报文占空比极低（每块几毫秒里只有
+     * 百微秒量级的脉冲，且随机相位），块均值的主分量就是直流本身；直接减掉
+     * 不改变脉冲形状，也不会像低阶 IIR 那样在脉冲尾部留下垂坠。
+     */
+    double sumI = 0.0;
+    double sumQ = 0.0;
     for (int i = 0; i < count; i++) {
-        int ii = (int)(std::fabs(iq[2 * i]) * 127.0f + 0.5f);
-        int qq = (int)(std::fabs(iq[2 * i + 1]) * 127.0f + 0.5f);
+        sumI += (double)iq[2 * i];
+        sumQ += (double)iq[2 * i + 1];
+    }
+    const float dcI = count > 0 ? (float)(sumI / (double)count) : 0.0f;
+    const float dcQ = count > 0 ? (float)(sumQ / (double)count) : 0.0f;
+    _dcMag = std::sqrt(dcI * dcI + dcQ * dcQ);
+
+    for (int i = 0; i < count; i++) {
+        int ii = (int)(std::fabs(iq[2 * i] - dcI) * 127.0f + 0.5f);
+        int qq = (int)(std::fabs(iq[2 * i + 1] - dcQ) * 127.0f + 0.5f);
         if (ii > 128) { ii = 128; }
         if (qq > 128) { qq = 128; }
         _mag.push_back(lut[(size_t)ii * 129 + qq]);
@@ -535,6 +558,7 @@ void AdsbDemod::process(const float* iqInterleaved, int count) {
             _stats.noiseDb = _noise > 0.5f ? 20.0f * std::log10(_noise / 65160.0f) : -140.0f;
             _stats.peakDb = _peak > 0.5f ? 20.0f * std::log10(_peak / 65160.0f) : -140.0f;
             _stats.rateOk = _rateOk;
+            _stats.dcMag = _dcMag;
         }
         return;
     }
@@ -676,6 +700,7 @@ void AdsbDemod::process(const float* iqInterleaved, int count) {
         _stats.noiseDb = _noise > 0.5f ? 20.0f * std::log10(_noise / 65160.0f) : -140.0f;
         _stats.peakDb = _peak > 0.5f ? 20.0f * std::log10(_peak / 65160.0f) : -140.0f;
         _stats.rateOk = _rateOk;
+        _stats.dcMag = _dcMag;
     }
 }
 
