@@ -231,28 +231,14 @@ enum class SourceKind(
         adsbSampleRate = 2_560_000
     );
 
-    /**
-     * ADS-B 本振相对 1090 MHz 偏移 [offsetHz] 时需要的采样率（Hz）；0 = 该源不支持。
-     *
-     * 离开中心后信号在基带占据 ±([ADSB_HALF_BAND_HZ] + |offset|)，采样率必须覆盖
-     * 这一段，否则偏出去的那半边边带会混叠回带内。取档位表里满足条件的最小档：
-     * 居中原样用 [adsbSampleRate]；±500 kHz 时 PlutoSDR 落到 3.84 MS/s、
-     * HackRF/RSP1 落到 4 MS/s，RTL-SDR 最高 3.2 MS/s 不满足（返回 0，界面不提供该选项）。
-     */
-    fun adsbRateForOffset(offsetHz: Int): Int {
-        if (offsetHz == 0) return adsbSampleRate
-        val absHz = if (offsetHz < 0) -offsetHz else offsetHz
-        val need = 2 * (ADSB_HALF_BAND_HZ + absHz)
-        return sampleRates.firstOrNull { it >= need } ?: 0
-    }
-
     companion object {
-        /** ADS-B 信号单边占用的基带宽度（Hz）：Mode S 的 0.5 µs 脉冲主要能量在 ±1.25 MHz 内。 */
-        const val ADSB_HALF_BAND_HZ = 1_250_000
-
         /**
          * ADS-B 模式本振偏移档（Hz）：本振相对 1090 MHz 挪开 ±500 kHz，
          * 让零中频残余直流离开信号中心（瀑布上信号反向偏移 500 kHz）。
+         *
+         * 偏移不改采样率：ADS-B 仍用 [adsbSampleRate]（HackRF/RSP1/RTL-SDR 2 MS/s，
+         * PlutoSDR 2.56 MS/s）。0.5 µs 脉冲的主要能量在 ±1 MHz 内，基准带宽即可解调，
+         * 偏移后靠边的那部分边带允许落在带外（dump1090 在 2 MS/s 居中时本来也截在 ±1 MHz）。
          */
         const val ADSB_LO_OFFSET_HZ = 500_000
 
@@ -978,8 +964,7 @@ data class SdrUiState(
     val adsbMode: Boolean = false,
     /**
      * ADS-B 模式的本振偏移（Hz）：0 = 本振对准 1090 MHz；±[SourceKind.ADSB_LO_OFFSET_HZ]
-     * = 本振挪开 500 kHz，让直流偏置不再压在信号中心。只对能提供足够采样率的源生效
-     * （见 [SourceKind.adsbRateForOffset]），持久化在 Settings。
+     * = 本振挪开 500 kHz，让直流偏置不再压在信号中心。只挪本振、不改采样率，持久化在 Settings。
      */
     val adsbOffsetHz: Int = 0,
     val connectionError: ConnectionError? = null,

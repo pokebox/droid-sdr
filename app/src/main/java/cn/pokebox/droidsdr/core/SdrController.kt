@@ -3393,12 +3393,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var rfBeforeAdsb: Triple<SourceConfig, Long, ViewState>? = null
 
     /**
-     * ADS-B 本振偏移归一化：只认 0 / ±[SourceKind.ADSB_LO_OFFSET_HZ]，且当前信号源
-     * 必须有足够宽的采样率档位（见 [SourceKind.adsbRateForOffset]）；不满足回落居中。
+     * ADS-B 本振偏移归一化：只认 0 / ±[SourceKind.ADSB_LO_OFFSET_HZ]，其余一律回落居中。
+     * 偏移只挪本振、不改采样率，所有信号源都可以用。
      */
-    private fun normalizeAdsbOffset(kind: SourceKind, hz: Int): Int {
+    private fun normalizeAdsbOffset(hz: Int): Int {
         val ok = hz == 0 || hz == SourceKind.ADSB_LO_OFFSET_HZ || hz == -SourceKind.ADSB_LO_OFFSET_HZ
-        return if (ok && kind.adsbRateForOffset(hz) > 0) hz else 0
+        return if (ok) hz else 0
     }
 
     /** ADS-B 模式下硬件实际调到的本振：1090 MHz + 本振偏移；信号落在基带的 −偏移 处。 */
@@ -3452,8 +3452,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * 这几个参数不是随手定的：
      * - **采样率**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本；
      *   高于 2 MSPS 时解调器按 0.5 µs 符号中心插值。PlutoSDR 取 2.56 MS/s
-     *   （AD9361 时钟链无法生成精确 2.0M）；开了本振偏移则按
-     *   [SourceKind.adsbRateForOffset] 取能容纳偏移后带宽的最小档。
+     *   （AD9361 时钟链无法生成精确 2.0M）。本振偏移不改变采样率 ——
+     *   基准档的 2 MS/s 带宽已够用，不升到 3.84 / 4 MS/s。
      * - **本振**：默认 1090 MHz；[SdrUiState.adsbOffsetHz] 非 0 时挪开 ±500 kHz，
      *   让零中频残余直流离开信号中心。解调器只看幅度，对 500 kHz 的基带偏移不敏感。
      * - **抽取必须 1**：抽取到 1 MSPS 以下每比特不足一个样本。
@@ -3470,8 +3470,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
-        val offset = normalizeAdsbOffset(st.source.kind, st.adsbOffsetHz)
-        val adsbRate = st.source.kind.adsbRateForOffset(offset)
+        val offset = normalizeAdsbOffset(st.adsbOffsetHz)
+        val adsbRate = st.source.kind.adsbSampleRate
         val loHz = adsbLoHz(offset)
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
@@ -3538,45 +3538,27 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     /**
      * 设置 ADS-B 本振偏移（Hz：0 / ±500 kHz）。
      *
-     * 不在 ADS-B 模式时只记下偏好，下次进入生效；正在解码时立即热切换：
-     * 停解调 → 换采样率与本振 → 重启解调（不恢复进入 ADS-B 前的射频参数，
-     * 那套快照只在退出 ADS-B 时还原）。失败则与进入失败同样整套还原。
+     * 不在 ADS-B 模式时只记下偏好，下次进入生效；正在解码时只改本振：
+     * 采样率保持 ADS-B 基准档（2 / 2.56 MS/s）不动，增益与解调也不重启 ——
+     * 解调器只看幅度，对 500 kHz 的基带偏移不敏感，直接走调谐通道把新本振写进硬件。
      */
     fun setAdsbOffsetHz(hz: Int) {
         val st = _uiState.value
-        val want = normalizeAdsbOffset(st.source.kind, hz)
+        val want = normalizeAdsbOffset(hz)
         if (want == st.adsbOffsetHz) return
         if (!st.adsbMode) {
             _uiState.value = st.copy(adsbOffsetHz = want)
             persist()
             return
         }
-        val kind = st.source.kind
-        val adsbRate = kind.adsbRateForOffset(want)
         val loHz = adsbLoHz(want)
         _uiState.value = st.copy(
             adsbOffsetHz = want,
-            source = st.source.copy(sampleRateHz = adsbRate, decimation = 1),
             hwCenterHz = loHz,
-            view = ViewState(loHz, adsbRate.toLong())
+            view = st.view.copy(centerHz = loHz)
         )
         persist()
-        if (!SdrNative.available) return
-        viewModelScope.launch(Dispatchers.IO) {
-            adsb.stop()
-            val ok = runCatching { SdrNative.setSampleRate(adsbRate) }
-                .getOrDefault(false)
-            if (!ok) {
-                restoreAfterAdsbFailure(
-                    tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000))
-                )
-                return@launch
-            }
-            SdrNative.setDecimation(1)
-            adsbApplyGain(kind)
-            SdrNative.setCenterFrequency(loHz)
-            adsb.start()
-        }
+        pushCenter(loHz)
     }
 
     /** 解码开关（关掉只停解调支路，不动频谱与音频）。 */

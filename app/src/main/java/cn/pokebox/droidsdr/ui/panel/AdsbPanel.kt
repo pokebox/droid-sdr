@@ -184,9 +184,8 @@ fun AdsbPanel(
         }
 
         // 本振偏移：把零中频残余直流从信号中心挪开（本振 +500k 时信号落在瀑布左侧 500k）。
-        // 仅对采样率档位能覆盖偏移后带宽的源显示；信号本身仍在 1090 MHz，解码结果不变。
-        val canOffset = state.source.kind.adsbRateForOffset(SourceKind.ADSB_LO_OFFSET_HZ) > 0
-        if (adsb.enabled && canOffset) {
+        // 只挪本振、不改采样率（仍是 ADS-B 基准档）；信号本身仍在 1090 MHz，解码结果不变。
+        if (adsb.enabled) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
