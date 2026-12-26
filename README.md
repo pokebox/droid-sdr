@@ -71,13 +71,13 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 | HackRF | `1d50:*` | 2 / 4 / 5 / 8 / 10 / 16 / 20 MS/s | MAX2837 17 档 + Auto | LNA 0–40 dB（8 dB 步进）、VGA 0–62 dB（2 dB 步进）、AMP +14 dB、Bias Tee | 支持，半双工 |
 | RSP1 / MSi2500（含复刻版） | `1df7:*` | 1.536 / 2 / 2.4 / 3.2 / 4 / 6 / 8 / 10 MS/s | MSi001 8 档（200 kHz–8 MHz） | 基带 0–59 dB、LNA 衰减 −24 dB、混频器衰减 −19 dB | 仅接收，无 Bias Tee |
 | RTL-SDR（RTL2832U） | `0bda:2832` / `0bda:2838` | 1.024 / 1.2 / 1.536 / 2 / 2.048 / 2.4 / 3.2 MS/s | 无（由 tuner 与采样率决定） | tuner 0–49.6 dB（自动 / 手动，驱动吸附档位）、Bias Tee | 仅接收 |
-| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 0.96 / 1.28 / 1.92 / 2.56 / 3.84 / 5.12 / 7.68 MS/s（61.44 MHz 整数分频） | AD9363 模拟低通 6 档（Auto / 1 / 2 / 4 / 8 / 16 MHz） | 手动硬件增益 −10–71 dB、slow_attack 自动增益 | 支持，全双工（TX 衰减 0–89 dB；收发共用采样率与 USB 2.0 带宽） |
+| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 2.56 / 3.84 / 5.12 / 7.68 / 10.24 / 15.36 / 20.48 / 30.72 / 61.44 MS/s（61.44 MHz 整数分频，全部 AD9361 合法档） | AD9363 模拟低通 6 档（Auto / 1 / 2 / 4 / 8 / 16 MHz） | 手动硬件增益 −10–71 dB、slow_attack 自动增益 | 支持，全双工（TX 衰减 0–89 dB；收发共用采样率与 USB 2.0 带宽） |
 
 说明：
 
 - 仅支持 USB OTG 直连，不包含 rtl_tcp、SpyServer、SDR++ server、SoapySDR 等网络信号源。
 - RSP1 使用开源 [libmirisdr](https://github.com/f4exb/libmirisdr-4) 驱动而非 SDRplay 官方 API，因此兼容官方白名单之外的复刻版硬件；USB 传输 BULK 优先，单个 URB 为 128 KB。
-- PlutoSDR 不链接 libiio：native 侧用 libusb 直连设备的 IIO-over-USB 接口，实现 iiod 文本协议的最小收发子集（PRINT / READ / WRITE / OPEN / READBUF / WRITEBUF），启动时解析上下文 XML 定位 AD9361 PHY、cf-ad9361-lpc（RX）与 cf-ad9361-dds-core-lpc（TX）通道。RX 走 pipe 1、TX 走 pipe 2 并发工作，实现 1T1R 全双工：TX 使用独立 TX_LO，接收流不中断；AD9361 收发共用采样时钟，因此 PTT/SSTV 调制速率跟随当前接收采样率，IQ 回放若文件速率不同会临时统一切换再恢复。USB 仅为 2.0 高速且收发共享带宽，采样率档位限定在 7.68 MS/s 以内；受 AD9361 时钟链约束只能使用 61.44 MHz 整数分频值，请求其它速率会被驱动拒绝（native 侧吸附到最近合法档）。全双工建议使用 1.92–3.84 MS/s 档。发射功率由衰减 0–89 dB 控制（0 为最大输出，默认 10 dB）。
+- PlutoSDR 不链接 libiio：native 侧用 libusb 直连设备的 IIO-over-USB 接口，实现 iiod 文本协议的最小收发子集（PRINT / READ / WRITE / OPEN / READBUF / WRITEBUF），启动时解析上下文 XML 定位 AD9361 PHY、cf-ad9361-lpc（RX）与 cf-ad9361-dds-core-lpc（TX）通道。RX 走 pipe 1、TX 走 pipe 2 并发工作，实现 1T1R 全双工：TX 使用独立 TX_LO，接收流不中断；AD9361 收发共用采样时钟，因此 PTT/SSTV 调制速率跟随当前接收采样率，IQ 回放若文件速率不同会临时统一切换再恢复。USB 仅为 2.0 高速且收发共享带宽。受 AD9361 时钟链约束只能使用 61.44 MHz 整数分频且 ADC 时钟不低于 25 MHz，合法档位 2.56–61.44 MS/s 全部列出，不设人为上限；能否跑满取决于主机 USB 控制器与设备端 iiod 的 READBUF 吞吐（本平板 65536 帧/块实测约 6.05 MS/s，32768 帧/块 5.51 MS/s，因此本机选 7.68 MS/s 及以上会因供数不足出现音频欠载卡顿；USB 2.0 理论上限约 10 MS/s ≈ 40 MB/s）。请求其它速率会被驱动拒绝（native 侧吸附到最近合法档）。全双工建议使用 2.56–3.84 MS/s 档。发射功率由衰减 0–89 dB 控制（0 为最大输出，默认 10 dB）。
 - 「断开设备」不释放 USB 句柄，仅重新停流；退出应用或切换设备时才真正关闭。应用运行期间该设备由 droidSDR 持有，其它 SDR 软件无法打开，详见 [docs/BUILD.md](docs/BUILD.md) 第 5.1 节。
 - 四种设备的采样率档位来自硬件能力表，界面与网页 `/api/state` 的 `source.caps` 使用同一份数据。
 

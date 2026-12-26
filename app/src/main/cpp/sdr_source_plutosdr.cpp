@@ -76,12 +76,18 @@ constexpr int kGainMaxDb = 71;
 
 /**
  * AD9361 时钟链（BBPLL 715–1430 MHz → HB3/HB2/HB1/FIR 抽取）能精确生成的采样率。
- * 61.44 MHz 的整数分频，全部为整数值；写 2.0/2.4/3.2 MS/s 这类任意值会被驱动
- * `ad9361_calculate_rf_clock_chain` 拒绝（-EINVAL）。上层档位表与这里保持一致。
+ * 61.44 MHz 的整数分频；ADC 时钟 25 MHz 下限对应最大 24 倍抽取（61.44/24 = 2.56 MS/s），
+ * 写 2.0/2.4/3.2/1.92/1.28/0.96 MS/s 这类值都会被 `ad9361_calculate_rf_clock_chain`
+ * 拒绝（-EINVAL）。上层档位表与这里保持一致。
+ */
+/*
+ * AD9361 时钟链全部合法档位（61.44 MHz 整数分频，ADC 时钟 25 MHz 下限 → 最小 2.56 MS/s）。
+ * 不按本机实测吞吐裁档：能否跑满取决于主机 USB 控制器与设备端 iiod 的吞吐
+ * （本平板 65536 帧/块实测约 6.05 MS/s；换主机可能更高），UI 不设人为上限。
  */
 constexpr int kAd9361Rates[] = {
-    960000, 1280000, 1920000, 2560000, 3840000, 5120000, 7680000,
-    10240000, 15360000, 20480000, 30720000, 61440000
+    2560000, 3840000, 5120000, 7680000, 10240000,
+    15360000, 20480000, 30720000, 61440000
 };
 
 int snapRate(int hz) {
@@ -94,8 +100,14 @@ int snapRate(int hz) {
     return best;
 }
 
-/** 每块样本数：32768 帧 × 4 B = 128 KB，与内核 IIO 缓冲长度一致。 */
-constexpr int kSamplesPerBlock = 32768;
+/**
+ * 每块样本数：65536 帧 × 4 B = 256 KB（OPEN 时作为内核 IIO 缓冲长度）。
+ * 实测 Pluto 的 READBUF 吞吐随块增大而提高（每块有命令+应答+掩码的固定往返）：
+ *   8192 帧 → 4.07 MS/s；32768 帧 → 5.51 MS/s；65536 帧 → 6.05 MS/s
+ * 设备端 iiod-over-USB 上限约 6 MS/s（约 24 MB/s），因此 UI 档位定为 2.56/3.84/5.12；
+ * 7.68 MS/s 档实测供数不足（5.5–6.0 / 7.68），引擎按 7.68M 消费会让 AudioTrack 持续欠载。
+ */
+constexpr int kSamplesPerBlock = 65536;
 constexpr int kBytesPerFrame = 4;
 
 /** TX 每块 16384 帧（64 KB，2 MS/s 下 8 ms）：块太大 PTT 延迟高，太小 USB 命令开销高。 */
@@ -1163,6 +1175,9 @@ private:
         std::vector<uint8_t> raw((size_t) kSamplesPerBlock * kBytesPerFrame);
         std::vector<int8_t> iq((size_t) kSamplesPerBlock * 2);
         int emptyStreak = 0;
+        auto statT0 = std::chrono::steady_clock::now();
+        uint64_t statFrames = 0;
+        int statBlocks = 0;
         while (running_.load()) {
             const int n = readBuf(p, raw.data(), (int) raw.size());
             if (!running_.load()) { break; }
@@ -1202,6 +1217,16 @@ private:
                 o[k * 2 + 1] = (int8_t) (qv >> rshift);
             }
             sdr::Engine::get().onIq(iq.data(), frames);
+            statFrames += (uint64_t) frames;
+            statBlocks++;
+            const auto now = std::chrono::steady_clock::now();
+            const double el = std::chrono::duration<double>(now - statT0).count();
+            if (el >= 2.0) {
+                LOGI("rx stats: %.2f MS/s, %d blocks in %.1fs (%.1f frames/block)",
+                     statFrames / el / 1e6, statBlocks, el,
+                     statBlocks > 0 ? (double) statFrames / statBlocks : 0.0);
+                statT0 = now; statFrames = 0; statBlocks = 0;
+            }
         }
         LOGI("reader thread exit (faulted=%d)", (int) faulted_.load());
     }

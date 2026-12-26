@@ -3646,6 +3646,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
         holdAutoRange()
         if (!SdrNative.available) return
+        // 未连接时改档位只保存设置；此时 native 没有设备句柄，下发会报"起流失败"
+        // 并把界面切进错误态。
+        if (st.connection != ConnectionState.Connected) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
             val ok = runCatching { SdrNative.setSampleRate(v) }.getOrDefault(false)
@@ -4402,9 +4405,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         return@withContext false
                     }
                 }
-                if (!SdrNative.setSampleRate(s.sampleRateHz)) {
+                // 旧配置/旧书签里可能存着非法档位（如 1.28M）：连接前清洗回默认档
+                val sr = s.sampleRateHz.takeIf { it in kind.sampleRates } ?: kind.defaultSampleRate
+                if (sr != s.sampleRateHz) {
+                    Log.w("SdrController", "connect: 采样率 ${s.sampleRateHz} 不在档位表，改用 $sr")
+                    _uiState.value = _uiState.value.copy(source = s.copy(sampleRateHz = sr))
+                }
+                if (!SdrNative.setSampleRate(sr)) {
                     // 设备在改速率时失联：后面的参数下发全部免谈，直接按起流失败处理
-                    Log.e("SdrController", "connect: setSampleRate(${s.sampleRateHz}) 失败")
+                    Log.e("SdrController", "connect: setSampleRate($sr) 失败")
                     return@withContext false
                 }
                 // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
@@ -4575,8 +4584,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      */
     private fun invalidateDeviceHandle(reason: String) {
         Log.w("SdrController", "invalidate handle: $reason")
-        runCatching { SdrNative.abandonDevice() }
-        runCatching { usbHandle?.connection?.close() }
+        val h = usbHandle
+        // 设备还在（驱动拒绝参数、起流失败等）时必须走正常释放：release() 会调
+        // source->close()（libusb_release_interface + libusb_close）。若误用 abandon()，
+        // libusb 旧 handle 不释放而 Java 侧又关掉了 fd，libusb 的 handle_events 会
+        // 一直 poll 到失效 fd，后续任何传输陷入 "reap failed errno=9" 重试死循环，
+        // 只能重插设备才能恢复。
+        val key = h?.let { "${it.device.vendorId}:${it.device.productId}@${it.device.deviceName}" }
+        val detached = key != null && usb.findDevice(key) == null
+        runCatching { if (detached) SdrNative.abandonDevice() else SdrNative.release() }
+        runCatching { h?.connection?.close() }
         usbHandle = null
         openedDeviceKey = null
     }
