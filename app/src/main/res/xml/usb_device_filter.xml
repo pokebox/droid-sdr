@@ -2,10 +2,11 @@
 <!--
     USB 设备热插拔白名单：插入这些设备时系统会提示/直接打开 droidSDR。
 
-    只列**本应用真正能驱动**的设备（对应 native 侧的三个源）：
+    只列**本应用真正能驱动**的设备（对应 native 侧的四个源）：
       HackRF      libhackrf（fork，open by fd）
       RSP1 系列    libmirisdr（VID 0x1df7 下的 MSi2500 机型）
       RTL-SDR     librtlsdr
+      PlutoSDR    libusb 直连 IIO-over-USB（0x0456:0xb673）
 
     VID/PID 必须是十进制：下面写的是 0x1d50:0x6089 这类十六进制值的十进制等价。
     不再列 Airspy —— 应用里没有它的驱动，插上去只会得到"没有匹配的驱动"。
@@ -24,4 +25,7 @@
     <!-- RTL-SDR：0x0bda:0x2832 / 0x0bda:0x2838 -->
     <usb-device vendor-id="3034" product-id="10290" />
     <usb-device vendor-id="3034" product-id="10296" />
+
+    <!-- PlutoSDR（ADALM-PLUTO / 兼容板）：0x0456:0xb673 -->
+    <usb-device vendor-id="1110" product-id="46707" />
 </resources>

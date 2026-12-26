@@ -179,7 +179,7 @@ libusb + libhackrf；直接用它会缺 `mirisdr.h` / `rtl-sdr.h`。
 | HackRF | `1d50:*` | 2–20 MS/s | MAX2837 17 档 + Auto | 有（半双工） |
 | RSP1 / 复刻版 | `1df7:2500` 等 | 1.3–10 MS/s | MSi001 8 档 | 无 |
 | RTL-SDR | `0bda:2832/2838` | 0.9–3.2 MS/s | 无 | 无 |
-| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 1–8 MS/s（USB 2.0 上限） | AD9363 模拟低通 6 档 + Auto | 有，1T1R 全双工（pipe 2 `WRITEBUF`；TX 衰减 0–89 dB） |
+| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 0.96–7.68 MS/s（61.44 MHz 整数分频，USB 2.0 上限内） | AD9363 模拟低通 6 档 + Auto | 有，1T1R 全双工（pipe 2 `WRITEBUF`；TX 衰减 0–89 dB） |
 
 RSP1 走 libmirisdr 而不是 SDRplay 官方 API：官方 API 带设备白名单，国内复刻版
 会被直接拒绝，而两者在 USB 层是同一颗 MSi2500。样本格式取 `504_S8`（8 bit 交错 IQ），

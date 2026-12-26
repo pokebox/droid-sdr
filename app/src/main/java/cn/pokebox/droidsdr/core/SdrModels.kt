@@ -196,8 +196,10 @@ enum class SourceKind(
     /**
      * PlutoSDR（ADALM-PLUTO：AD9363 + Zynq），经 USB IIO-over-USB（iiod 协议）直连。
      *
-     * 芯片本身可到 61.44 MS/s，但 Pluto 的 USB 只到 USB 2.0 高速（约 40 MB/s 上限，
-     * 每样本 4 字节），8 MS/s 已是稳定档位，再往上会丢样。
+     * 芯片本身可到 61.44 MS/s，但采样率受 AD9361 时钟链（BBPLL + 抽取器）约束，
+     * 只能精确生成 61.44 MHz 的整数分频值；2.0/2.4/3.2 MS/s 这类任意值会被驱动
+     * 以 -EINVAL 拒绝。这里在 USB 2.0 稳定上限内取 61.44 MHz 系列档位
+     * （0.96 / 1.28 / 1.92 / 2.56 / 3.84 / 5.12 / 7.68 MS/s）。
      * 模拟带宽写的是 AD9363 的 RX RF 滤波器（200 kHz–56 MHz 连续），这里给常用档位，
      * Auto 跟随采样率。硬件增益 -10–71 dB，可在手动与 slow_attack AGC 间切换。
      * 发射：AD9363 1T1R 全双工（RX/TX 独立 LO，共用采样时钟与 USB 2.0 带宽），
@@ -208,12 +210,12 @@ enum class SourceKind(
         displayName = "PlutoSDR",
         canTransmit = true,
         sampleRates = listOf(
-            1_000_000, 1_536_000, 2_000_000, 2_400_000, 3_200_000,
-            4_000_000, 5_000_000, 6_000_000, 8_000_000
+            960_000, 1_280_000, 1_920_000, 2_560_000,
+            3_840_000, 5_120_000, 7_680_000
         ),
         basebandBws = listOf(0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000),
         hasBiasTee = false,
-        defaultSampleRate = 2_000_000,
+        defaultSampleRate = 2_560_000,
         fullDuplexTx = true
     );
 

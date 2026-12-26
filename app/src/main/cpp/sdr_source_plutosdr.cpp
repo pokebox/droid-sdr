@@ -26,12 +26,10 @@
  * cf-ad9361-lpc 的 DMA 通道。协议细节与上方命令格式对照 libiio 0.25/0.26 的
  * usb.c、iiod-client.c 与 iiod/parser.y。
  *
- * 样本格式：cf-ad9361-lpc 的 voltage0（I）/ voltage1（Q）是 16 bit 小端有符号
- * （le:S16/16>>0），每样本 4 字节；取高 8 位降成 int8 交错 IQ 喂给引擎。
- *
- * 发射（1T1R 全双工）：
- *   - TX 数据设备是 cf-ad9361-dds-core-lpc，output 方向 voltage0/voltage1 扫描通道
- *     （le:S16/16>>0，AD9361 取高 12 位；int8 × 128 映射到 ±2^14 标称满度）。
+ * 样本格式：cf-ad9361-lpc 的 voltage0（I）/ voltage1（Q）每样本 4 字节、16 bit 存储，
+ * 实际扫描格式随固件内核版本为 `le:S12/16>>0`（AD9361 12 bit 有符号，低 12 位有效）
+ * 或 `le:S16/16>>0`。解析扫描格式后按有效位数做符号扩展并降为 int8 交错 IQ 喂给引擎
+ * （S12 → 右移 4，S16 → 右移 8，幅值都映射到 int8 满度）。
  *   - TX 走第三条 USB pipe（pipe 2）：OPEN 后循环 WRITEBUF；RX 仍在 pipe 1 上跑
  *     READBUF，两条流并发，接收不中断。固件 iiod 默认 --nb-pipes 3（6 个 bulk 端点），
  *     接口只有 2 对端点时接收照常、TX 自动不可用。
@@ -76,6 +74,26 @@ constexpr int kMaxBw = 56'000'000;
 constexpr int kGainMinDb = -10;
 constexpr int kGainMaxDb = 71;
 
+/**
+ * AD9361 时钟链（BBPLL 715–1430 MHz → HB3/HB2/HB1/FIR 抽取）能精确生成的采样率。
+ * 61.44 MHz 的整数分频，全部为整数值；写 2.0/2.4/3.2 MS/s 这类任意值会被驱动
+ * `ad9361_calculate_rf_clock_chain` 拒绝（-EINVAL）。上层档位表与这里保持一致。
+ */
+constexpr int kAd9361Rates[] = {
+    960000, 1280000, 1920000, 2560000, 3840000, 5120000, 7680000,
+    10240000, 15360000, 20480000, 30720000, 61440000
+};
+
+int snapRate(int hz) {
+    int best = kAd9361Rates[0];
+    long bestDiff = LONG_MAX;
+    for (int r : kAd9361Rates) {
+        const long d = llabs((long) r - hz);
+        if (d < bestDiff) { bestDiff = d; best = r; }
+    }
+    return best;
+}
+
 /** 每块样本数：32768 帧 × 4 B = 128 KB，与内核 IIO 缓冲长度一致。 */
 constexpr int kSamplesPerBlock = 32768;
 constexpr int kBytesPerFrame = 4;
@@ -99,6 +117,42 @@ std::string iioErrText(int code) {
     char buf[64];
     snprintf(buf, sizeof(buf), "%d (%s)", code, code < 0 ? strerror(-code) : "ok");
     return buf;
+}
+
+/**
+ * IIO 扫描格式解析，例如 `le:S12/16>>0`（AD9361 实际输出：12 bit 有符号装在
+ * 16 bit 容器里，低 12 位有效，右移 0）或 `le:S16/16>>0`。
+ * 只接受小端、有符号、16 bit 存储；realBits 允许 8–16。
+ */
+struct SampleFmt {
+    bool valid = false;
+    int realBits = 0;
+    int storageBits = 0;
+    int shift = 0;
+};
+
+SampleFmt parseScanFormat(const std::string& s) {
+    SampleFmt f;
+    if (s.size() < 7 || s.compare(0, 3, "le:") != 0) { return f; }
+    const char sign = s[3];
+    if (sign != 'S' && sign != 's') { return f; }
+    const size_t slash = s.find('/', 4);
+    if (slash == std::string::npos || slash <= 4) { return f; }
+    const int real = atoi(s.substr(4, slash - 4).c_str());
+    const size_t gt = s.find('>', slash + 1);
+    const size_t stLen = (gt == std::string::npos) ? std::string::npos : gt - slash - 1;
+    const int storage = atoi(s.substr(slash + 1, stLen).c_str());
+    int shift = 0;
+    const size_t sh = s.find(">>", slash + 1);
+    if (sh != std::string::npos) { shift = atoi(s.c_str() + sh + 2); }
+    if (real < 8 || real > 16 || storage != 16 || shift < 0 || shift + real > storage) {
+        return f;
+    }
+    f.valid = true;
+    f.realBits = real;
+    f.storageBits = storage;
+    f.shift = shift;
+    return f;
 }
 
 std::string xmlUnescape(const std::string& in) {
@@ -516,6 +570,11 @@ public:
         double r = hz;
         if (r < kMinRate) { r = kMinRate; }
         if (r > kMaxRate) { r = kMaxRate; }
+        const int snapped = snapRate((int) llround(r));
+        if (llround(r) != snapped) {
+            LOGI("采样率 %.0f → 吸附到 %d Hz（AD9361 时钟链离散分频）", r, snapped);
+            r = snapped;
+        }
         rate_ = r;
 
         const bool wasRunning = running_.exchange(false);
@@ -530,7 +589,7 @@ public:
             if (!rxSampling_.valid()) {
                 LOGE("setSampleRate: 上下文里没有 sampling_frequency 属性");
                 ok = false;
-            } else if (!writeAttrLocked(rxSampling_, std::to_string(llround(r)))) {
+            } else if (!writeSamplingLocked((int) llround(r))) {
                 LOGE("setSampleRate(%.0f) 失败", r);
                 ok = false;
             } else {
@@ -600,7 +659,7 @@ public:
 
             // 采样率与 RX 共用：调用方通常已经通过 setSampleRate 对齐；不一致时补写一次
             if (llround(rate_) != txRate && rxSampling_.valid()) {
-                if (writeAttrLocked(rxSampling_, std::to_string(txRate))) {
+                if (writeSamplingLocked(txRate)) {
                     rate_ = txRate;
                     lastBw_ = -1;
                     applyBwLocked();
@@ -929,6 +988,21 @@ private:
         return true;
     }
 
+    /**
+     * 写 AD9361 采样率。驱动在 ENSM 状态机处于 sleep 时直接返回 -EINVAL
+     * （ad9361_phy_write_raw: curr_ensm_state == ENSM_STATE_SLEEP → -EINVAL），
+     * 因此失败时先把 ensm_mode 切回 fdd 再重试一次。
+     */
+    bool writeSamplingLocked(int hz) {
+        const std::string v = std::to_string(hz);
+        if (writeAttrLocked(rxSampling_, v)) { return true; }
+        if (ensm_.valid() && writeAttrLocked(ensm_, "fdd")) {
+            LOGI("ensm_mode = fdd（重试采样率写入）");
+            if (writeAttrLocked(rxSampling_, v)) { return true; }
+        }
+        return false;
+    }
+
     /** 写属性（调用方持有 cmdMtx_）。 */
     bool writeAttrLocked(const AttrRef& a, const std::string& val) {
         if (!a.valid() || !hdl_) { return false; }
@@ -1108,14 +1182,24 @@ private:
             emptyStreak = 0;
             const int frames = n / kBytesPerFrame;
             if (frames <= 0) { continue; }
-            // 16 bit 小端有符号 I,Q → 取高 8 位成 int8 交错 IQ
+            // 16 bit 小端（S12/16 或 S16/16）→ 按有效位数符号扩展后映射为 int8 交错 IQ。
+            const int real = rxFmt_.valid ? rxFmt_.realBits : 16;
+            const int shift = rxFmt_.shift;
+            const int rshift = real - 8;              // 16 → 8，12 → 4
+            const uint32_t mask = (real >= 16) ? 0xFFFFu : ((1u << real) - 1u);
+            const int32_t signBit = 1 << (real - 1);
+            const int32_t full = 1 << real;
             const uint8_t* s = raw.data();
             int8_t* o = iq.data();
             for (int k = 0; k < frames; k++, s += 4) {
-                const int16_t iv = (int16_t) (uint16_t) (s[0] | ((uint16_t) s[1] << 8));
-                const int16_t qv = (int16_t) (uint16_t) (s[2] | ((uint16_t) s[3] << 8));
-                o[k * 2] = (int8_t) (iv >> 8);
-                o[k * 2 + 1] = (int8_t) (qv >> 8);
+                const uint32_t ui = (uint32_t) s[0] | ((uint32_t) s[1] << 8);
+                const uint32_t uq = (uint32_t) s[2] | ((uint32_t) s[3] << 8);
+                int32_t iv = (int32_t) ((ui >> shift) & mask);
+                int32_t qv = (int32_t) ((uq >> shift) & mask);
+                if (iv & signBit) { iv -= full; }
+                if (qv & signBit) { qv -= full; }
+                o[k * 2] = (int8_t) (iv >> rshift);
+                o[k * 2 + 1] = (int8_t) (qv >> rshift);
             }
             sdr::Engine::get().onIq(iq.data(), frames);
         }
@@ -1189,12 +1273,14 @@ private:
             if (got < frames) {
                 memset(iq.data() + (size_t) got * 2, 0, (size_t) (frames - got) * 2);
             }
-            // int8 → 12 bit 对齐的 int16（小端）：±2^14 标称满度
+            // int8 → 有效位对齐的 int16（小端）。
+            // S12/16：int8 << 4（±2032 落在 12 bit 满度 ±2048 内）；S16/16：保持 ×128（±2^14）。
+            const int txShift = (txFmt_.valid && txFmt_.realBits <= 12) ? (txFmt_.realBits - 8) : 7;
             const int8_t* s = iq.data();
             uint8_t* d = raw.data();
             for (int k = 0; k < frames; k++) {
-                const int16_t vi = (int16_t) ((int16_t) s[k * 2] * 128);
-                const int16_t vq = (int16_t) ((int16_t) s[k * 2 + 1] * 128);
+                const int32_t vi = ((int32_t) s[k * 2]) << txShift;
+                const int32_t vq = ((int32_t) s[k * 2 + 1]) << txShift;
                 d[k * 4 + 0] = (uint8_t) (vi & 0xFF);
                 d[k * 4 + 1] = (uint8_t) ((vi >> 8) & 0xFF);
                 d[k * 4 + 2] = (uint8_t) (vq & 0xFF);
@@ -1236,14 +1322,16 @@ private:
     // ---------------------------------------------------------------- 上下文解析
 
     void resetRefs() {
-        loFreq_ = {}; rxSampling_ = {}; rxBw_ = {}; rxGain_ = {}; gainMode_ = {}; rfPort_ = {};
+        loFreq_ = {}; rxSampling_ = {}; rxBw_ = {}; rxGain_ = {}; gainMode_ = {}; rfPort_ = {}; ensm_ = {};
         txLoFreq_ = {}; txBw_ = {}; txAtten_ = {}; txPort_ = {};
         phyIdx_ = -1; rxIdx_ = -1; rxId_.clear();
         rxW0Ord_ = -1; rxW1Ord_ = -1;
         maskWords_ = 0; maskHex_.clear();
+        rxFmt_ = {};
         txIdx_ = -1; txId_.clear();
         txW0Ord_ = -1; txW1Ord_ = -1;
         txMaskWords_ = 0; txMaskHex_.clear();
+        txFmt_ = {};
         txReady_.store(false);
         lastLo_ = -1; lastBw_ = -1;
         lastTxLo_ = -1; lastTxAtten_ = -1; lastTxBw_ = -1;
@@ -1370,6 +1458,8 @@ private:
         }
         rfPort_ = findChanAttr(devs_, phyIdx_, "voltage0", 0,
                                "in_voltage0_rf_port_select", "rf_port_select");
+        // 状态机：sleep 时驱动拒绝写采样率，失败路径会把它切回 fdd 重试
+        ensm_ = findDevAttr(devs_, phyIdx_, "ensm_mode", "ensm_mode");
 
         // 数据流设备：voltage0 / voltage1 两个扫描通道（16 bit 小端有符号）
         const XmlDevice& rx = devs_[(size_t) rxIdx_];
@@ -1386,15 +1476,16 @@ private:
         }
         const XmlChannel& c0 = rx.channels[(size_t) rxW0Ord_];
         const XmlChannel& c1 = rx.channels[(size_t) rxW1Ord_];
-        const bool fmtOk = (c0.scanFormat.find("S16") != std::string::npos
-                            || c0.scanFormat.find("s16") != std::string::npos)
-                           && (c1.scanFormat.find("S16") != std::string::npos
-                               || c1.scanFormat.find("s16") != std::string::npos);
-        if (!fmtOk) {
-            LOGE("不支持的样本格式: I='%s' Q='%s'（需要 16 bit 有符号小端）",
+        const SampleFmt rf0 = parseScanFormat(c0.scanFormat);
+        const SampleFmt rf1 = parseScanFormat(c1.scanFormat);
+        if (!rf0.valid || !rf1.valid || rf0.realBits != rf1.realBits || rf0.shift != rf1.shift) {
+            LOGE("不支持的样本格式: I='%s' Q='%s'（需要 le:S12/16>>0 或 le:S16/16>>0）",
                  c0.scanFormat.c_str(), c1.scanFormat.c_str());
             return false;
         }
+        rxFmt_ = rf0;
+        LOGI("RX 样本格式: I='%s' Q='%s'（%d bit → int8，右移 %d）",
+             c0.scanFormat.c_str(), c1.scanFormat.c_str(), rxFmt_.realBits, rxFmt_.realBits - 8);
 
         // 掩码按通道在设备里的序号（与 iiod 的 get_channel_number 一致），不是 scan index
         const int nbCh = (int) rx.channels.size();
@@ -1487,14 +1578,14 @@ private:
             if (txW0Ord_ >= 0 && txW1Ord_ >= 0) {
                 const XmlChannel& t0 = tx.channels[(size_t) txW0Ord_];
                 const XmlChannel& t1 = tx.channels[(size_t) txW1Ord_];
-                const bool fmtOkTx =
-                        (t0.scanFormat.find("S16") != std::string::npos
-                         || t0.scanFormat.find("s16") != std::string::npos)
-                        && (t1.scanFormat.find("S16") != std::string::npos
-                            || t1.scanFormat.find("s16") != std::string::npos);
+                const SampleFmt tf0 = parseScanFormat(t0.scanFormat);
+                const SampleFmt tf1 = parseScanFormat(t1.scanFormat);
+                const bool fmtOkTx = tf0.valid && tf1.valid
+                                     && tf0.realBits == tf1.realBits && tf0.shift == tf1.shift;
                 const int nbChTx = (int) tx.channels.size();
                 txMaskWords_ = (nbChTx + 31) / 32;
                 if (fmtOkTx && txMaskWords_ > 0 && txMaskWords_ <= 8) {
+                    txFmt_ = tf0;
                     std::vector<uint32_t> tmask((size_t) txMaskWords_, 0);
                     tmask[(size_t) (txW0Ord_ / 32)] |= (1u << (txW0Ord_ % 32));
                     tmask[(size_t) (txW1Ord_ / 32)] |= (1u << (txW1Ord_ % 32));
@@ -1571,6 +1662,7 @@ private:
     int rxW1Ord_ = -1;
     int maskWords_ = 0;
     std::string maskHex_;
+    SampleFmt rxFmt_;
 
     int txIdx_ = -1;
     std::string txId_;
@@ -1578,9 +1670,10 @@ private:
     int txW1Ord_ = -1;
     int txMaskWords_ = 0;
     std::string txMaskHex_;
+    SampleFmt txFmt_;
     std::atomic<bool> txReady_{false};
 
-    AttrRef loFreq_, rxSampling_, rxBw_, rxGain_, gainMode_, rfPort_;
+    AttrRef loFreq_, rxSampling_, rxBw_, rxGain_, gainMode_, rfPort_, ensm_;
     AttrRef txLoFreq_, txAtten_, txBw_, txPort_;
 
     double rate_ = 2'000'000.0;
