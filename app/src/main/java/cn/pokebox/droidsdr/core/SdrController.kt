@@ -4328,8 +4328,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
             // 复用判定：句柄还开着、**同一台设备且同一节点**、且 native 侧的源一致。
             // 只比源类型不够——拔插后设备会换节点名，旧 fd 已失效，复用只会起流失败。
+            // 还要比 UsbDevice.deviceId：同一 USB 端口重新枚举时 deviceName 可能不变
+            // （例如又回到 /dev/bus/usb/001/002），但 deviceId 会变；旧句柄的 fd 已失效，
+            // 复用它会让 libusb 卡在 EBADF/EIO 重试循环里（界面停在“正在打开设备…”）。
             val sameDevice = openedDeviceKey != null && openedDeviceKey == chosen.key
-            val reuse = usbHandle != null && sameDevice && SdrNative.currentSource() == kind.id
+            val sameInstance = usbHandle?.device?.deviceId == usbDevice.deviceId
+            val reuse = usbHandle != null && sameDevice && sameInstance &&
+                SdrNative.currentSource() == kind.id
+            if (usbHandle != null && sameDevice && !sameInstance) {
+                Log.w("SdrController", "connect: USB 设备已重新枚举（deviceId " +
+                    "${usbHandle?.device?.deviceId} → ${usbDevice.deviceId}），放弃复用旧句柄")
+            }
             val handle: UsbAccess.Handle?
             if (reuse) {
                 handle = usbHandle
