@@ -137,6 +137,7 @@ import cn.pokebox.droidsdr.core.Kind
 import cn.pokebox.droidsdr.core.RecordingFiles
 import cn.pokebox.droidsdr.core.RecordStorage
 import cn.pokebox.droidsdr.core.SdrController
+import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.STEP_STEPS_HZ
 import cn.pokebox.droidsdr.core.SdrUiState
 import cn.pokebox.droidsdr.core.stepLabel
@@ -2039,7 +2040,7 @@ private fun IqDomain(
             // 直接不显示按钮，比显示一个灰按钮更省得用户去点它、猜为什么没反应。
             Text(
                 tr("{name} 仅接收：IQ 录制可用；", "name" to state.source.kind.displayName) +
-                    tr("重放需带发射链路的设备（HackRF）。"),
+                    tr("重放需带发射链路的设备（HackRF / PlutoSDR）。"),
                 style = t.hint,
                 color = c.textHint
             )
@@ -2100,6 +2101,7 @@ private fun ReplayBlock(
     val t = SdrTheme.type
     var expanded by rememberSaveable { mutableStateOf(false) }
     val tx = state.tx
+    val pluto = state.source.kind == SourceKind.PLUTOSDR
     val prepping = tx.prepProgress != null
     val playing = tx.playing
     // 外部文件 + 体积不小：先说清"要复制一份"，别让人以为点了没反应
@@ -2271,33 +2273,50 @@ private fun ReplayBlock(
                 // 增益与 AMP 放在发射按钮**之后**：发射是这一块的主操作，
                 // 选完文件就该能直接按；增益属于"发射前微调"，按需往下找。
                 Spacer(Modifier.height(8.dp))
-                ValueSlider(
-                    title = tr("TX 增益"),
-                    value = tx.vgaGainDb.toFloat(),
-                    range = 0f..47f,
-                    step = 1f,
-                    label = "${tx.vgaGainDb} dB",
-                    hint = null,
-                    onChange = { controller.setTxGain(it.roundToInt()) }
-                )
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { controller.setTxAmp(!tx.amp) }
-                ) {
-                    Switch(
-                        checked = tx.amp,
-                        onCheckedChange = null,
-                        colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                if (pluto) {
+                    // PlutoSDR：TX 衰减 0..89 dB（0 为最大输出），无 AMP 开关
+                    ValueSlider(
+                        title = tr("发射衰减"),
+                        value = tx.plutoAttenDb.toFloat(),
+                        range = 0f..89f,
+                        step = 1f,
+                        label = "${tx.plutoAttenDb} dB",
+                        hint = tr("0 为最大输出，增大即降低发射功率"),
+                        onChange = { controller.setTxPlutoAtten(it.roundToInt()) }
                     )
-                    Spacer(Modifier.width(10.dp))
-                    Text(tr("RF 功放（AMP）"), color = c.textPrimary, style = t.body)
+                } else {
+                    ValueSlider(
+                        title = tr("TX 增益"),
+                        value = tx.vgaGainDb.toFloat(),
+                        range = 0f..47f,
+                        step = 1f,
+                        label = "${tx.vgaGainDb} dB",
+                        hint = null,
+                        onChange = { controller.setTxGain(it.roundToInt()) }
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { controller.setTxAmp(!tx.amp) }
+                    ) {
+                        Switch(
+                            checked = tx.amp,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(checkedTrackColor = c.accentPrimary)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(tr("RF 功放（AMP）"), color = c.textPrimary, style = t.body)
+                    }
                 }
 
                 Text(
-                    tr("发射期间接收暂停；结束后恢复原参数"),
+                    if (state.source.kind.fullDuplexTx) {
+                        tr("全双工：发射期间接收继续；收发共用采样率与 USB 2.0 带宽")
+                    } else {
+                        tr("发射期间接收暂停；结束后恢复原参数")
+                    },
                     style = t.hint,
                     color = c.textHint
                 )
@@ -2400,7 +2419,7 @@ private fun estimateMbPerMinute(sampleRate: Int): Int =
 /**
  * 发射分区：常显层（按住说话 + 实时反馈）+ 折叠层（发射参数）。
  *
- * 按下即开始（半双工：接收会停），松开立刻停并发起恢复。
+ * 按下即开始（HackRF 半双工会停接收；PlutoSDR 全双工接收继续），松开立刻停并恢复。
  * 权限没给就先申请，拿到后**不自动开始**——得用户再按一次。
  *
  * 常显层只留每次发射都要碰的东西；音量/微调/增益/信道宽度/亚音/测试音折进
@@ -2413,6 +2432,8 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
     val ctx = LocalContext.current
     val on = state.tx.pttOn
     val connected = state.connection == ConnectionState.Connected
+    // HackRF 是 VGA 增益 + AMP；PlutoSDR 是单级发射衰减（0 最大输出）
+    val pluto = state.source.kind == SourceKind.PLUTOSDR
     // 折叠层里 NFM 专属项要判断模式，所以在这里取一次
     val vfoNow = state.selectedVfo
 
@@ -2552,14 +2573,19 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
         state.tx.testTone -> tr("测试音")
         state.tx.ctcssIdx > 0 -> tr("亚音 {tone}", "tone" to ctcssLabel(state.tx.ctcssIdx))
         state.tx.freqTrimHz != 0 -> tr("微调 {trim}", "trim" to trimLabel(state.tx.freqTrimHz))
-        state.tx.amp -> "AMP"
-        state.tx.vgaGainDb != 20 -> tr("增益 {gain} dB", "gain" to state.tx.vgaGainDb)
+        !pluto && state.tx.amp -> "AMP"
+        pluto && state.tx.plutoAttenDb != 10 ->
+            tr("衰减 {gain} dB", "gain" to state.tx.plutoAttenDb)
+        !pluto && state.tx.vgaGainDb != 20 ->
+            tr("增益 {gain} dB", "gain" to state.tx.vgaGainDb)
         else -> null
     }
     val txAlert = state.tx.testTone || state.tx.ctcssIdx > 0 || state.tx.freqTrimHz != 0
     val txActive = deviation != null && !txAlert
     val txSummary = if (deviation != null) {
         "$deviation · ${state.tx.levelPercent}%"
+    } else if (pluto) {
+        "${state.tx.levelPercent}% · " + tr("衰减 {gain} dB", "gain" to state.tx.plutoAttenDb)
     } else {
         "${state.tx.levelPercent}% · ${state.tx.vgaGainDb} dB"
     }
@@ -2592,21 +2618,33 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             modifier = Modifier.padding(vertical = 12.dp),
             color = c.borderSubtle
         )
-        ValueSlider(
-            title = tr("发射增益"),
-            value = state.tx.vgaGainDb.toFloat(),
-            range = 0f..47f,
-            step = 1f,
-            label = "${state.tx.vgaGainDb} dB",
-            hint = tr("有载波无声时：提升增益并启用 AMP（仅近距离测试）"),
-            onChange = { controller.setTxGain(it.roundToInt()) }
-        )
-        Spacer(Modifier.height(8.dp))
-        SmallChip(
-            "AMP +14 dB",
-            active = state.tx.amp,
-            onClick = { controller.setTxAmp(!state.tx.amp) }
-        )
+        if (pluto) {
+            ValueSlider(
+                title = tr("发射衰减"),
+                value = state.tx.plutoAttenDb.toFloat(),
+                range = 0f..89f,
+                step = 1f,
+                label = "${state.tx.plutoAttenDb} dB",
+                hint = tr("0 为最大输出；全双工发射不中断接收"),
+                onChange = { controller.setTxPlutoAtten(it.roundToInt()) }
+            )
+        } else {
+            ValueSlider(
+                title = tr("发射增益"),
+                value = state.tx.vgaGainDb.toFloat(),
+                range = 0f..47f,
+                step = 1f,
+                label = "${state.tx.vgaGainDb} dB",
+                hint = tr("有载波无声时：提升增益并启用 AMP（仅近距离测试）"),
+                onChange = { controller.setTxGain(it.roundToInt()) }
+            )
+            Spacer(Modifier.height(8.dp))
+            SmallChip(
+                "AMP +14 dB",
+                active = state.tx.amp,
+                onClick = { controller.setTxAmp(!state.tx.amp) }
+            )
+        }
 
         // ---- 频率微调（与音量/增益不同族：那两项是电平，这项是射频偏差）----
         // HackRF 用 25MHz 晶振，到 430MHz 有几 kHz 误差：广播 FM 不在乎，
@@ -2624,7 +2662,11 @@ private fun TxSectionVfo(state: SdrUiState, controller: SdrController) {
             // 读数必须逐档可见：50 Hz 一步，所以用 Hz 整数（+8 650 Hz）。
             // 格式化在 FreqFormat（纯函数，可单测），单位由这里拼。
             label = FreqFormat.trimLabelValue(state.tx.freqTrimHz) + " Hz",
-            hint = tr("HackRF 晶振误差在 430 MHz 约 ±8 kHz；发射前补偿"),
+            hint = if (pluto) {
+                tr("补晶振与温漂误差；发射前补偿")
+            } else {
+                tr("HackRF 晶振误差在 430 MHz 约 ±8 kHz；发射前补偿")
+            },
             onChange = { controller.setTxFreqTrim(it.roundToInt()) }
         )
 

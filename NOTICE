@@ -129,6 +129,24 @@ Source for the patched trees: the URLs above at the pinned revisions, plus
 the two patch files in this repository.
 
 
+PlutoSDR IIO-over-USB protocol (protocol reference only)
+-------------------------------------------------------
+The PlutoSDR source (`app/src/main/cpp/sdr_source_plutosdr.cpp`) is an
+independent implementation written for this project. It speaks the iiod
+text protocol over USB to the ADALM-PLUTO's IIO interface using libusb.
+The wire protocol (vendor control requests, iiod command syntax and the
+IIO context XML layout) was implemented with reference to:
+
+    libiio 0.25 / 0.26  https://github.com/analogdevicesinc/libiio
+    Copyright (C) 2014-2020 Analog Devices, Inc.
+    License: LGPL-2.1-or-later
+    (files consulted: usb.c, iiod-client.c, iiod/parser.y, iiod/ops.c)
+
+No libiio source code is linked, copied or redistributed in this project;
+only the protocol format and device attribute names were derived from it.
+PlutoSDR firmware: https://github.com/analogdevicesinc/plutosdr-fw
+
+
 Leaflet (web console map)
 -------------------------
 `app/src/main/assets/web/leaflet.js` and `leaflet.css` are Leaflet 1.9.4

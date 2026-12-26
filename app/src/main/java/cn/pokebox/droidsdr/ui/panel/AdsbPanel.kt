@@ -86,6 +86,7 @@ import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.ConnectionState
 import cn.pokebox.droidsdr.core.SdrController
 import cn.pokebox.droidsdr.core.SdrUiState
+import cn.pokebox.droidsdr.core.SourceKind
 import cn.pokebox.droidsdr.core.Units
 import cn.pokebox.droidsdr.ui.theme.NumericFontFamily
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
@@ -159,7 +160,7 @@ fun AdsbPanel(
                     text = if (adsb.enabled) {
                         tr("{n} 架 · {fps} 帧/秒 · 候选 {cand}/秒 · 有位置 {pos}", "n" to adsb.aircraft.size, "fps" to adsb.framesPerSec, "cand" to adsb.candidatesPerSec, "pos" to adsb.withPosition)
                     } else {
-                        tr("开启后切换至 1090 MHz · 2 MSPS")
+                        tr("开启后切换至 1090 MHz 并占用全带宽")
                     },
                     style = t.caption,
                     color = c.textHint,
@@ -182,11 +183,47 @@ fun AdsbPanel(
             )
         }
 
+        // 本振偏移：把零中频残余直流从信号中心挪开（本振 +500k 时信号落在瀑布左侧 500k）。
+        // 只挪本振、不改采样率（仍是 ADS-B 基准档）；信号本身仍在 1090 MHz，解码结果不变。
+        if (adsb.enabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    tr("本振偏移"),
+                    style = t.caption,
+                    color = c.textHint,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(c.bgSunken)
+                        .padding(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val step = SourceKind.ADSB_LO_OFFSET_HZ
+                    AdsbOffsetSegment("-500 kHz", state.adsbOffsetHz == -step) {
+                        controller.setAdsbOffsetHz(-step)
+                    }
+                    AdsbOffsetSegment(tr("居中"), state.adsbOffsetHz == 0) {
+                        controller.setAdsbOffsetHz(0)
+                    }
+                    AdsbOffsetSegment("+500 kHz", state.adsbOffsetHz == step) {
+                        controller.setAdsbOffsetHz(step)
+                    }
+                }
+            }
+        }
+
         // 采样率不对是"一条都解不出"最常见的原因，而且和信号弱的表现一模一样。
         // 不明确提示的话，用户会一直去调天线和增益。
         if (adsb.enabled && !adsb.stats.rateOk) {
             Text(
-                text = tr("采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。"),
+                text = tr("采样率低于 2 MSPS，解调器无法工作；请选择 2 MSPS 或更高档位。"),
                 style = t.caption,
                 color = c.warning,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
@@ -834,6 +871,27 @@ private fun UnitSegment(text: String, active: Boolean) {
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(if (active) c.accentPrimary else Color.Transparent)
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+    )
+}
+
+/**
+ * ADS-B 本振偏移的单个档位：与 [UnitSegment] 同样的胶囊分段，但可点击。
+ * 选中态用强调色实心填充，未选中保持底色；点击即触发 [onClick]（由控制器热切换）。
+ */
+@Composable
+private fun AdsbOffsetSegment(text: String, active: Boolean, onClick: () -> Unit) {
+    val c = SdrTheme.colors
+    Text(
+        text = text,
+        style = SdrTheme.type.hint,
+        color = if (active) c.textOnAccent else c.textSecondary,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (active) c.accentPrimary else Color.Transparent)
+            .clickable(onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 3.dp)
     )
 }

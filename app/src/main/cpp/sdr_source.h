@@ -1,13 +1,14 @@
 /**
  * 接收设备的统一接口。
  *
- * 三套硬件在 USB 层完全不相干：
+ * 四套硬件在 USB 层完全不相干：
  *   HackRF     —— libhackrf，收发半双工，2–20 MS/s
  *   RSP1 系列   —— MSi2500 + MSi001（libmirisdr），收only，1.3–15 MS/s
  *   RTL-SDR    —— RTL2832U + R820T/E4000（librtlsdr），收only，0.9–3.2 MS/s
+ *   PlutoSDR   —— ADALM-PLUTO（AD9363），libusb 直连 IIO-over-USB（iiod 文本协议），收only
  *
  * 但上层只关心这几件事：开设备、起停数据流、调频率/采样率/带宽、转增益旋钮。
- * 三条路径都在各自的回调里把样本转成 **8 bit 交错 IQ**（int8），
+ * 四条路径都在各自的回调里把样本转成 **8 bit 交错 IQ**（int8），
  * 直接喂给 sdr::Engine::onIq —— 引擎与解调链因此完全不感知硬件差异。
  */
 #pragma once
@@ -24,15 +25,51 @@ public:
     /** 与 Kotlin 侧 SourceKind.id 一致的标识。 */
     virtual const char* id() const = 0;
 
-    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false。 */
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false；Pluto 打开后按固件 TX 设备是否存在决定。 */
     virtual bool canTx() const = 0;
+
+    /**
+     * 发射能否与接收同时进行（全双工）。
+     *
+     * HackRF 半双工 false（发射前必须停接收）；PlutoSDR 1T1R 全双工 true，
+     * 收发共用采样时钟与 USB 2.0 带宽。
+     */
+    virtual bool fullDuplexTx() const { return false; }
+
+    /**
+     * 发射数据拉取回调：填充最多 frames 帧交错 int8 IQ（每帧 2 字节：I, Q）。
+     *
+     * 返回：
+     *   >0  实际填充帧数（不足 frames 的部分由源层补零）
+     *   =0  暂无数据（源层补零并计入欠载）
+     *   <0  发射结束（源层写完当前块后停流）
+     */
+    using TxPullFn = int (*)(void* ctx, int8_t* dst, int frames);
+
+    /**
+     * 启动拉流式发射（HackRF 不走这里，仍用 libhackrf 回调）。
+     *
+     * @param centerHz   TX LO 频率
+     * @param sampleRate 发射采样率（Pluto 与 RX 共用时钟；调用方需保证整机采样率已对齐）
+     * @param txGainDb   增益语义由源定义：Pluto 为衰减幅度 dB（0 最大输出，89 最小）
+     * @param amp        仅 HackRF 的 +14 dB 功放；Pluto 忽略
+     *
+     * @return false = 发射流打不开（设备无 TX 设备 / 无空闲 USB pipe / OPEN 失败）。
+     */
+    virtual bool txStart(double, int, int, bool, TxPullFn, void*) { return false; }
+
+    /** 停止发射流并回收发射线程（可重复调用）。 */
+    virtual void txStop() {}
+
+    /** 发射中实时改 TX 频率（PTT 微调滑块）。 */
+    virtual void txSetFreq(double) {}
 
     /* ---- 生命周期 ---- */
 
     /**
      * 用 Java 层打开的 USB fd 取设备。
      *
-     * Android 不允许 libusb 枚举 /dev/bus/usb，三条实现都靠
+     * Android 不允许 libusb 枚举 /dev/bus/usb，四条实现都靠
      * libusb_wrap_sys_device()（libhackrf 里是 hackrf_open_by_fd）绕过。
      */
     virtual bool openFd(int fd, int vid, int pid) = 0;
@@ -83,6 +120,15 @@ public:
     /** 模拟基带滤波器带宽。`0` = Auto（HackRF）；RSP1 走档位表；RTL-SDR 无此旋钮。 */
     virtual void setBasebandBw(int hz) = 0;
 
+    /**
+     * 设备实际可调谐的频率范围（Hz）。
+     *
+     * 只有能给出确切范围的源才返回 true：PlutoSDR 从 altvoltage0 的
+     * `frequency_available` 读取（AD9363 为 325–3800 MHz，固件改成 AD9364 后
+     * 为 70–6000 MHz）。返回 false 时上层按全局范围处理。
+     */
+    virtual bool freqRange(double&, double&) const { return false; }
+
     /* ---- 增益 ---- */
     //
     // 各硬件的增益结构完全不同，这里按硬件分组，没实现的保持空操作。
@@ -117,11 +163,20 @@ public:
 
     /** RTL-SDR：自动增益（R820T 内部 AGC）。 */
     virtual void setRtlGainAuto(bool) {}
+
+    /**
+     * PlutoSDR（AD9363）：RX 增益。
+     *
+     * @param db       manual 模式下的硬件增益，-10–71 dB（驱动按当前频段吸附到增益表档位）
+     * @param autoGain true = slow_attack（片内 AGC），false = manual
+     */
+    virtual void setPlutoGain(int, bool) {}
 };
 
 Source* createHackRf();
 Source* createRsp1();
 Source* createRtlSdr();
+Source* createPlutoSdr();
 
 /**
  * HackRF 的 device handle。

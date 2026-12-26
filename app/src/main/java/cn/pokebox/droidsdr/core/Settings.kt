@@ -55,6 +55,16 @@ class Settings(context: Context) {
         get() = sp.getBoolean("rtlGainAuto", true)
         set(v) = sp.edit().putBoolean("rtlGainAuto", v).apply()
 
+    /** PlutoSDR 手动硬件增益（dB，-10–71）。 */
+    var plutoGainDb: Int
+        get() = sp.getInt("plutoGainDb", 40).coerceIn(-10, 71)
+        set(v) = sp.edit().putInt("plutoGainDb", v.coerceIn(-10, 71)).apply()
+
+    /** PlutoSDR 自动增益（slow_attack）。 */
+    var plutoGainAuto: Boolean
+        get() = sp.getBoolean("plutoGainAuto", true)
+        set(v) = sp.edit().putBoolean("plutoGainAuto", v).apply()
+
     var lnaGain: Int
         get() = sp.getInt("lnaGain", 24)
         set(v) = sp.edit().putInt("lnaGain", v).apply()
@@ -85,6 +95,16 @@ class Settings(context: Context) {
     var iqCorrection: Boolean
         get() = sp.getBoolean("iqCorrection", false)
         set(v) = sp.edit().putBoolean("iqCorrection", v).apply()
+
+    /**
+     * ADS-B 本振偏移（Hz）：0 = 居中，±[SourceKind.ADSB_LO_OFFSET_HZ] = 挪开 500 kHz。
+     * 存储值只认这三档，其余一律回落居中。
+     */
+    var adsbLoOffsetHz: Int
+        get() = sp.getInt("adsbLoOffsetHz", 0).let {
+            if (it == SourceKind.ADSB_LO_OFFSET_HZ || it == -SourceKind.ADSB_LO_OFFSET_HZ) it else 0
+        }
+        set(v) = sp.edit().putInt("adsbLoOffsetHz", v).apply()
 
     var fftSize: Int
         // 默认 65536：4096 在 2 MS/s 下是 488 Hz/bin，窄带载波只有一两个像素宽。
@@ -212,6 +232,11 @@ class Settings(context: Context) {
     var txAmp: Boolean
         get() = sp.getBoolean("txAmp", false)
         set(v) = sp.edit().putBoolean("txAmp", v).apply()
+
+    /** PlutoSDR 发射衰减幅度（0–89 dB，0 为最大输出）。 */
+    var txPlutoAttenDb: Int
+        get() = sp.getInt("txPlutoAtten", 10).coerceIn(0, 89)
+        set(v) = sp.edit().putInt("txPlutoAtten", v.coerceIn(0, 89)).apply()
 
     /** 发射音量（AGC 目标电平，0~100）。 */
     var txLevelPercent: Int
@@ -476,8 +501,11 @@ class Settings(context: Context) {
         sp.putBoolean("rsp1MixRed", state.source.rsp1MixerReduced)
         sp.putInt("rtlGain", state.source.rtlTunerGainTenthDb)
         sp.putBoolean("rtlGainAuto", state.source.rtlGainAuto)
+        sp.putInt("plutoGainDb", state.source.plutoGainDb)
+        sp.putBoolean("plutoGainAuto", state.source.plutoGainAuto)
         sp.putInt("decimation", state.source.decimation)
         sp.putBoolean("iqCorrection", state.source.iqCorrection)
+        sp.putInt("adsbLoOffsetHz", state.adsbOffsetHz)
         sp.putInt("fftSize", state.display.fftSize)
         sp.putInt("fftRate", state.display.fftRateHz)
         sp.putInt("fftWindow", state.display.fftWindow)
@@ -510,6 +538,7 @@ class Settings(context: Context) {
         // 发射参数：对讲音量与频率微调是"调到能用"之后不想再调一遍的东西
         sp.putInt("txVgaGain", state.tx.vgaGainDb)
         sp.putBoolean("txAmp", state.tx.amp)
+        sp.putInt("txPlutoAtten", state.tx.plutoAttenDb)
         sp.putInt("txLevel", state.tx.levelPercent)
         sp.putInt("txFreqTrim", state.tx.freqTrimHz)
         sp.putInt("txNfmDev", state.tx.nfmDevHz)
@@ -552,10 +581,13 @@ class Settings(context: Context) {
                 rsp1MixerReduced = rsp1MixerReduced,
                 rtlTunerGainTenthDb = rtlTunerGainTenthDb,
                 rtlGainAuto = rtlGainAuto,
+                plutoGainDb = plutoGainDb,
+                plutoGainAuto = plutoGainAuto,
                 tuningOffsetHz = tuningOffsetHz,
                 decimation = decimation,
                 iqCorrection = iqCorrection
             ),
+            adsbOffsetHz = adsbLoOffsetHz,
             hwCenterHz = freq,
             view = ViewState(centerHz = freq, spanHz = sr.toLong()),
             display = DisplayConfig(
@@ -601,6 +633,7 @@ class Settings(context: Context) {
             tx = TxState(
                 vgaGainDb = txVgaGainDb,
                 amp = txAmp,
+                plutoAttenDb = txPlutoAttenDb,
                 levelPercent = txLevelPercent,
                 freqTrimHz = txFreqTrimHz,
                 nfmDevHz = txNfmDevHz,

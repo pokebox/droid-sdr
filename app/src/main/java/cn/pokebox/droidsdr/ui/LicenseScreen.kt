@@ -139,6 +139,10 @@ private val THIRD_PARTY: List<ThirdParty> get() = listOf(
         tr("RTL-SDR 驱动（含 rtlsdr_open_fd）"), DOC_GPL2
     ),
     ThirdParty(
+        "libiio", "LGPL-2.1-or-later",
+        tr("PlutoSDR 的 IIO-over-USB（iiod）协议参考；未链接、未复制其代码"), DOC_LGPL21
+    ),
+    ThirdParty(
         "Leaflet 1.9.4", "BSD-2-Clause",
         tr("内置网页控制台地图"), DOC_BSD2
     ),

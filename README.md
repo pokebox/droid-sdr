@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · [English](README.en.md)
 
-Android 平台的原生软件无线电客户端：通过 USB OTG 直接驱动 HackRF、RSP1 与 RTL-SDR，提供频谱瀑布、多通道解调、录音与回放发射、ADS-B、POCSAG、SSTV 解码，以及局域网网页控制。
+Android 平台的原生软件无线电客户端：通过 USB OTG 直接驱动 HackRF、RSP1、RTL-SDR 与 PlutoSDR，提供频谱瀑布、多通道解调、录音与回放发射、ADS-B、POCSAG、SSTV 解码，以及局域网网页控制。
 
 ![Platform](https://img.shields.io/badge/platform-Android%208.0%2B%20%7C%20arm64--v8a-lightgrey)
 ![Version](https://img.shields.io/badge/version-1.2.7%20(121)-blue)
@@ -22,13 +22,13 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 
 项目的灵感来自桌面端 SDR 软件 [SDR++](https://github.com/AlexandreRouma/SDRPlusPlus)，部分 DSP 与 RDS 实现派生自该项目（GPL-3.0），详见[致谢](#致谢)与 [NOTICE](NOTICE)。
 
-- **三种 USB 设备**：HackRF（收发半双工）、RSP1 / MSi2500（含国内复刻版）、RTL-SDR（RTL2832U + R820T / R828D / E4000）。
+- **四种 USB 设备**：HackRF（收发半双工）、RSP1 / MSi2500（含国内复刻版）、RTL-SDR（RTL2832U + R820T / R828D / E4000）、PlutoSDR（ADALM-PLUTO / AD9363，IIO-over-USB 直连，1T1R 全双工收发）。
 - **8 种解调模式**：NFM、WFM、AM、DSB、USB、LSB、CW、RAW；最多 50 路并行 VFO，各自拥有独立的频率、模式、带宽、静噪与音量。
 - **扩展解码**：ADS-B（1090 MHz 航空器报文与地图）、POCSAG 寻呼（含铁路列车接近预警解析）、SSTV（14 种模式收发）与区间扫描。
-- **录放与发射**：IQ 原始带宽录制、通道音频录制（WAV / OGG Opus）、调音台与混音内录；HackRF 支持按住说话、SSTV 电台发送与 IQ 文件回放发射。
+- **录放与发射**：IQ 原始带宽录制、通道音频录制（WAV / OGG Opus）、调音台与混音内录；HackRF 与 PlutoSDR 支持按住说话、SSTV 电台发送与 IQ 文件回放发射（HackRF 半双工，PlutoSDR 全双工）。
 - **远程控制**：单端口局域网网页控制（HTTP + WebSocket，端口 8090）与 rigctld 服务（端口 4532，供 [Look4Sat](https://github.com/rt-bishop/Look4Sat) 等卫星跟踪软件联动）。
 - **多国语言**：内置 14 种界面语言（简体中文、English、日本語、Deutsch、Español、Português、Русский、Français、한국어、Italiano、Polski、ไทย、Türkçe、Bahasa Indonesia），默认跟随系统语言，可在侧栏即时切换、不中断接收，详见[界面语言](#界面语言)。
-- **接收优先**：发射默认关闭，需开启总开关并确认应用内安全须知；仅带发射链路的 HackRF 显示发射入口。发射功能仅供测试和学习使用，且仅限已取得合法授权的频率与场景，详见[发射功能与免责声明](#发射功能与免责声明)。
+- **接收优先**：发射默认关闭，需开启总开关并确认应用内安全须知；仅带发射链路的 HackRF 与 PlutoSDR 显示发射入口。发射功能仅供测试和学习使用，且仅限已取得合法授权的频率与场景，详见[发射功能与免责声明](#发射功能与免责声明)。
 
 ## 下载与安装
 
@@ -71,13 +71,16 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 | HackRF | `1d50:*` | 2 / 4 / 5 / 8 / 10 / 16 / 20 MS/s | MAX2837 17 档 + Auto | LNA 0–40 dB（8 dB 步进）、VGA 0–62 dB（2 dB 步进）、AMP +14 dB、Bias Tee | 支持，半双工 |
 | RSP1 / MSi2500（含复刻版） | `1df7:*` | 1.536 / 2 / 2.4 / 3.2 / 4 / 6 / 8 / 10 MS/s | MSi001 8 档（200 kHz–8 MHz） | 基带 0–59 dB、LNA 衰减 −24 dB、混频器衰减 −19 dB | 仅接收，无 Bias Tee |
 | RTL-SDR（RTL2832U） | `0bda:2832` / `0bda:2838` | 1.024 / 1.2 / 1.536 / 2 / 2.048 / 2.4 / 3.2 MS/s | 无（由 tuner 与采样率决定） | tuner 0–49.6 dB（自动 / 手动，驱动吸附档位）、Bias Tee | 仅接收 |
+| PlutoSDR（ADALM-PLUTO） | `0456:b673` | 2.56 / 3.84 / 5.12 / 7.68 / 10.24 / 15.36 / 20.48 / 30.72 / 61.44 MS/s（61.44 MHz 整数分频，全部 AD9361 合法档） | AD9363 模拟低通 6 档（Auto / 1 / 2 / 4 / 8 / 16 MHz） | 手动硬件增益 −10–71 dB、slow_attack 自动增益 | 支持，全双工（TX 衰减 0–89 dB；收发共用采样率与 USB 2.0 带宽） |
 
 说明：
 
 - 仅支持 USB OTG 直连，不包含 rtl_tcp、SpyServer、SDR++ server、SoapySDR 等网络信号源。
 - RSP1 使用开源 [libmirisdr](https://github.com/f4exb/libmirisdr-4) 驱动而非 SDRplay 官方 API，因此兼容官方白名单之外的复刻版硬件；USB 传输 BULK 优先，单个 URB 为 128 KB。
+- PlutoSDR 不链接 libiio：native 侧用 libusb 直连设备的 IIO-over-USB 接口，实现 iiod 文本协议的最小收发子集（PRINT / READ / WRITE / OPEN / READBUF / WRITEBUF），启动时解析上下文 XML 定位 AD9361 PHY、cf-ad9361-lpc（RX）与 cf-ad9361-dds-core-lpc（TX）通道。RX 走 pipe 1、TX 走 pipe 2 并发工作，实现 1T1R 全双工：TX 使用独立 TX_LO，接收流不中断；AD9361 收发共用采样时钟，因此 PTT/SSTV 调制速率跟随当前接收采样率，IQ 回放若文件速率不同会临时统一切换再恢复。USB 仅为 2.0 高速且收发共享带宽。受 AD9361 时钟链约束只能使用 61.44 MHz 整数分频且 ADC 时钟不低于 25 MHz，合法档位 2.56–61.44 MS/s 全部列出，不设人为上限；能否跑满取决于主机 USB 控制器与设备端 iiod 的 READBUF 吞吐（本平板 65536 帧/块实测约 6.05 MS/s，32768 帧/块 5.51 MS/s，因此本机选 7.68 MS/s 及以上会因供数不足出现音频欠载卡顿；USB 2.0 理论上限约 10 MS/s ≈ 40 MB/s）。请求其它速率会被驱动拒绝（native 侧吸附到最近合法档）。全双工建议使用 2.56–3.84 MS/s 档。发射功率由衰减 0–89 dB 控制（0 为最大输出，默认 10 dB）。
+- PlutoSDR 的射频芯片是 **AD9363**（1T1R，原生 325–3800 MHz、20 MHz 带宽），不是 AD9361。native 侧打开设备时读取 `altvoltage0` / `altvoltage1` 的 `frequency_available`，把真实调谐范围上报给控制层；拖动、步进、直接输入以及连接时恢复的已保存通道频率都会夹在该范围内，避免越界写 RX_LO 返回 -EINVAL 后界面与硬件频率不一致（以设备上报为准，本机固件扩频后为 70–6000 MHz，实测 107.5 MHz FM 广播可正常接收）。若固件按 ADI 扩频方式改成 AD9364（U-Boot 执行 `fw_setenv attr_name compatible; fw_setenv attr_val ad9364; pluto_reboot reset`），同一逻辑会自动读到 70–6000 MHz 并放开 FM 广播等低频段；该修改依赖固件，不在本应用内自动执行。
 - 「断开设备」不释放 USB 句柄，仅重新停流；退出应用或切换设备时才真正关闭。应用运行期间该设备由 droidSDR 持有，其它 SDR 软件无法打开，详见 [docs/BUILD.md](docs/BUILD.md) 第 5.1 节。
-- 三种设备的采样率档位来自硬件能力表，界面与网页 `/api/state` 的 `source.caps` 使用同一份数据。
+- 四种设备的采样率档位来自硬件能力表，界面与网页 `/api/state` 的 `source.caps` 使用同一份数据。
 
 ## 解调模式
 
@@ -103,7 +106,9 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 
 ### ADS-B（1090 MHz）
 
-- 采样率必须为 2 MS/s，开启后占用全带宽并切至 1090 MHz，音频通道暂停。
+- 采样率必须不低于 2 MS/s，开启后占用全带宽并切至 1090 MHz，音频通道暂停（HackRF / RSP1 / RTL-SDR 用 2 MS/s，PlutoSDR 用 2.56 MS/s）。
+- 解调器按块扣除 I/Q 直流均值，消除零中频残余直流（本振泄漏 / ADC 失配）对 PPM 包络的高低电平差压缩。
+- 面板提供「本振偏移」三档（−500 kHz / 居中 / +500 kHz）：偏移时只把本振相对 1090 MHz 挪开 500 kHz，让直流偏置离开信号中心，信号在瀑布上反向偏移 500 kHz；采样率保持 ADS-B 基准档不变（2 MS/s，PlutoSDR 2.56 MS/s），不会为偏移升档。
 - 解调与解码派生自 [dump1090](https://github.com/antirez/dump1090)，处理 DF11 / 17 / 18 报文；支持 ICAO 地址、呼号、高度、位置（CPR 全局与局部解码）、地速、航迹、垂直速率、应答机编码与信号强度。
 - 目标列表显示航司、机型、注册号、类别、信号强度（逐帧平滑与峰值）与累计帧数；离线航司库与机型库随应用分发。
 - 飞机地图支持高德 3D（完整版）、OpenStreetMap 在线瓦片（无需 Key，离线自动回落自绘经纬网格）与纯离线经纬网格，地图界面顶栏底图下拉框可随时切换、航迹按高度渐变着色、三维垂距抽稀、天线覆盖范围图层、公制 / 英制切换、北向上 / 跟随手机切换。
@@ -135,7 +140,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - **IQ 录制与发射**：录制原始全带宽 IQ（1:1 无重采样，WAV 并附带记录频率的 sidecar）；文件支持改名、移动、分享与回收站撤销。HackRF 可按文件头参数原样回放发射，发射期间接收暂停，结束后恢复原参数。
 - **通道音频录制**：WAV（PCM16，可选采样率与单声道）或 OGG（Opus，48 kHz，需 Android 10+ 且本机具备 Opus 编码器）；支持忽略数字静音、多路并行录制与自定义保存目录（SAF）。设备被拔掉时录制自动收尾并提示「已自动保存」。
 - **按住说话（PTT）**：NFM / WFM / AM / DSB 模式可用；支持发射音量自动 AGC、NFM 频偏（2.5 / 4 / 5 kHz）、CTCSS 亚音、频率微调、增益 / AMP 调节与 1 kHz 测试音。
-- **发射总开关**：默认关闭，开启前须确认安全须知；PTT、SSTV 电台发送与 IQ 回放共用同一开关，RSP1 / RTL-SDR 不显示任何发射入口。
+- **发射总开关**：默认关闭，开启前须确认安全须知；PTT、SSTV 电台发送与 IQ 回放共用同一开关，RSP1 / RTL-SDR 不显示任何发射入口。PlutoSDR 为全双工：发射期间接收继续，界面按源显示"全双工/半双工"提示。
 - **书签与频道分组**：书签支持文件夹、名称与备注，应用时一并恢复模式与带宽；支持 JSON 导入导出，删除与移动提供 5 秒撤销。频道分组保存通道集合、可视范围与硬件中心，也可从当前可视范围建立临时组。
 - **网页控制**：HTTP API 与 WebSocket 同端口（8090）；内置控制台覆盖通道、设备、显示、录制、扫描、分组与飞机地图（Leaflet，可选高德或 OpenStreetMap 在线瓦片）；支持自定义前端目录与 `index.template.html` 模板导出；鉴权可选（HTTP Basic、`X-Api-Key: base64(user:pass)` 或 `?api_key=`）。服务开关持久化，重启应用自动恢复；明确禁止任何发射命令。
   脚本示例：`curl "http://<手机IP>:8090/api/cmd?action=setFreq&hz=145800000"`。
@@ -162,7 +167,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 > **警告**：无线电发射受法律严格管制。本应用的发射功能**仅供测试和学习使用**，且仅面向已取得合法授权的场景；未取得授权时请勿开启，不得用于实际通信、商业运营或任何违法活动。开启总开关前必须阅读应用内《无线电发射 · 安全须知》并滑到底部确认。
 
 - **功能定位**：发射功能仅供测试和学习使用，不构成实际通信工具，也不代表开发者认可任何具体发射用途。
-- **默认仅接收**：发射总开关默认关闭；仅带发射链路的 HackRF 显示发射入口，RSP1 / RTL-SDR 不提供发射。PTT、SSTV 电台发送与 IQ 回放共用同一总开关，关闭后立即停止任何发射。
+- **默认仅接收**：发射总开关默认关闭；仅带发射链路的 HackRF 与 PlutoSDR 显示发射入口，RSP1 / RTL-SDR 不提供发射。PTT、SSTV 电台发送与 IQ 回放共用同一总开关，关闭后立即停止任何发射。
 - **合法前提**：应依法取得无线电台执照与频率指配，使用取得型号核准的发射设备，不擅自改变核定的频率、功率、带宽与天线参数；使用业余频段时须持有相应操作证书并按规定发送呼号；仅在本人或权利人授权的范围内发射。
 - **禁止行为**：不得在航空、铁路、水上、公安、消防、应急、电力、广播、卫星、射电天文等专用频率发射或对其造成干扰；不得在机场、车站、港口、军事管理区等敏感区域周边发射；不得干扰、压制、冒充他人合法无线电业务，不得发射虚假呼号或用于违法内容。
 - **调试建议**：优先使用假负载或屏蔽箱；发现可能造成干扰时立即停止发射。
@@ -178,9 +183,9 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 ## 已知限制
 
 - 仅支持 Android 8.0+ 与 arm64-v8a；不提供桌面端、iOS 端或 32 位构建。
-- 仅支持 USB 直连 HackRF / RSP1 / RTL-SDR，不支持网络 SDR 协议，也不支持从 IQ 文件离线回放「接收」（仅支持 IQ 录制与发射回放）。
-- 发射仅 HackRF 支持且为半双工；RSP1 / RTL-SDR 仅接收。
-- ADS-B 需 2 MS/s 且独占全带宽，期间音频通道暂停；仅处理 DF11 / 17 / 18 报文。
+- 仅支持 USB 直连 HackRF / RSP1 / RTL-SDR / PlutoSDR，不支持网络 SDR 协议（含 Pluto 的 `ip:` 网络 IIO 接口），也不支持从 IQ 文件离线回放「接收」（仅支持 IQ 录制与发射回放）。
+- 发射支持 HackRF（半双工）与 PlutoSDR（1T1R 全双工，收发共用采样率与 USB 2.0 带宽）；RSP1 / RTL-SDR 仅接收。Pluto/NanoSDR 的发射需要固件带 `cf-ad9361-dds-core-lpc` 且 iiod 提供 3 条 USB pipe（默认 `--nb-pipes 3`，6 个 bulk 端点），否则仅接收可用。
+- ADS-B 独占全带宽，期间音频通道暂停；仅处理 DF11 / 17 / 18 报文。HackRF / RSP1 / RTL-SDR 使用 2 MS/s；PlutoSDR 的时钟链无法生成精确 2 MS/s，改用 2.56 MS/s 并由 native 解调器按 0.5 µs 符号中心插值采样（不依赖整数抽取）。解调器对每块 IQ 扣除直流均值；ADS-B 面板可再叠加本振偏移 ±500 kHz（只挪本振，采样率不变），用于让零中频残余直流离开信号中心。
 - 不含 DVB、DMR、P25、D-STAR 等数字电视与数字语音解码，也不支持 FLEX 寻呼。
 - 高德底图需自备 Key（仅完整版提供）；OpenStreetMap 底图无需 Key，但需要联网，已加载瓦片缓存在应用缓存目录，无网络时显示黑底经纬网格；经纬网格底图纯离线可用。
 - 应用运行期间持有已连接设备的 USB 句柄，「断开设备」不会释放；退出应用或切换设备后才释放，期间其它 SDR 软件无法占用该设备。
@@ -212,6 +217,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 | libusb 1.0.27 | `app/src/main/jniLibs/arm64-v8a/libusb-1.0.so` | LGPL-2.1-or-later |
 | libmirisdr-4 | `libmirisdr.so`、`tools/patches/libmirisdr-open-fd.patch` | GPL-2.0-or-later；增加 `mirisdr_open_fd()` |
 | rtl-sdr 2.0.2 | `librtlsdr.so`、`tools/patches/librtlsdr-open-fd.patch` | GPL-2.0-or-later；增加 `rtlsdr_open_fd()` |
+| libiio（协议参考） | `app/src/main/cpp/sdr_source_plutosdr.cpp` | LGPL-2.1-or-later；IIO-over-USB（iiod）命令格式参考 libiio 0.25/0.26 的 `usb.c`、`iiod-client.c` 与 `iiod/parser.y`，未链接、未复制其代码 |
 | Leaflet 1.9.4 | `app/src/main/assets/web/` | BSD-2-Clause；内置网页地图 |
 | OpenStreetMap 瓦片数据 | 运行时按需加载 `tile.openstreetmap.org`（完整版与开源版的 OSM 底图） | 地图数据 © OpenStreetMap contributors，ODbL 1.0；遵循 OSM 瓦片使用政策，不随 APK 分发 |
 | SSTV 模式参数与解调架构参考 | `app/src/main/java/cn/pokebox/droidsdr/core/sstv/` | 参考 J. L. Barber、SSTVEncoder2（Apache-2.0）、robot36（0BSD），未复制其代码 |
@@ -224,6 +230,7 @@ droidSDR 以 GNU General Public License v3.0（GPL-3.0）发布，完整条款�
 
 - [dump1090](https://github.com/antirez/dump1090)（Salvatore Sanfilippo）：ADS-B 解调与解码基础。
 - [AlexandreRouma/hackrf](https://github.com/AlexandreRouma/hackrf)、[libusb](https://github.com/libusb/libusb)、[f4exb/libmirisdr-4](https://github.com/f4exb/libmirisdr-4)、[osmocom/rtl-sdr](https://gitea.osmocom.org/sdr/rtl-sdr)：USB 设备驱动。
+- [libiio](https://github.com/analogdevicesinc/libiio)、[plutosdr-fw](https://github.com/analogdevicesinc/plutosdr-fw)：PlutoSDR 的 IIO-over-USB（iiod）协议与固件参考。
 - [Olga Miller（SSTVEncoder2）](https://github.com/olgamiller/SSTVEncoder2)、[Ahmet Inan（robot36）](https://github.com/xdsopl/robot36)、[J. L. Barber](http://www.barberdsp.com/downloads/Dayton%20Paper.pdf)：SSTV 模式参数与实现参考。
 - [Leaflet](https://leafletjs.com)：网页地图渲染。
 - [OpenStreetMap](https://www.openstreetmap.org/copyright)：ADS-B 地图的 OSM 底图与内置网页地图的免费瓦片数据（© OpenStreetMap contributors，ODbL）。

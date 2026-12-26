@@ -492,7 +492,8 @@ function renderBaseband(s){
   if (rebuilt || document.activeElement !== sel) sel.value = s.source.basebandBwHz;
 }
 
-// 增益链结构三套：HackRF 是 LNA/VGA/AMP，RSP1 是基带 + 两级衰减，RTL 是 AGC + tuner。
+// 增益链结构四套：HackRF 是 LNA/VGA/AMP，RSP1 是基带 + 两级衰减，RTL 是 AGC + tuner，
+// PlutoSDR 是 slow_attack 开关 + 单级硬件增益。
 function gainMarkup(kind){
   const slider = (label, id, min, max, step) =>
     `<div class="row" style="margin:6px 0"><label style="min-width:56px">${label}</label>
@@ -509,6 +510,8 @@ function gainMarkup(kind){
     return slider('基带', 'gBase', 0, 59, 1)
       + check('LNA 衰减', 'gLnaRed', '-24 dB')
       + check('混频衰减', 'gMixRed', '-19 dB');
+  if (kind === 'pluto')
+    return check('AGC', 'gPlutoAuto', 'slow_attack 片内自动增益') + slider('增益', 'gPluto', -10, 71, 1);
   return check('AGC', 'gAuto', 'R820T 内置自动增益') + slider('tuner', 'gTuner', 0, 49.6, 0.1);
 }
 
@@ -521,6 +524,10 @@ function bindGain(kind){
     $('#gBase').addEventListener('change', e => cmd('setRsp1Gain', {db: Number(e.target.value)}));
     $('#gLnaRed').addEventListener('change', e => cmd('setRsp1Gain', {lnaReduced: e.target.checked}));
     $('#gMixRed').addEventListener('change', e => cmd('setRsp1Gain', {mixerReduced: e.target.checked}));
+  } else if (kind === 'pluto'){
+    $('#gPlutoAuto').addEventListener('change', e => cmd('setPlutoGainAuto', {on: e.target.checked}));
+    // 自动增益下滑块禁用；接口侧 setPlutoGain 同样会把 AGC 置为手动
+    $('#gPluto').addEventListener('change', e => cmd('setPlutoGain', {db: Math.round(Number(e.target.value))}));
   } else {
     $('#gAuto').addEventListener('change', e => cmd('setRtlGainAuto', {on: e.target.checked}));
     // 滑块给的是 dB（一位小数），接口收的是 0.1 dB
@@ -545,6 +552,10 @@ function renderGains(s){
     setVal($('#gBase'), src.rsp1BasebandGainDb); setText($('#gBaseVal'), src.rsp1BasebandGainDb + ' dB');
     setChk($('#gLnaRed'), src.rsp1LnaReduced);
     setChk($('#gMixRed'), src.rsp1MixerReduced);
+  } else if (kind === 'pluto'){
+    setChk($('#gPlutoAuto'), src.plutoGainAuto);
+    setVal($('#gPluto'), src.plutoGainDb); setText($('#gPlutoVal'), src.plutoGainDb + ' dB');
+    $('#gPluto').disabled = !!src.plutoGainAuto;
   } else {
     setChk($('#gAuto'), src.rtlGainAuto);
     const db = src.rtlTunerGainTenthDb / 10;

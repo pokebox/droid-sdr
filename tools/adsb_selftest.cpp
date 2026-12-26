@@ -14,6 +14,7 @@
  *   - 弱信号（SNR 约 10 dB）
  *   - PPM 整体反相（极性自适应）
  *   - 连续多条报文不串包、不重复输出
+ *   - 直流偏置（零中频残余 DC）与载波偏移（本振偏离 1090 MHz 时的基带落点）
  */
 #include "adsb_demod.h"
 
@@ -85,10 +86,13 @@ struct Burst {
  * @param phase     采样相位（单位：样本）。真实硬件的取样点不会正好落在脉冲中心，
  *                  这个参数把整条时间轴平移半个样本，验证判决对相位不敏感。
  * @param jitter    样本幅度抖动（相对值），模拟 AGC 波动与量化噪声
+ * @param dcI/dcQ   叠加的恒定直流偏置（零中频接收机的残余本振泄漏）
+ * @param carrierHz 基带载波频率（本振偏离 1090 MHz 时信号在基带中的落点）；0 = 正好在基带中心
  */
 std::vector<float> modulate(const std::vector<std::vector<uint8_t>>& messages,
                             double sr, float noiseAmp, bool invert, double gapUs,
-                            double phase = 0.0, float jitter = 0.0f) {
+                            double phase = 0.0, float jitter = 0.0f,
+                            float dcI = 0.0f, float dcQ = 0.0f, double carrierHz = 0.0) {
     std::vector<Burst> bursts;
     double t = 100.0;   // 前面留 100 µs 纯噪声，模拟"扫描起点不是报文边界"
     for (const auto& m : messages) {
@@ -138,10 +142,18 @@ std::vector<float> modulate(const std::vector<std::vector<uint8_t>>& messages,
         if (invert) { v = -v; }
         float re = v;
         float im = 0.0f;
+        if (carrierHz != 0.0) {
+            static const double kTwoPi = 6.283185307179586;
+            const double ang = kTwoPi * carrierHz * ((double)i / sr);
+            re = (float)((double)v * std::cos(ang));
+            im = (float)((double)v * std::sin(ang));
+        }
         if (noiseAmp > 0) {
             re += nd(rng);
             im += nd(rng);
         }
+        re += dcI;
+        im += dcQ;
         iq[2 * i] = re;
         iq[2 * i + 1] = im;
     }
@@ -227,12 +239,7 @@ void testCrc() {
     CHECK(sdr::AdsbDemod::checksum(m.data(), (int)m.size() * 8) != 0, "单比特错误未被检出");
 }
 
-void testOneRate(double sr, float noise, bool invert, double phase = 0.0, float jitter = 0.0f) {
-    std::printf("[2] %.1f MSPS  noise=%.3f  invert=%d  phase=%.1f  jitter=%.2f\n",
-                sr / 1e6, noise, (int)invert, phase, jitter);
-
-    std::vector<std::vector<uint8_t>> msgs;
-    std::vector<std::string> expect;
+void realMessages(std::vector<std::vector<uint8_t>>& msgs, std::vector<std::string>& expect) {
     for (const char* h : kReal) {
         std::vector<uint8_t> m;
         fromHex(h, m);
@@ -254,6 +261,15 @@ void testOneRate(double sr, float noise, bool invert, double phase = 0.0, float 
         msgs.push_back(m);
         expect.push_back(h);
     }
+}
+
+void testOneRate(double sr, float noise, bool invert, double phase = 0.0, float jitter = 0.0f) {
+    std::printf("[2] %.1f MSPS  noise=%.3f  invert=%d  phase=%.1f  jitter=%.2f\n",
+                sr / 1e6, noise, (int)invert, phase, jitter);
+
+    std::vector<std::vector<uint8_t>> msgs;
+    std::vector<std::string> expect;
+    realMessages(msgs, expect);
 
     const auto iq = modulate(msgs, sr, noise, invert, 400.0, phase, jitter);
     const auto got = run(iq, sr);
@@ -273,6 +289,51 @@ void testOneRate(double sr, float noise, bool invert, double phase = 0.0, float 
         }
     }
     std::printf("    解出 %zu 条 / 期望 %zu 条\n", got.size(), expect.size());
+}
+
+/**
+ * 直流偏置与载波偏移。
+ *
+ * 零中频接收机在基带 0 Hz 留有残余直流（本振泄漏、ADC 失配），它会抬高低电平、
+ * 压缩 PPM 两个半比特的落差。硬件侧可以把本振挪开 500 kHz 让直流偏置不再压在
+ * 信号中心（PlutoSDR 等能提供 ≥3.5 MS/s 的源），解调器自身则按块扣除 I/Q 均值。
+ * 这里同时验证两种措施：直流偏置下仍能解出，且基带载波不在 0 Hz（落在 ±500 kHz）
+ * 且采样率不是 2 MSPS 时也照样解出。
+ */
+void testDcAndCarrierOffset() {
+    std::vector<std::vector<uint8_t>> msgs;
+    std::vector<std::string> expect;
+    realMessages(msgs, expect);
+
+    struct Case {
+        const char* name;
+        double sr;
+        float dcI, dcQ;
+        double carrierHz;
+        float noise;
+    };
+    const Case cases[] = {
+        {"2.0 MSPS 直流偏置 (+0.35,-0.25)",       2.0e6,  0.35f, -0.25f,      0.0, 0.0f},
+        {"2.0 MSPS 直流偏置 (-0.20,+0.15) + 弱噪声", 2.0e6, -0.20f, 0.15f,     0.0, 0.03f},
+        {"2.56 MSPS 直流偏置 (+0.10,+0.10)",      2.56e6,  0.10f,  0.10f,      0.0, 0.0f},
+        {"3.84 MSPS 载波 +500 kHz + 直流偏置",    3.84e6,  0.20f,  0.15f,  5.0e5, 0.0f},
+        {"3.84 MSPS 载波 -500 kHz + 直流偏置",    3.84e6, -0.15f,  0.20f, -5.0e5, 0.0f},
+    };
+    for (const auto& c : cases) {
+        std::printf("[5] %s\n", c.name);
+        const auto iq = modulate(msgs, c.sr, c.noise, false, 400.0, 0.0, 0.0f,
+                                 c.dcI, c.dcQ, c.carrierHz);
+        const auto got = run(iq, c.sr);
+        CHECK(!got.empty(), "一条报文都没解出来");
+        for (const auto& e : expect) {
+            bool found = false;
+            for (const auto& g : got) {
+                if (g == e) { found = true; break; }
+            }
+            CHECK(found, "未解出 %s", e.c_str());
+        }
+        std::printf("    解出 %zu 条 / 期望 %zu 条\n", got.size(), expect.size());
+    }
 }
 
 }  // namespace
@@ -351,6 +412,7 @@ int main(int argc, char** argv) {
     testOneRate(2.0e6, 0.02f, false, 0.5, 0.10f);
 
     testErrorCorrection();
+    testDcAndCarrierOffset();
     testPerformance();
 
     std::printf("=== %s（%d 项失败）===\n", g_failures == 0 ? "通过" : "失败", g_failures);

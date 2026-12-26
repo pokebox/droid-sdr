@@ -58,6 +58,8 @@ internal object EnglishStrings {
         "ADS-B 占用 1089–1091 MHz 全带宽，音频通道已暂停" to "ADS-B occupies the full 1089–1091 MHz bandwidth; audio channels paused",
         "ADS-B 开 / 停" to "ADS-B on / off",
         "ADS-B 未启用" to "ADS-B off",
+        "本振偏移" to "LO offset",
+        "居中" to "Center",
         "ADS-B 模式下不可用（整段带宽归解码器）" to "Unavailable in ADS-B mode (full bandwidth used by decoder)",
         "ADS-B 解码中 · 1090 MHz" to "ADS-B decoding · 1090 MHz",
         "ADS-B 解调与解码派生（adsb_demod.cpp、AdsbDecoder.kt）" to "ADS-B demodulation and decoding derived from dump1090 (adsb_demod.cpp, AdsbDecoder.kt)",
@@ -417,6 +419,7 @@ internal object EnglishStrings {
         "开启 ADS-B 解码" to "Enable ADS-B decoding",
         "开启位置跟踪" to "Enable location tracking",
         "开启后切换至 1090 MHz · 2 MSPS" to "Switches to 1090 MHz · 2 MSPS when enabled",
+        "开启后切换至 1090 MHz 并占用全带宽" to "Switches to 1090 MHz and takes the full bandwidth when enabled",
         "开启后本机可以向外发射无线电信号。发射功能仅供测试和学习使用，请逐条读完再决定。" to "Enabling allows this device to radiate radio signals. The transmit feature is for testing and learning only; read every clause before deciding.",
         "开启后用浏览器控制全部功能，重启应用会自动恢复" to "Enable to control all features from a browser; resumes automatically after restart",
         "开启：低频衰减" to "On: low-frequency cutoff",
@@ -906,6 +909,7 @@ internal object EnglishStrings {
         "采样率 {rate} 超出 {max} 带宽：两侧各约 {edge} MHz 为滤波器滚降" to "Sample rate {rate} exceeds {max} bandwidth: ~{edge} MHz at each edge is filter roll-off",
         "采样率 · 固定 48k" to "Sample rate · fixed 48k",
         "采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。" to "Sample rate is not 2 MSPS; demodulator unavailable. Set it to 2 MSPS.",
+        "采样率低于 2 MSPS，解调器无法工作；请选择 2 MSPS 或更高档位。" to "Sample rate is below 2 MSPS; the demodulator cannot work. Choose 2 MSPS or higher.",
         "释放时间" to "Release time",
         "里尔喷气" to "Learjet",
         "重命名" to "Rename",
@@ -974,6 +978,23 @@ internal object EnglishStrings {
         "底图" to "Basemap",
         "高德地图" to "AMap",
         "经纬网格" to "Lat/Lon grid",
+        // PlutoSDR
+        "AD9363 模拟低通；自动档跟随采样率。" to "AD9363 analog low-pass; Auto follows the sample rate.",
+        "自动增益（slow_attack）" to "Auto gain (slow_attack)",
+        "AD9363 片内 AGC；强信号过载时切手动" to "AD9363 on-chip AGC; switch to manual when strong signals overload",
+        "硬件增益" to "Hardware gain",
+        "-10–71 dB；AD9363 RX 硬件增益" to "-10–71 dB; AD9363 RX hardware gain",
+        "未检测到设备。支持 HackRF、RSP1（含复刻版）、RTL-SDR、PlutoSDR；" to "No device detected. Supports HackRF, RSP1 (including clones), RTL-SDR, PlutoSDR;",
+        "PlutoSDR 的 IIO-over-USB（iiod）协议参考；未链接、未复制其代码" to "IIO-over-USB (iiod) protocol reference for PlutoSDR; no code linked or copied",
+        // PlutoSDR 全双工发射
+        "全双工：发射期间接收继续" to "Full-duplex: RX continues while transmitting",
+        "全双工：发射期间接收继续；收发共用采样率与 USB 2.0 带宽" to "Full-duplex: RX continues while transmitting; RX/TX share the sample rate and USB 2.0 bandwidth",
+        "发射衰减" to "TX attenuation",
+        "0 为最大输出，增大即降低发射功率" to "0 = maximum output; higher values reduce TX power",
+        "0 为最大输出；全双工发射不中断接收" to "0 = maximum output; full-duplex TX keeps RX running",
+        "衰减 {gain} dB" to "Attenuation {gain} dB",
+        "补晶振与温漂误差；发射前补偿" to "Compensate crystal and thermal drift before transmitting",
+        "重放需带发射链路的设备（HackRF / PlutoSDR）。" to "Replay requires a device with a transmit chain (HackRF / PlutoSDR).",
     )
 
     val en: Map<String, String> = buildMap(936) {

@@ -2774,9 +2774,9 @@ void Engine::AdsbIq::onIq(const float (*iq)[2], int count) {
     // 有候选但 decoded 为 0 才是解调/校验的问题。现场排查只能靠这一行。
     if ((++ticks % 600) == 0) {
         const auto s = e._impl->adsb.stats();
-        LOGI("adsb: cand=%llu dec=%llu phase=%llu noise=%.1fdB peak=%.1fdB",
+        LOGI("adsb: cand=%llu dec=%llu phase=%llu noise=%.1fdB peak=%.1fdB dc=%.4f",
              (unsigned long long)s.candidates, (unsigned long long)s.decoded,
-             (unsigned long long)s.phaseFixed, s.noiseDb, s.peakDb);
+             (unsigned long long)s.phaseFixed, s.noiseDb, s.peakDb, (double)s.dcMag);
     }
 }
 

@@ -1045,7 +1045,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val target = clampHz(
             if (snap) snapToStep(hz, vfo.stepHz) else hz,
-            MIN_FREQ_HZ, MAX_FREQ_HZ
+            freqMinHz, freqMaxHz
         )
         if (target == vfo.freqHz) return
 
@@ -1086,7 +1086,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.adsbMode) return false
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return false
-        val target = clampHz(hz, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val target = clampHz(hz, freqMinHz, freqMaxHz)
         if (target == vfo.freqHz) return true
 
         val placed = if (st.tuningMode == TuningMode.CENTER) {
@@ -1176,7 +1176,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // ② 低于硬件带宽下沿：视图贴右，VFO 放在左侧留 margin
         if (lo < bottom) {
             val newCenter = target - (half - bw / 2 - margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             val vc = clampView(hw + (half - viewHalf), hw)
             return Placement(hw.toLong(), vc.toLong())
         }
@@ -1184,7 +1184,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // ③ 高于硬件带宽上沿：视图贴左，VFO 放在右侧留 margin
         if (hi > top) {
             val newCenter = target - (bw / 2 - half + margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             val vc = clampView(hw + (viewHalf - half), hw)
             return Placement(hw.toLong(), vc.toLong())
         }
@@ -1195,14 +1195,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val c = hi + viewHalf - margin
             if (c - viewHalf > bottom) return Placement(hw.toLong(), clampView(c, hw).toLong())
             val newCenter = target - (half - bw / 2 - margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             return Placement(hw.toLong(), clampView(hw + (half - viewHalf), hw).toLong())
         } else {
             // ⑤ 向右出视图：让通带下沿可见并留 margin
             val c = lo - viewHalf + margin
             if (c + viewHalf < top) return Placement(hw.toLong(), clampView(c, hw).toLong())
             val newCenter = target - (bw / 2 - half + margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             return Placement(hw.toLong(), clampView(hw + (viewHalf - half), hw).toLong())
         }
     }
@@ -1213,8 +1213,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val viewHalf = st.view.spanHz / 2.0
         val hw = clampHz(
             target,
-            (MIN_FREQ_HZ + half).toLong(),
-            (MAX_FREQ_HZ - half).toLong()
+            (freqMinHz + half).toLong(),
+            (freqMaxHz - half).toLong()
         )
         val room = half - viewHalf
         val vc = if (room <= 0) hw else clampHz(target, (hw - room).toLong(), (hw + room).toLong())
@@ -1331,7 +1331,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             pushCenter(hwCenter)
         }
         // 贴着 1 MHz 下限往左推时，硬件中心也可能被拖出设备范围
-        hwCenter = clampHz(hwCenter, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        hwCenter = clampHz(hwCenter, freqMinHz, freqMaxHz)
         _uiState.value = st.copy(
             hwCenterHz = hwCenter,
             view = st.view.copy(centerHz = clampViewCenter(viewCenter, st.view.spanHz))
@@ -1426,7 +1426,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // 兜底夹紧：ADS-B 模式下硬件中心只有一个合法值 1090 MHz。
         // 任何漏网的调谐路径都会在这里被拽回去 —— 否则解调器拿到的不是 1090 附近的 IQ，
         // 现象就是"飞机突然一架都没有了"，而且从界面上完全看不出是频率被动过。
-        pendingCenter = if (_uiState.value.adsbMode) ADSB_FREQ_HZ else hz
+        pendingCenter = if (_uiState.value.adsbMode) {
+            adsbLoHz(_uiState.value.adsbOffsetHz)
+        } else {
+            hz
+        }
         if (tuneJob?.isActive == true) return
         tuneJob = viewModelScope.launch(Dispatchers.IO) {
             while (pendingCenter > 0L) {
@@ -1612,8 +1616,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val midpoint = if (hi - lo <= (sr * 0.9).toLong()) (lo + hi) / 2 else sel.freqHz
         val center = clampHz(
             restoredHwCenter(savedHwCenterHz, vfos.map { it.freqHz }, st.effectiveSampleRateHz, midpoint),
-            MIN_FREQ_HZ,
-            MAX_FREQ_HZ
+            freqMinHz,
+            freqMaxHz
         )
 
         // 4) 视图：跨度能还原就还原（夹到本机有效采样率内），中心夹进可显示范围
@@ -1741,7 +1745,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val slot = (0 until MAX_VFOS).firstOrNull { s -> st.vfos.none { it.slot == s } } ?: st.vfos.size
         val base = st.selectedVfo?.freqHz ?: st.view.centerHz
         // 新 VFO 放在选中 VFO 右侧 50kHz，避免与已有通道重叠
-        val freq = clampHz(base + 50_000, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val freq = clampHz(base + 50_000, freqMinHz, freqMaxHz)
         // 落点就按频段表定制式：在调频广播段里新建一路却给 NFM，第一耳朵只有噪声
         val mode = (if (st.autoBandPlan) BandPlan.modeFor(freq) else null) ?: DemodMode.NFM
         val id = if (SdrNative.available) {
@@ -2459,12 +2463,15 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val ok = runCatching {
             // 频偏档位只对 NFM 生效：WFM 必须保持 75k，传 2500 过去整条广播就废了
             val dev = if (vfo.mode == DemodMode.NFM) st.tx.nfmDevHz else 0
+            // 第三个参数（native 的 vgaGain 槽位）按源解释：HackRF = TX VGA dB；
+            // PlutoSDR = 发射衰减幅度 dB（0 最大输出）。amp 仅 HackRF 有。
+            val pluto = st.source.kind == SourceKind.PLUTOSDR
             // 频率微调只作用于对讲：IQ 回放必须严格按文件头里的中心频率发
             SdrNative.pttStart(
                 modeId,
                 vfo.freqHz,
-                st.tx.vgaGainDb,
-                st.tx.amp,
+                if (pluto) st.tx.plutoAttenDb else st.tx.vgaGainDb,
+                if (pluto) false else st.tx.amp,
                 st.tx.levelPercent,
                 dev,
                 st.tx.ctcssIdx,
@@ -2561,6 +2568,12 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** PlutoSDR 发射衰减幅度（0–89 dB，0 为最大输出）。 */
+    fun setTxPlutoAtten(db: Int) {
+        _uiState.value = _uiState.value.copy(tx = _uiState.value.tx.copy(plutoAttenDb = db.coerceIn(0, 89)))
+        persist()
+    }
+
     /**
      * 发射音量（0~100）：AGC 的目标电平。
      *
@@ -2630,7 +2643,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      *
      * 频率/采样率**一律用录制时的**（采样率 native 从 WAV 头读，频率从这里传），
      * 跟当前瀑布图看哪个频段无关——否则等于把录在 433 的波形从 100 发出去，必然不对。
-     * 发射期间接收会停（半双工），结束后按原参数恢复，不影响接收侧设置。
+     * HackRF 发射期间接收会停（半双工），结束后按原参数恢复；
+     * PlutoSDR 全双工，接收继续运行（收发共用采样率，文件速率不同时会临时切换）。
      *
      * 路径优先用 [TxState.selectedPath]（外部文件复制出来的缓存副本），
      * 没有才回落到录制目录里的同名文件。
@@ -2663,12 +2677,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val path = st.tx.selectedPath ?: File(txDir(), name).absolutePath
+        val pluto = st.source.kind == SourceKind.PLUTOSDR
         val ok = runCatching {
             SdrNative.txPlay(
                 path,
                 freq,
-                st.tx.vgaGainDb,
-                st.tx.amp
+                if (pluto) st.tx.plutoAttenDb else st.tx.vgaGainDb,
+                if (pluto) false else st.tx.amp
             )
         }.getOrDefault(false)
         _uiState.value = _uiState.value.copy(
@@ -3333,8 +3348,13 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 DemodMode.AM, DemodMode.DSB -> 2
                 else -> null
             }
-            override fun txGain(): Int = _uiState.value.tx.vgaGainDb
-            override fun txAmp(): Boolean = _uiState.value.tx.amp
+            override fun txGain(): Int = if (_uiState.value.source.kind == SourceKind.PLUTOSDR) {
+                _uiState.value.tx.plutoAttenDb
+            } else {
+                _uiState.value.tx.vgaGainDb
+            }
+            override fun txAmp(): Boolean =
+                _uiState.value.source.kind != SourceKind.PLUTOSDR && _uiState.value.tx.amp
             override fun txDevHz(): Int = _uiState.value.tx.nfmDevHz
             override fun txTrimHz(): Int = _uiState.value.tx.freqTrimHz
             override fun connected(): Boolean = _uiState.value.connection == ConnectionState.Connected
@@ -3373,14 +3393,72 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private var rfBeforeAdsb: Triple<SourceConfig, Long, ViewState>? = null
 
     /**
+     * ADS-B 本振偏移归一化：只认 0 / ±[SourceKind.ADSB_LO_OFFSET_HZ]，其余一律回落居中。
+     * 偏移只挪本振、不改采样率，所有信号源都可以用。
+     */
+    private fun normalizeAdsbOffset(hz: Int): Int {
+        val ok = hz == 0 || hz == SourceKind.ADSB_LO_OFFSET_HZ || hz == -SourceKind.ADSB_LO_OFFSET_HZ
+        return if (ok) hz else 0
+    }
+
+    /** ADS-B 模式下硬件实际调到的本振：1090 MHz + 本振偏移；信号落在基带的 −偏移 处。 */
+    private fun adsbLoHz(offsetHz: Int): Long = ADSB_FREQ_HZ + offsetHz
+
+    /** 下发 ADS-B 增益预设（调用方必须在 IO 线程）；数值与 [enterAdsbMode] 的预设一致。 */
+    private fun adsbApplyGain(kind: SourceKind) {
+        when (kind) {
+            SourceKind.HACKRF -> {
+                SdrNative.setLnaGain(40)
+                SdrNative.setVgaGain(40)
+                SdrNative.setAmpEnable(true)
+            }
+            SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
+            SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
+            SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(55, false)
+        }
+    }
+
+    /**
+     * ADS-B 参数下发失败（设备失联）：丢弃句柄、停解调，并把界面整套还原到进入 ADS-B
+     * 之前的状态。与 [setAdsbEnabled] 关闭不同，这里不再回写采样率 —— 句柄已作废，
+     * 等用户重连。
+     */
+    private suspend fun restoreAfterAdsbFailure(message: String) {
+        invalidateDeviceHandle(message)
+        adsb.stop()
+        withContext(Dispatchers.Main) {
+            val cur = _uiState.value
+            val back = rfBeforeAdsb
+            rfBeforeAdsb = null
+            _uiState.value = if (back == null) {
+                cur.copy(adsbMode = false)
+            } else {
+                cur.copy(
+                    adsbMode = false,
+                    source = back.first,
+                    hwCenterHz = back.second,
+                    view = back.third
+                )
+            }
+            reportError(ConnectionError.SourceStartFailed)
+            // 已经退回普通接收，通知文字也要跟着退回去
+            refreshRxNotification()
+        }
+    }
+
+    /**
      * 一键切到 ADS-B 模式并开始解码。
      *
      * 这几个参数不是随手定的：
-     * - **2 MSPS**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本，解调最稳；
-     *   更高采样率没有收益（只会让每比特样本变多、CPU 变高），更低则解不出来。
+     * - **采样率**：ADS-B 是 1 Mbit/s 的 PPM，2 MSPS 正好每比特 2 个样本；
+     *   高于 2 MSPS 时解调器按 0.5 µs 符号中心插值。PlutoSDR 取 2.56 MS/s
+     *   （AD9361 时钟链无法生成精确 2.0M）。本振偏移不改变采样率 ——
+     *   基准档的 2 MS/s 带宽已够用，不升到 3.84 / 4 MS/s。
+     * - **本振**：默认 1090 MHz；[SdrUiState.adsbOffsetHz] 非 0 时挪开 ±500 kHz，
+     *   让零中频残余直流离开信号中心。解调器只看幅度，对 500 kHz 的基带偏移不敏感。
      * - **抽取必须 1**：抽取到 1 MSPS 以下每比特不足一个样本。
-     * - **LNA 40 / VGA 40 / AMP 开**：1090 MHz 的应答信号到地面只有 -80 ~ -95 dBm，
-     *   增益不开满连前导码都看不到。
+     * - **LNA 40 / VGA 40 / AMP 开**（按源预设）：1090 MHz 的应答信号到地面只有
+     *   -80 ~ -95 dBm，增益不开满连前导码都看不到。
      *
      * 通道会被静音 —— 解码时不需要听中心频率上的噪声。
      */
@@ -3392,10 +3470,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
+        val offset = normalizeAdsbOffset(st.adsbOffsetHz)
+        val adsbRate = st.source.kind.adsbSampleRate
+        val loHz = adsbLoHz(offset)
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
         // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
-        // RTL-SDR 直接交给 tuner AGC —— 1090M 的脉冲信号强度变化很大。
+        // RTL-SDR 直接交给 tuner AGC —— 1090M 的脉冲信号强度变化很大；
+        // PlutoSDR 用高增益手动档（1090M 远弱，慢速 AGC 在稀疏脉冲下响应太迟）。
         val gainPreset = when (st.source.kind) {
             SourceKind.HACKRF -> st.source.copy(
                 lnaGainDb = 40, vgaGainDb = 40, ampEnabled = true
@@ -3404,16 +3486,18 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 rsp1BasebandGainDb = 55, rsp1LnaReduced = false, rsp1MixerReduced = false
             )
             SourceKind.RTLSDR -> st.source.copy(rtlGainAuto = true)
+            SourceKind.PLUTOSDR -> st.source.copy(plutoGainAuto = false, plutoGainDb = 55)
         }
         val rigWasOn = _uiState.value.rigServerOn
         _uiState.value = st.copy(
             source = gainPreset.copy(
-                sampleRateHz = ADSB_SAMPLE_RATE,
+                sampleRateHz = adsbRate,
                 decimation = 1
             ),
-            hwCenterHz = ADSB_FREQ_HZ,
-            view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
-            adsbMode = true
+            hwCenterHz = loHz,
+            view = ViewState(loHz, adsbRate.toLong()),
+            adsbMode = true,
+            adsbOffsetHz = offset
         )
         // ADS-B 占满整段带宽，联动不能再改频率/模式，直接关掉服务。
         // 必须放在上面这次赋值之后：setRigServerEnabled 也要改 uiState，
@@ -3428,42 +3512,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // RSP1 改采样率是"停流 → 重写 ADC 寄存器 → 重起流"三步，
                 // 任何一步失败设备就失联了：必须当场丢弃句柄并退出 ADS-B 模式，
                 // 否则界面停在"解调中"却一个样本都没有（实测就是这样卡住的）。
-                val ok = runCatching { SdrNative.setSampleRate(ADSB_SAMPLE_RATE) }
+                val ok = runCatching { SdrNative.setSampleRate(adsbRate) }
                     .getOrDefault(false)
                 if (!ok) {
-                    invalidateDeviceHandle(tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (ADSB_SAMPLE_RATE / 1_000_000)))
-                    adsb.stop()
-                    withContext(Dispatchers.Main) {
-                        val cur = _uiState.value
-                        val back = rfBeforeAdsb
-                        rfBeforeAdsb = null
-                        _uiState.value = if (back == null) {
-                            cur.copy(adsbMode = false)
-                        } else {
-                            cur.copy(
-                                adsbMode = false,
-                                source = back.first,
-                                hwCenterHz = back.second,
-                                view = back.third
-                            )
-                        }
-                        reportError(ConnectionError.SourceStartFailed)
-                        // 已经退回普通接收，通知文字也要跟着退回去
-                        refreshRxNotification()
-                    }
+                    restoreAfterAdsbFailure(
+                        tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000))
+                    )
                     return@launch
                 }
                 SdrNative.setDecimation(1)
-                when (st.source.kind) {
-                    SourceKind.HACKRF -> {
-                        SdrNative.setLnaGain(40)
-                        SdrNative.setVgaGain(40)
-                        SdrNative.setAmpEnable(true)
-                    }
-                    SourceKind.RSP1 -> SdrNative.setRsp1Gain(55, false, false)
-                    SourceKind.RTLSDR -> SdrNative.setRtlGainAuto(true)
-                }
-                SdrNative.setCenterFrequency(ADSB_FREQ_HZ)
+                adsbApplyGain(st.source.kind)
+                SdrNative.setCenterFrequency(loHz)
                 _uiState.value.vfos.forEach {
                     runCatching { SdrNative.vfoSetMuted(it.id, true) }
                 }
@@ -3474,6 +3533,32 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         } else {
             adsb.start()
         }
+    }
+
+    /**
+     * 设置 ADS-B 本振偏移（Hz：0 / ±500 kHz）。
+     *
+     * 不在 ADS-B 模式时只记下偏好，下次进入生效；正在解码时只改本振：
+     * 采样率保持 ADS-B 基准档（2 / 2.56 MS/s）不动，增益与解调也不重启 ——
+     * 解调器只看幅度，对 500 kHz 的基带偏移不敏感，直接走调谐通道把新本振写进硬件。
+     */
+    fun setAdsbOffsetHz(hz: Int) {
+        val st = _uiState.value
+        val want = normalizeAdsbOffset(hz)
+        if (want == st.adsbOffsetHz) return
+        if (!st.adsbMode) {
+            _uiState.value = st.copy(adsbOffsetHz = want)
+            persist()
+            return
+        }
+        val loHz = adsbLoHz(want)
+        _uiState.value = st.copy(
+            adsbOffsetHz = want,
+            hwCenterHz = loHz,
+            view = st.view.copy(centerHz = loHz)
+        )
+        persist()
+        pushCenter(loHz)
     }
 
     /** 解码开关（关掉只停解调支路，不动频谱与音频）。 */
@@ -3536,6 +3621,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                                         SdrNative.setRtlTunerGain(src.rtlTunerGainTenthDb)
                                     }
                                 }
+                                SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(src.plutoGainDb, src.plutoGainAuto)
                             }
                             SdrNative.setCenterFrequency(center)
                         }
@@ -3626,6 +3712,9 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         persist()
         holdAutoRange()
         if (!SdrNative.available) return
+        // 未连接时改档位只保存设置；此时 native 没有设备句柄，下发会报"起流失败"
+        // 并把界面切进错误态。
+        if (st.connection != ConnectionState.Connected) return
         viewModelScope.launch(Dispatchers.IO) {
             // 采样率变动会重启 rx，VFO 链的输入采样率由 native 侧同步
             val ok = runCatching { SdrNative.setSampleRate(v) }.getOrDefault(false)
@@ -3656,7 +3745,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private fun clampViewCenter(centerHz: Long, spanHz: Long): Long {
         val half = spanHz / 2
         val lo = half
-        val hi = MAX_FREQ_HZ - half
+        val hi = freqMaxHz - half
         return if (lo >= hi) centerHz else clampHz(centerHz, lo, hi)
     }
 
@@ -3750,6 +3839,31 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         _uiState.value = st.copy(source = st.source.copy(rtlGainAuto = on))
         persist()
         if (SdrNative.available) SdrNative.setRtlGainAuto(on)
+    }
+
+    /**
+     * PlutoSDR 手动硬件增益（-10–71 dB）。
+     *
+     * 界面在自动增益下禁用滑块，切手动走 [setPlutoGainAuto]；这里直接把
+     * plutoGainAuto 一并置 false，保证经网页 API 或脚本调用时状态仍自洽。
+     */
+    fun setPlutoGain(db: Int) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.PLUTOSDR) return
+        val v = db.coerceIn(-10, 71)
+        _uiState.value = st.copy(source = st.source.copy(plutoGainDb = v, plutoGainAuto = false))
+        persist()
+        if (SdrNative.available) SdrNative.setPlutoGain(v, false)
+    }
+
+    /** PlutoSDR 自动增益（slow_attack / manual）。 */
+    fun setPlutoGainAuto(on: Boolean) {
+        val st = _uiState.value
+        if (st.source.kind != SourceKind.PLUTOSDR) return
+        val src = st.source.copy(plutoGainAuto = on)
+        _uiState.value = st.copy(source = src)
+        persist()
+        if (SdrNative.available) SdrNative.setPlutoGain(src.plutoGainDb, on)
     }
 
     /**
@@ -4280,8 +4394,17 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             )
             // 复用判定：句柄还开着、**同一台设备且同一节点**、且 native 侧的源一致。
             // 只比源类型不够——拔插后设备会换节点名，旧 fd 已失效，复用只会起流失败。
+            // 还要比 UsbDevice.deviceId：同一 USB 端口重新枚举时 deviceName 可能不变
+            // （例如又回到 /dev/bus/usb/001/002），但 deviceId 会变；旧句柄的 fd 已失效，
+            // 复用它会让 libusb 卡在 EBADF/EIO 重试循环里（界面停在“正在打开设备…”）。
             val sameDevice = openedDeviceKey != null && openedDeviceKey == chosen.key
-            val reuse = usbHandle != null && sameDevice && SdrNative.currentSource() == kind.id
+            val sameInstance = usbHandle?.device?.deviceId == usbDevice.deviceId
+            val reuse = usbHandle != null && sameDevice && sameInstance &&
+                SdrNative.currentSource() == kind.id
+            if (usbHandle != null && sameDevice && !sameInstance) {
+                Log.w("SdrController", "connect: USB 设备已重新枚举（deviceId " +
+                    "${usbHandle?.device?.deviceId} → ${usbDevice.deviceId}），放弃复用旧句柄")
+            }
             val handle: UsbAccess.Handle?
             if (reuse) {
                 handle = usbHandle
@@ -4319,7 +4442,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             // 硬件中心刻意偏离目标频率 25% 带宽：HackRF 在调谐频率上有 LO 泄漏尖峰，
             // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
             val stBefore = _uiState.value
-            val firstFreq = stBefore.hwCenterHz
+            var firstFreq = stBefore.hwCenterHz
             val halfBand = stBefore.effectiveSampleRateHz / 2L
             // 恢复多通道时定硬件中心。
             //
@@ -4338,7 +4461,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     (savedFreqs.min() + savedFreqs.max()) / 2
                 else -> savedFreqs.getOrNull(anchorIdx) ?: firstFreq
             }
-            val hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
+            var hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
 
             val started = withContext(Dispatchers.IO) {
                 val s = stBefore.source
@@ -4357,9 +4480,38 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         return@withContext false
                     }
                 }
-                if (!SdrNative.setSampleRate(s.sampleRateHz)) {
+                // 读取设备真实调谐范围（Pluto AD9363 stock 为 325–3800 MHz；
+                // 固件改成 AD9364 后为 70–6000 MHz）。其它源返回 null，回到全局范围。
+                val devRange = runCatching { SdrNative.sourceFreqRange() }.getOrNull()
+                if (devRange != null && devRange.size == 2 && devRange[1] > devRange[0]) {
+                    freqMinHz = devRange[0]
+                    freqMaxHz = devRange[1]
+                    Log.i("SdrController", "device freq range: $freqMinHz..$freqMaxHz Hz")
+                } else {
+                    freqMinHz = MIN_FREQ_HZ
+                    freqMaxHz = MAX_FREQ_HZ
+                }
+                // 之前保存的频率可能超出这台设备的范围（例如 AD9363 保存了 100 MHz）：
+                // 连接时夹紧，避免硬件 LO 写入 -EINVAL 而界面/引擎却以为已调过去。
+                val clampedCenter = clampHz(hwCenter, freqMinHz, freqMaxHz)
+                if (clampedCenter != hwCenter) {
+                    Log.w("SdrController", "connect: hwCenter $hwCenter 超出设备范围，夹紧到 $clampedCenter")
+                    hwCenter = clampedCenter
+                }
+                val clampedFirst = clampHz(firstFreq, freqMinHz, freqMaxHz)
+                if (clampedFirst != firstFreq) {
+                    Log.w("SdrController", "connect: firstFreq $firstFreq 超出设备范围，夹紧到 $clampedFirst")
+                    firstFreq = clampedFirst
+                }
+                // 旧配置/旧书签里可能存着非法档位（如 1.28M）：连接前清洗回默认档
+                val sr = s.sampleRateHz.takeIf { it in kind.sampleRates } ?: kind.defaultSampleRate
+                if (sr != s.sampleRateHz) {
+                    Log.w("SdrController", "connect: 采样率 ${s.sampleRateHz} 不在档位表，改用 $sr")
+                    _uiState.value = _uiState.value.copy(source = s.copy(sampleRateHz = sr))
+                }
+                if (!SdrNative.setSampleRate(sr)) {
                     // 设备在改速率时失联：后面的参数下发全部免谈，直接按起流失败处理
-                    Log.e("SdrController", "connect: setSampleRate(${s.sampleRateHz}) 失败")
+                    Log.e("SdrController", "connect: setSampleRate($sr) 失败")
                     return@withContext false
                 }
                 // 采样率之后再设模拟带宽：Auto 档要按新采样率重算（native 内部已按同一
@@ -4384,6 +4536,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                         if (!s.rtlGainAuto) { SdrNative.setRtlTunerGain(s.rtlTunerGainTenthDb) }
                         SdrNative.setBiasTee(s.biasTee)
                     }
+                    SourceKind.PLUTOSDR -> SdrNative.setPlutoGain(s.plutoGainDb, s.plutoGainAuto)
                 }
                 SdrNative.setCenterFrequency(hwCenter)
                 SdrNative.setFftSize(st.display.fftSize)
@@ -4410,7 +4563,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val saved = settings.savedVfos
             val vfos: List<VfoState>
             if (saved.isNotEmpty()) {
-                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv -> vfoFromSnapshot(sv, idx) }
+                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv ->
+                    val f = clampHz(sv.freqHz, freqMinHz, freqMaxHz)
+                    val fixed = if (f == sv.freqHz) sv else sv.copy(freqHz = f)
+                    vfoFromSnapshot(fixed, idx)
+                }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
             } else {
                 // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
@@ -4527,10 +4684,28 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * libusb_submit_transfer（栈：mirisdr_set_hard ← SdrNative.setSampleRate）。
      * 所以废弃句柄的三件事必须一起做：native abandon、关 Java 连接、清缓存。
      */
+    /**
+     * 当前设备的可调频率范围（Hz）。
+     *
+     * 默认取全局范围；连接后若源报告了确切范围（PlutoSDR 从 frequency_available
+     * 读取：AD9363 stock 为 325–3800 MHz，固件改为 AD9364 后为 70–6000 MHz），
+     * 整个调谐链（拖动、步进、输入）都按该范围夹紧，避免越界写入硬件被拒。
+     */
+    private var freqMinHz: Long = MIN_FREQ_HZ
+    private var freqMaxHz: Long = MAX_FREQ_HZ
+
     private fun invalidateDeviceHandle(reason: String) {
         Log.w("SdrController", "invalidate handle: $reason")
-        runCatching { SdrNative.abandonDevice() }
-        runCatching { usbHandle?.connection?.close() }
+        val h = usbHandle
+        // 设备还在（驱动拒绝参数、起流失败等）时必须走正常释放：release() 会调
+        // source->close()（libusb_release_interface + libusb_close）。若误用 abandon()，
+        // libusb 旧 handle 不释放而 Java 侧又关掉了 fd，libusb 的 handle_events 会
+        // 一直 poll 到失效 fd，后续任何传输陷入 "reap failed errno=9" 重试死循环，
+        // 只能重插设备才能恢复。
+        val key = h?.let { "${it.device.vendorId}:${it.device.productId}@${it.device.deviceName}" }
+        val detached = key != null && usb.findDevice(key) == null
+        runCatching { if (detached) SdrNative.abandonDevice() else SdrNative.release() }
+        runCatching { h?.connection?.close() }
         usbHandle = null
         openedDeviceKey = null
     }
@@ -4899,7 +5074,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val num = t.removeSuffix("ghz").removeSuffix("mhz").removeSuffix("khz").removeSuffix("hz")
             .toDoubleOrNull() ?: return null
         if (num <= 0) return null
-        return (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
+        return (num * mult).toLong().coerceIn(freqMinHz, freqMaxHz)
     }
 
     /** 解析并跳到该频率。**只在用户确认（点"跳转"/回车）时调用**。 */
@@ -4982,10 +5157,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         private const val SQUELCH_SLIDER_MIN_DB = -60f
 
         /**
-         * ADS-B 解码用的采样率。
+         * ADS-B 解调的基准采样率（DSB 的 PPM 每比特 2 个样本）。
          *
-         * 1 Mbit/s 的 PPM 每比特正好 2 个样本，是解调器最舒服的点；
-         * 2.4 MSPS 也能解（自测覆盖了），但 HackRF 的档位表里没有这一档。
+         * 各源实际取 [SourceKind.adsbSampleRate]：HackRF/RSP1/RTL-SDR 用 2 MSPS；
+         * PlutoSDR 的 AD9361 时钟链无法生成精确 2.0 MS/s，改用 2.56 MS/s，
+         * native 解调器按 0.5 µs 符号中心插值采样后解调。
          */
         const val ADSB_SAMPLE_RATE = 2_000_000
 

@@ -117,7 +117,7 @@ data class RdsInfo(
 /**
  * 信号源种类。
  *
- * 三种硬件的差别是**真实的**，不做归一化：能不能发射、采样率范围、模拟带宽档位、
+ * 四种硬件的差别是**真实的**，不做归一化：能不能发射、采样率范围、模拟带宽档位、
  * 有几个增益旋钮，全都按硬件原样列在这里。界面据此决定显示哪些控件，
  * 而不是给一个"看起来都能用"的统一面板。
  *
@@ -126,7 +126,7 @@ data class RdsInfo(
 enum class SourceKind(
     val id: String,
     val displayName: String,
-    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路。 */
+    /** 能不能发射。RSP1 / RTL-SDR 只有接收链路，恒为 false。 */
     val canTransmit: Boolean,
     /** 该硬件可用的采样率档位（Hz）。 */
     val sampleRates: List<Int>,
@@ -135,7 +135,17 @@ enum class SourceKind(
     /** 有没有天线端口供电（Bias Tee）。RSP1 复刻版没有。 */
     val hasBiasTee: Boolean,
     /** 连接时的默认采样率。 */
-    val defaultSampleRate: Int
+    val defaultSampleRate: Int,
+    /** 发射时接收能否继续（全双工）。仅 PlutoSDR（AD9363 1T1R）为 true。 */
+    val fullDuplexTx: Boolean = false,
+    /**
+     * 进入 ADS-B 模式时使用的采样率（Hz）。
+     *
+     * ADS-B 是 1 Mbit/s 的 PPM，解调器以 2 MSPS 为基准网格。HackRF/RSP1/RTL-SDR
+     * 直接切到 2 MSPS；PlutoSDR 的 AD9361 时钟链无法生成精确 2.0 MS/s（最小合法档
+     * 2.56 MS/s），因此用 2.56 MS/s，由 native 解调器按符号中心插值解调。
+     */
+    val adsbSampleRate: Int = 2_000_000
 ) {
     /** HackRF：2–20 MS/s，7 个常用档。 */
     HACKRF(
@@ -189,21 +199,63 @@ enum class SourceKind(
         basebandBws = emptyList(),
         hasBiasTee = true,
         defaultSampleRate = 2_400_000
+    ),
+
+    /**
+     * PlutoSDR（ADALM-PLUTO：AD9363 + Zynq），经 USB IIO-over-USB（iiod 协议）直连。
+     *
+     * 芯片本身可到 61.44 MS/s，但采样率受 AD9361 时钟链（BBPLL + 抽取器）约束，
+     * 只能精确生成 61.44 MHz 的整数分频值；2.0/2.4/3.2 MS/s 这类任意值会被驱动
+     * 以 -EINVAL 拒绝。且 ADC 时钟有 25 MHz 下限：0.96 / 1.28 / 1.92 MS/s 需要
+     * 超过 24 倍（61.44/24=2.56）的抽取，同样被驱动拒绝。这里在 USB 2.0 稳定
+     * 档位放开全部合法值（2.56 / 3.84 / 5.12 / 7.68 / 10.24 / 15.36 / 20.48 / 30.72 /
+     * 61.44 MS/s），不按单台设备的实测吞吐裁上限：USB 2.0 理论上限约 10 MS/s（4 B/帧），
+     * 本平板在 7.68 MS/s 实测吞吐仅约 6.05 MS/s 会卡，但换主机可能不同。
+     * 模拟带宽写的是 AD9363 的 RX RF 滤波器（200 kHz–56 MHz 连续），这里给常用档位，
+     * Auto 跟随采样率。硬件增益 -10–71 dB，可在手动与 slow_attack AGC 间切换。
+     * 发射：AD9363 1T1R 全双工（RX/TX 独立 LO，共用采样时钟与 USB 2.0 带宽），
+     * 发射功率用衰减 0–89 dB 控制（0 为最大输出）。
+     */
+    PLUTOSDR(
+        id = "plutosdr_source",
+        displayName = "PlutoSDR",
+        canTransmit = true,
+        sampleRates = listOf(
+            2_560_000, 3_840_000, 5_120_000, 7_680_000,
+            10_240_000, 15_360_000, 20_480_000, 30_720_000, 61_440_000
+        ),
+        basebandBws = listOf(0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000),
+        hasBiasTee = false,
+        defaultSampleRate = 2_560_000,
+        fullDuplexTx = true,
+        adsbSampleRate = 2_560_000
     );
 
     companion object {
+        /**
+         * ADS-B 模式本振偏移档（Hz）：本振相对 1090 MHz 挪开 ±500 kHz，
+         * 让零中频残余直流离开信号中心（瀑布上信号反向偏移 500 kHz）。
+         *
+         * 偏移不改采样率：ADS-B 仍用 [adsbSampleRate]（HackRF/RSP1/RTL-SDR 2 MS/s，
+         * PlutoSDR 2.56 MS/s）。0.5 µs 脉冲的主要能量在 ±1 MHz 内，基准带宽即可解调，
+         * 偏移后靠边的那部分边带允许落在带外（dump1090 在 2 MS/s 居中时本来也截在 ±1 MHz）。
+         */
+        const val ADSB_LO_OFFSET_HZ = 500_000
+
         fun fromId(id: String): SourceKind? = entries.firstOrNull { it.id == id }
 
         /**
          * 按 USB VID 判断。
          *
          * 复刻版 RSP1 与正品共用 1df7:2500（MSi2500 的芯片 ID），所以按厂商整段认领；
-         * 0bda 是 Realtek（RTL2832U），1d50 是 HackRF 项目的 VID。
+         * 0bda 是 Realtek（RTL2832U），1d50 是 HackRF 项目的 VID，
+         * 0456 是 Analog Devices（ADALM-PLUTO；其它 ADI 设备没有 "IIO" 接口，打开时报失败）。
          */
         fun fromVendorId(vid: Int): SourceKind? = when (vid) {
             0x1d50 -> HACKRF
             0x1df7 -> RSP1
             0x0bda -> RTLSDR
+            0x0456 -> PLUTOSDR
             else -> null
         }
     }
@@ -243,7 +295,8 @@ enum class ConnectionError {
  * 信号源参数。
  *
  * 字段按硬件分组：HackRF 的 LNA/VGA/AMP 只在 [SourceKind.HACKRF] 下有意义，
- * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益。
+ * RSP1 的三段增益只在 [SourceKind.RSP1] 下有意义，RTL-SDR 只有 tuner 增益，
+ * PlutoSDR 是单级硬件增益 + AGC 模式（[plutoGainDb] / [plutoGainAuto]）。
  * 共用的是采样率、抽取、IQ 校正、调谐偏移——这些是引擎侧的，与硬件无关。
  *
  * 没有"总增益"：合成参数会让两个入口互相覆盖，所以分开暴露。
@@ -276,6 +329,10 @@ data class SourceConfig(
     val rtlTunerGainTenthDb: Int = 280,
     /** RTL-SDR tuner 自动增益（R820T 内部 AGC），打开时手动值不生效。 */
     val rtlGainAuto: Boolean = true,
+    /** PlutoSDR RX 手动增益（AD9363 hardwaregain，-10–71 dB）。 */
+    val plutoGainDb: Int = 40,
+    /** PlutoSDR 自动增益（slow_attack AGC）；打开时手动值不生效。 */
+    val plutoGainAuto: Boolean = true,
     /**
      * 抽取比（1/2/4/8/16/32/64）。
      *
@@ -855,8 +912,15 @@ data class TxState(
     val pendingRename: String? = null,
     /** 文件列表弹窗是否打开。 */
     val listOpen: Boolean = false,
+    /** HackRF TX VGA 增益（0–47 dB）。 */
     val vgaGainDb: Int = 20,
+    /** HackRF TX RF 功放（+14 dB）。 */
     val amp: Boolean = false,
+    /**
+     * PlutoSDR 发射衰减幅度（0–89 dB）：0 为最大输出，数值越大发射功率越低。
+     * 与 [vgaGainDb] 分开存，避免在两种设备之间切换时把增益/衰减语义混用。
+     */
+    val plutoAttenDb: Int = 10,
     /**
      * 发射音量（0~100）：native 侧的 AGC 把麦克风语音拉到这个电平上，
      * 太小自动放大、太大自动缩小。100% ≈ 满频偏。
@@ -898,6 +962,11 @@ data class SdrUiState(
      * 界面上要把顶部频率换成 1090 MHz，否则"顶部 433.7 / 频谱 1089–1091M"自相矛盾。
      */
     val adsbMode: Boolean = false,
+    /**
+     * ADS-B 模式的本振偏移（Hz）：0 = 本振对准 1090 MHz；±[SourceKind.ADSB_LO_OFFSET_HZ]
+     * = 本振挪开 500 kHz，让直流偏置不再压在信号中心。只挪本振、不改采样率，持久化在 Settings。
+     */
+    val adsbOffsetHz: Int = 0,
     val connectionError: ConnectionError? = null,
     val source: SourceConfig = SourceConfig(),
     val hwCenterHz: Long = 100_000_000L,

@@ -23,7 +23,7 @@ local.properties
 .DS_Store
 
 # 预编译的 native 依赖由 tools/build_native.sh / build_radio_libs.sh 拷入，不入库
-# 例外：这几个是三种设备直连的必要条件，而且 libhackrf / libmirisdr / librtlsdr
+# 例外：这几个是 USB 直连设备的必要条件，而且 libhackrf / libmirisdr / librtlsdr
 # 都带着"从 fd 打开"的私有补丁，让每个 clone 的人都装一遍 NDK 去交叉编译不现实。
 # 加起来 800 KB 左右，入库换"开箱即用"。
 app/src/main/jniLibs/*
