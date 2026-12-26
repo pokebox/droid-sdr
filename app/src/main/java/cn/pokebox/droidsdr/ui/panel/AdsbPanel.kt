@@ -159,7 +159,7 @@ fun AdsbPanel(
                     text = if (adsb.enabled) {
                         tr("{n} 架 · {fps} 帧/秒 · 候选 {cand}/秒 · 有位置 {pos}", "n" to adsb.aircraft.size, "fps" to adsb.framesPerSec, "cand" to adsb.candidatesPerSec, "pos" to adsb.withPosition)
                     } else {
-                        tr("开启后切换至 1090 MHz · 2 MSPS")
+                        tr("开启后切换至 1090 MHz 并占用全带宽")
                     },
                     style = t.caption,
                     color = c.textHint,
@@ -186,7 +186,7 @@ fun AdsbPanel(
         // 不明确提示的话，用户会一直去调天线和增益。
         if (adsb.enabled && !adsb.stats.rateOk) {
             Text(
-                text = tr("采样率非 2 MSPS，解调器不可用；请改为 2 MSPS。"),
+                text = tr("采样率低于 2 MSPS，解调器无法工作；请选择 2 MSPS 或更高档位。"),
                 style = t.caption,
                 color = c.warning,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)

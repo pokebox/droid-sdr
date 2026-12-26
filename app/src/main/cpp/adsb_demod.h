@@ -57,20 +57,20 @@ public:
         /// 噪声底（dBFS），界面显示用。
         float noiseDb = -100.0f;
         float peakDb = -100.0f;
-        /** 采样率是否正好 2 MSPS。false 时解调结果没有意义，界面要提示用户改。 */
+        /** 采样率是否满足解调要求（≥ 2 MSPS）。false 时解调结果没有意义，界面要提示用户改。 */
         bool rateOk = true;
     };
 
     /**
      * 采样率变化时调用。
      *
-     * **必须是 2 MSPS**。dump1090 的整条链按「1 个样本 = 0.5 µs」写死了所有常量
-     * （前导码落在样本 0/2/7/9、每比特 2 个样本），换成 4 MSPS 后 0.5 µs 的脉冲会跨
-     * 3 个样本，任何整数抽取都还原不出「一个样本一个脉冲」的形状 —— 实测 2:1 抽取
-     * 后前导码成对出现，判据直接失效。
-     *
-     * 采样率不是 2 MSPS 时仍会照常处理（不崩），但 [Stats.rateOk] 为 false，
-     * 界面据此提示用户改采样率。HackRF 的档位表里有 2 MSPS，正常路径不会踩到。
+     * dump1090 的整条链按「1 个样本 = 0.5 µs」写死了所有常量（前导码落在样本
+     * 0/2/7/9、每比特 2 个样本），所以输入必须是 2 MSPS 网格。
+     * - 正好 2 MSPS：直接走 dump1090 原文的 0.5 µs 样本网格；
+     * - 高于 2 MSPS（主要是 PlutoSDR 的 2.56 MSPS：AD9361 时钟链无法生成精确 2.0M）：
+     *   走通用路径：按 0.5 µs 符号中心对幅度线性插值采样（每个候选前导码再在
+     *   ±0.5 输入样本的细分相位上重试），不依赖整数抽取；
+     * - 低于 2 MSPS：每比特不足两个样本，[Stats.rateOk] 置 false，界面提示改档。
      */
     void configure(double sampleRateHz);
 
@@ -96,7 +96,7 @@ public:
     /** 供主机侧自测：整条报文的 syndrome，0 表示校验通过。 */
     static uint32_t checksum(const uint8_t* msg, int bits);
 
-    /** 采样率是否满足 2 MSPS 的硬约束。 */
+    /** 采样率是否满足解调要求（≥ 2 MSPS，高于 2M 时内部重采样）。 */
     bool rateOk() const { return _rateOk; }
 
 private:
@@ -130,6 +130,10 @@ private:
     mutable std::recursive_mutex _dataMtx;
     bool _rateOk = true;
     double _inRate = 2.0e6;
+    /** 输入非 2 MSPS（且 ≥ 2M）时走通用符号插值解调路径。 */
+    bool _general = false;
+    /** 每个 0.5 µs 符号对应的输入样本数（2.56M → 1.28）。 */
+    double _sps = 1.0;
     std::atomic<bool> _fixErrors{true};
     std::atomic<bool> _aggressive{true};
 

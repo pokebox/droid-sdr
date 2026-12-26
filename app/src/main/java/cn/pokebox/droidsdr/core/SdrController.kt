@@ -3408,6 +3408,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             return
         }
         val st = _uiState.value
+        val adsbRate = st.source.kind.adsbSampleRate
         rfBeforeAdsb = Triple(st.source, st.hwCenterHz, st.view)
         // ADS-B 的增益预设按源分开：HackRF 用 LNA+VGA+AMP，
         // RSP1 只有三段衰减链（基带拉满即可，1090M 上不需要额外衰减），
@@ -3426,11 +3427,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val rigWasOn = _uiState.value.rigServerOn
         _uiState.value = st.copy(
             source = gainPreset.copy(
-                sampleRateHz = ADSB_SAMPLE_RATE,
+                sampleRateHz = adsbRate,
                 decimation = 1
             ),
             hwCenterHz = ADSB_FREQ_HZ,
-            view = ViewState(ADSB_FREQ_HZ, ADSB_SAMPLE_RATE.toLong()),
+            view = ViewState(ADSB_FREQ_HZ, adsbRate.toLong()),
             adsbMode = true
         )
         // ADS-B 占满整段带宽，联动不能再改频率/模式，直接关掉服务。
@@ -3446,10 +3447,10 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                 // RSP1 改采样率是"停流 → 重写 ADC 寄存器 → 重起流"三步，
                 // 任何一步失败设备就失联了：必须当场丢弃句柄并退出 ADS-B 模式，
                 // 否则界面停在"解调中"却一个样本都没有（实测就是这样卡住的）。
-                val ok = runCatching { SdrNative.setSampleRate(ADSB_SAMPLE_RATE) }
+                val ok = runCatching { SdrNative.setSampleRate(adsbRate) }
                     .getOrDefault(false)
                 if (!ok) {
-                    invalidateDeviceHandle(tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (ADSB_SAMPLE_RATE / 1_000_000)))
+                    invalidateDeviceHandle(tr("ADS-B 切换 {rate} MS/s 失败", "rate" to (adsbRate / 1_000_000)))
                     adsb.stop()
                     withContext(Dispatchers.Main) {
                         val cur = _uiState.value
@@ -5091,10 +5092,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         private const val SQUELCH_SLIDER_MIN_DB = -60f
 
         /**
-         * ADS-B 解码用的采样率。
+         * ADS-B 解调的基准采样率（DSB 的 PPM 每比特 2 个样本）。
          *
-         * 1 Mbit/s 的 PPM 每比特正好 2 个样本，是解调器最舒服的点；
-         * 2.4 MSPS 也能解（自测覆盖了），但 HackRF 的档位表里没有这一档。
+         * 各源实际取 [SourceKind.adsbSampleRate]：HackRF/RSP1/RTL-SDR 用 2 MSPS；
+         * PlutoSDR 的 AD9361 时钟链无法生成精确 2.0 MS/s，改用 2.56 MS/s，
+         * native 解调器按 0.5 µs 符号中心插值采样后解调。
          */
         const val ADSB_SAMPLE_RATE = 2_000_000
 

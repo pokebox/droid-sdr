@@ -137,7 +137,15 @@ enum class SourceKind(
     /** 连接时的默认采样率。 */
     val defaultSampleRate: Int,
     /** 发射时接收能否继续（全双工）。仅 PlutoSDR（AD9363 1T1R）为 true。 */
-    val fullDuplexTx: Boolean = false
+    val fullDuplexTx: Boolean = false,
+    /**
+     * 进入 ADS-B 模式时使用的采样率（Hz）。
+     *
+     * ADS-B 是 1 Mbit/s 的 PPM，解调器以 2 MSPS 为基准网格。HackRF/RSP1/RTL-SDR
+     * 直接切到 2 MSPS；PlutoSDR 的 AD9361 时钟链无法生成精确 2.0 MS/s（最小合法档
+     * 2.56 MS/s），因此用 2.56 MS/s，由 native 解调器按符号中心插值解调。
+     */
+    val adsbSampleRate: Int = 2_000_000
 ) {
     /** HackRF：2–20 MS/s，7 个常用档。 */
     HACKRF(
@@ -219,7 +227,8 @@ enum class SourceKind(
         basebandBws = listOf(0, 1_000_000, 2_000_000, 4_000_000, 8_000_000, 16_000_000),
         hasBiasTee = false,
         defaultSampleRate = 2_560_000,
-        fullDuplexTx = true
+        fullDuplexTx = true,
+        adsbSampleRate = 2_560_000
     );
 
     companion object {

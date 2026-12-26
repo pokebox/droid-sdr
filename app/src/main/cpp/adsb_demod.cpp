@@ -146,8 +146,11 @@ const std::vector<ErrEntry>& errorTable() {
 void AdsbDemod::configure(double sampleRateHz) {
     std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
     _inRate = sampleRateHz > 1e5 ? sampleRateHz : 2.0e6;
-    // 只认 2 MSPS。换成别的采样率时仍照常跑，但结果按 rateOk=false 标记为不可信。
-    _rateOk = std::fabs(_inRate - 2.0e6) < 1.0e3;
+    // 2 MSPS 直接走 dump1090 固定网格；高于 2 MSPS（Pluto 的 2.56 MSPS 等）走
+    // 符号中心插值通用路径；低于 2 MSPS 每比特不足两个样本，rateOk=false。
+    _rateOk = _inRate >= 2.0e6 - 1.0e3;
+    _general = _rateOk && std::fabs(_inRate - 2.0e6) >= 1.0e3;
+    _sps = _inRate / 2.0e6;
     reset();
 }
 
@@ -173,6 +176,7 @@ void AdsbDemod::reset() {
 
 void AdsbDemod::appendMagnitude(const float* iq, int count) {
     const uint16_t* lut = magLut();
+    const size_t oldSize = _mag.size();
     _mag.reserve(_mag.size() + (size_t)count + 2);
 
     for (int i = 0; i < count; i++) {
@@ -180,13 +184,11 @@ void AdsbDemod::appendMagnitude(const float* iq, int count) {
         int qq = (int)(std::fabs(iq[2 * i + 1]) * 127.0f + 0.5f);
         if (ii > 128) { ii = 128; }
         if (qq > 128) { qq = 128; }
-        const int m = lut[(size_t)ii * 129 + qq];
-
-        _mag.push_back((uint16_t)m);
+        _mag.push_back(lut[(size_t)ii * 129 + qq]);
     }
 
     // 噪声底/峰值：只用于界面显示与诊断，不参与判决（dump1090 的门限是绝对值）
-    if (!_mag.empty()) {
+    if (_mag.size() > oldSize) {
         float sum = 0.0f;
         const size_t from = _mag.size() > 4096 ? _mag.size() - 4096 : 0;
         for (size_t k = from; k < _mag.size(); k++) {
@@ -382,6 +384,160 @@ void AdsbDemod::process(const float* iqInterleaved, int count) {
     // 与 configure()/reset() 互斥：换采样率会清空 _mag，而这里正在往里追加
     std::lock_guard<std::recursive_mutex> dlck(_dataMtx);
     appendMagnitude(iqInterleaved, count);
+
+    // 通用路径：输入不是 2 MSPS（如 Pluto 2.56 MSPS）。
+    // dump1090 原文按 2 MSPS 的 0.5 µs 样本网格写死索引；这里不重采样到 2 MSPS
+    // （2.56M 下的 0.5 µs 脉冲只占 1.28 个样本，插值到 2M 会把脉冲抹宽/振铃），
+    // 而是在原始 2.56M 幅度上按符号中心（每 0.5 µs 槽的中点）做线性插值采样：
+    // 前导码槽 0/2/7/9 高、槽 1/3/4/5/6/8 低，随后每比特比较前/后半槽中心。
+    // 起始点按输入样本扫描，候选前导码再在 ±0.5 输入样本的细分相位上重试。
+    if (_general) {
+        const double sps = _sps;
+        const int n = (int)_mag.size();
+        const int need = (int)std::ceil((double)(kPreambleUs + kLongBits) * 2.0 * sps) + 8;
+        auto interpMag = [&](double pos) -> float {
+            if (pos <= 0.0) { return (float)_mag.front(); }
+            const int i = (int)pos;
+            if (i + 1 >= n) { return (float)_mag[(size_t)std::min(i, n - 1)]; }
+            const float f = (float)(pos - (double)i);
+            const float a = (float)_mag[(size_t)i];
+            const float b = (float)_mag[(size_t)(i + 1)];
+            return a + (b - a) * f;
+        };
+        auto slotAt = [&](double start, int slot) -> float {
+            return interpMag(start + ((double)slot + 0.5) * sps);
+        };
+        auto checkPreamble = [&](double start, float& high) -> bool {
+            const float m0 = slotAt(start, 0);
+            const float m1 = slotAt(start, 1);
+            const float m2 = slotAt(start, 2);
+            const float m3 = slotAt(start, 3);
+            const float m4 = slotAt(start, 4);
+            const float m5 = slotAt(start, 5);
+            const float m6 = slotAt(start, 6);
+            const float m7 = slotAt(start, 7);
+            const float m8 = slotAt(start, 8);
+            const float m9 = slotAt(start, 9);
+            if (!(m0 > m1 && m1 < m2 && m2 > m3 && m3 < m0 &&
+                  m4 < m0 && m5 < m0 && m6 < m0 &&
+                  m7 > m8 && m8 < m9 && m9 > m6)) {
+                return false;
+            }
+            high = (m0 + m2 + m7 + m9) / 6.0f;
+            if (m4 >= high || m5 >= high) { return false; }
+            if (slotAt(start, 11) >= high || slotAt(start, 12) >= high ||
+                slotAt(start, 13) >= high || slotAt(start, 14) >= high) {
+                return false;
+            }
+            return true;
+        };
+
+        int candidates = 0;
+        int decoded = 0;
+        int correctedCount = 0;
+        int badCrc = 0;
+        static const double kOffs[5] = {0.0, -0.5, 0.5, -0.25, 0.25};
+        int j = _scan;
+        while (j + need < n) {
+            float high = 0.0f;
+            if (!checkPreamble((double)j, high)) { j++; continue; }
+            candidates++;
+            bool good = false;
+            int advance = 1;
+            for (int oi = 0; oi < 5 && !good; oi++) {
+                const double start = (double)j + kOffs[oi];
+                float h = high;
+                if (kOffs[oi] != 0.0 && !checkPreamble(start, h)) { continue; }
+
+                uint8_t bits[kLongBits];
+                int errors = 0;
+                for (int b = 0; b < kLongBits; b++) {
+                    const float a = slotAt(start, 16 + 2 * b);
+                    const float c = slotAt(start, 17 + 2 * b);
+                    float d = a - c;
+                    if (d < 0.0f) { d = -d; }
+                    if (b > 0 && d < 256.0f) {
+                        bits[b] = bits[b - 1];
+                    } else if (a == c) {
+                        bits[b] = 2;
+                        if (b < kShortBits) { errors++; }
+                    } else if (a > c) {
+                        bits[b] = 1;
+                    } else {
+                        bits[b] = 0;
+                    }
+                }
+                uint8_t msg[kLongBytes];
+                for (int i = 0; i < kLongBits; i += 8) {
+                    msg[i / 8] = (uint8_t)(((bits[i] & 1) << 7) |
+                                           ((bits[i + 1] & 1) << 6) |
+                                           ((bits[i + 2] & 1) << 5) |
+                                           ((bits[i + 3] & 1) << 4) |
+                                           ((bits[i + 4] & 1) << 3) |
+                                           ((bits[i + 5] & 1) << 2) |
+                                           ((bits[i + 6] & 1) << 1) |
+                                            (bits[i + 7] & 1));
+                }
+                const int df = msg[0] >> 3;
+                const int msgbits = msgLenByType(df);
+                const int bytes = msgbits / 8;
+
+                float dsum = 0.0f;
+                for (int b = 0; b < msgbits; b++) {
+                    float d = slotAt(start, 16 + 2 * b) - slotAt(start, 17 + 2 * b);
+                    if (d < 0.0f) { d = -d; }
+                    dsum += d;
+                }
+                const float delta = dsum / (msgbits / 2.0f);
+                if (delta < 10.0f * 255.0f) { continue; }
+                if (errors != 0 && !(_aggressive.load() && errors < 3)) { continue; }
+
+                bool crcok = syndromeOf(msg, msgbits) == 0;
+                bool corrected = false;
+                if (!crcok && _fixErrors.load() && (df == 11 || df == 17 || df == 18)) {
+                    const int maxfix = _aggressive.load() ? 2 : 1;
+                    int fixedPos[2] = {-1, -1};
+                    const int nfixed = fixBitErrors(msg, msgbits, maxfix, fixedPos);
+                    if (nfixed > 0) {
+                        crcok = syndromeOf(msg, msgbits) == 0;
+                        corrected = crcok;
+                    }
+                }
+                if (!crcok && df == 11 && syndromeOf(msg, msgbits) < 80) {
+                    crcok = true;
+                }
+                if (crcok) {
+                    if (df == 11 || df == 17 || df == 18) {
+                        emit(msg, bytes, (int)h, corrected);
+                        decoded++;
+                        if (corrected) { correctedCount++; }
+                    }
+                    advance = (int)std::llround((double)(kPreambleUs + msgbits) * 2.0 * sps);
+                    good = true;
+                }
+            }
+            if (!good) { badCrc++; }
+            j += good ? advance : 1;
+        }
+        _scan = j;
+        if (_scan > 65536) {
+            _mag.erase(_mag.begin(), _mag.begin() + _scan);
+            _scan = 0;
+        }
+        {
+            std::lock_guard<std::mutex> lk(_statMtx);
+            _stats.blocks++;
+            _stats.samples += (uint64_t)count;
+            _stats.candidates += (uint64_t)candidates;
+            _stats.decoded += (uint64_t)decoded;
+            _stats.corrected += (uint64_t)correctedCount;
+            _stats.badCrc += (uint64_t)badCrc;
+            _stats.noiseDb = _noise > 0.5f ? 20.0f * std::log10(_noise / 65160.0f) : -140.0f;
+            _stats.peakDb = _peak > 0.5f ? 20.0f * std::log10(_peak / 65160.0f) : -140.0f;
+            _stats.rateOk = _rateOk;
+        }
+        return;
+    }
 
     const int need = kPreambleSamples + kLongBits * 2;   // 240 个样本 = 120 µs
     const int n = (int)_mag.size();

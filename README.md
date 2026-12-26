@@ -183,7 +183,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - 仅支持 Android 8.0+ 与 arm64-v8a；不提供桌面端、iOS 端或 32 位构建。
 - 仅支持 USB 直连 HackRF / RSP1 / RTL-SDR / PlutoSDR，不支持网络 SDR 协议（含 Pluto 的 `ip:` 网络 IIO 接口），也不支持从 IQ 文件离线回放「接收」（仅支持 IQ 录制与发射回放）。
 - 发射支持 HackRF（半双工）与 PlutoSDR（1T1R 全双工，收发共用采样率与 USB 2.0 带宽）；RSP1 / RTL-SDR 仅接收。Pluto/NanoSDR 的发射需要固件带 `cf-ad9361-dds-core-lpc` 且 iiod 提供 3 条 USB pipe（默认 `--nb-pipes 3`，6 个 bulk 端点），否则仅接收可用。
-- ADS-B 需 2 MS/s 且独占全带宽，期间音频通道暂停；仅处理 DF11 / 17 / 18 报文。解调器按 2 MSPS 写死，PlutoSDR 的时钟链无法生成精确 2 MS/s，该源不适用 ADS-B。
+- ADS-B 独占全带宽，期间音频通道暂停；仅处理 DF11 / 17 / 18 报文。HackRF / RSP1 / RTL-SDR 使用 2 MS/s；PlutoSDR 的时钟链无法生成精确 2 MS/s，改用 2.56 MS/s 并由 native 解调器按 0.5 µs 符号中心插值采样（不依赖整数抽取）。
 - 不含 DVB、DMR、P25、D-STAR 等数字电视与数字语音解码，也不支持 FLEX 寻呼。
 - 高德底图需自备 Key（仅完整版提供）；OpenStreetMap 底图无需 Key，但需要联网，已加载瓦片缓存在应用缓存目录，无网络时显示黑底经纬网格；经纬网格底图纯离线可用。
 - 应用运行期间持有已连接设备的 USB 句柄，「断开设备」不会释放；退出应用或切换设备后才释放，期间其它 SDR 软件无法占用该设备。
