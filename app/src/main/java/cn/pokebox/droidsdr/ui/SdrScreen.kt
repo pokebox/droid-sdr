@@ -170,7 +170,11 @@ fun SdrApp(controller: SdrController) {
             Box(modifier = Modifier.fillMaxSize()) {
             // 地图是覆盖层而不是 Dialog：Dialog 的 window 在这版 Android 上
             // 拿不到整屏高度，底部列表会被裁掉一截。
-            CompositionLocalProvider(LocalOpenAdsbMap provides { showAdsbMap = true }) {
+            //
+            // 地图打开时**直接把底层频谱界面移出组合**：频谱/瀑布在 ADS-B 模式下
+            // 仍以 ~30 fps 推送并重绘整屏 FFT + 瀑布，地图盖在上面时它们完全不可见，
+            // 却和地图抢 GPU/主线程，拖动缩放会明显掉帧。移出后地图独占渲染。
+            if (!showAdsbMap) CompositionLocalProvider(LocalOpenAdsbMap provides { showAdsbMap = true }) {
             if (wide) {
                 WideLayout(
                     state = state,

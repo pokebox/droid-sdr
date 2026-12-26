@@ -3,7 +3,12 @@ package cn.pokebox.droidsdr.ui.map
 import android.graphics.Matrix
 import android.graphics.Paint
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateRotation
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -13,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -31,6 +37,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -41,7 +48,6 @@ import androidx.compose.ui.unit.sp
 import cn.pokebox.droidsdr.core.AdsbState
 import cn.pokebox.droidsdr.core.LatLon
 import cn.pokebox.droidsdr.ui.theme.SdrTheme
-import kotlin.math.PI
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
@@ -116,9 +122,20 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
     val textMeasurer = rememberTextMeasurer()
     val ctx = LocalContext.current
     // 下拉框切换底图时可能会重组出新的 lambda；用状态读最新值，保证 remember 状态不丢
-    val osmOn by androidx.compose.runtime.rememberUpdatedState(osmEnabled)
+    val osmOn by rememberUpdatedState(osmEnabled)
+    // 手势协程只启动一次，回调必须用 rememberUpdatedState 取最新值：
+    // 否则闭包里会一直持有打开地图那一刻的 onTap（以及那一刻的飞机列表），新出现的飞机点不中。
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnBearing by rememberUpdatedState(onBearing)
     // 瓦片加载完成后 +1，Canvas 读取它建立重绘依赖
     var tileTick by remember { mutableIntStateOf(0) }
+    // OSM 署名文字只排版一次：绘制每帧都 measure 一次文本在拖动时是白白的主线程开销
+    val osmAttribution = remember(textMeasurer) {
+        textMeasurer.measure(
+            "© OpenStreetMap contributors",
+            TextStyle(fontSize = 8.sp, color = Color(0xCC1A1A1A))
+        )
+    }
 
     // 相机状态。切换底图带入的快照优先；否则用定位 / 第一个有位置的目标 / 默认点。
     // spanKm 在这里先夹到本底图支持的范围（2~2000 km）：从高德最大级别切过来时
@@ -157,10 +174,13 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
         if (bearing != 0f) onBearing(bearing)
     }
 
-    // 相机/尺寸变化后，按当前视野请求需要的 OSM 瓦片（未联网时自动只显示网格底图）
+    // 相机/尺寸变化后，按当前视野请求需要的 OSM 瓦片（未联网时自动只显示网格底图）。
+    // 拖动/缩放时每帧都会触发 tick，这里等视野停稳 120 ms 再请求：
+    // 否则每一帧都会重写 wanted、把加载线程耗在马上过时的瓦片上。
     androidx.compose.runtime.LaunchedEffect(tick, size, osmOn) {
         if (!osmOn) return@LaunchedEffect
         if (size.width < 2 || size.height < 2) return@LaunchedEffect
+        kotlinx.coroutines.delay(120)
         val w = size.width.toFloat()
         val h = size.height.toFloat()
         val projector = handle.projector(w, h) ?: return@LaunchedEffect
@@ -171,37 +191,96 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
     Box(
         modifier = modifier
             .onSizeChanged { size = it }
-            // 拖动平移、双指缩放；点击交给上层做目标拾取
+            // 单手势循环同时处理「轻点拾取飞机」和「拖动/缩放/旋转」。
+            // 不能把 detectTapGestures 与 detectTransformGestures 叠在两个 pointerInput 里：
+            // 前者会消费 down 事件，导致后者和点击识别互相抢占，表现为时灵时不灵。
             .pointerInput(Unit) {
-                detectTransformGestures { _, pan, zoom, rotation ->
-                    val w = size.width.toFloat()
-                    val h = size.height.toFloat()
-                    val cx = w / 2f
-                    val cy = h / 2f
-
-                    // 平移：直接问投影「手指挪动后，屏幕中心对着哪个经纬度」。
-                    // 手写三角函数反解容易把方向搞反（上下颠倒就是这么来的），
-                    // 借用 toGeo 后任何 bearing / 缩放都自动正确。
-                    val proj = handle.projector(w, h)
-                    if (proj != null && (pan.x != 0f || pan.y != 0f)) {
-                        val before = proj.toGeo(cx, cy)
-                        val after = proj.toGeo(cx - pan.x, cy - pan.y)
-                        if (before != null && after != null) {
-                            centerLat += after.lat - before.lat
-                            centerLon += after.lon - before.lon
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragging = false
+                    var pointerCount = 1
+                    val touchSlop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.filter { it.pressed }
+                        if (pressed.isEmpty()) break
+                        if (!dragging) {
+                            val moved = (pressed.first().position - down.position).getDistance()
+                            if (pressed.size > 1 || moved > touchSlop) dragging = true
                         }
+                        if (!dragging) continue
+
+                        // 手指数量变化的那一帧（第二指刚落下 / 抬起）不参与变换：
+                        // 此时质心定义突然变化，直接算 pan/zoom 会把画面跳一下。
+                        if (pressed.size != pointerCount) {
+                            pointerCount = pressed.size
+                            event.changes.forEach { it.consume() }
+                            continue
+                        }
+
+                        val zoom = event.calculateZoom()
+                        val rotation = event.calculateRotation()
+                        val prevCentroid = event.calculateCentroid(useCurrent = false)
+                        val curCentroid = event.calculateCentroid(useCurrent = true)
+                        val w = size.width.toFloat()
+                        val h = size.height.toFloat()
+                        val cx = w / 2f
+                        val cy = h / 2f
+
+                        // 记录变换前「手指中点」下方的地理点；缩放/旋转/平移后要让这个点
+                        // 仍然落在当前两指中点下 —— 双指缩放才是围绕两指之间，而不是屏幕中心。
+                        val oldProj = handle.projector(w, h)
+                        val validCentroid = prevCentroid.x.isFinite() && prevCentroid.y.isFinite() &&
+                            curCentroid.x.isFinite() && curCentroid.y.isFinite()
+                        val anchor = if (oldProj != null && validCentroid) {
+                            oldProj.toGeo(prevCentroid.x, prevCentroid.y)
+                        } else null
+
+                        if (zoom != 1f) {
+                            spanKm = (spanKm / zoom).coerceIn(SPAN_MIN_KM, SPAN_MAX_KM)
+                        }
+                        // 双指旋转：和高德版一样，转的是地图方位角，指北针跟着走。
+                        // 取负号：gesture 的 rotation 在屏幕坐标系（y 向下）里顺时针为正，
+                        // 而 bearing 是"屏幕上方对应的地理方位" —— 地图顺时针转，bearing 变小。
+                        if (rotation != 0f) {
+                            bearing = (bearing - rotation + 360f) % 360f
+                            latestOnBearing(bearing)
+                        }
+
+                        if (anchor != null) {
+                            // 用新的跨度/方位角重新投影：锚点当前落在 pA，要把锚点挪到
+                            // 当前两指中点 curCentroid，只需把中心反向平移 (pA - curCentroid)
+                            val newProj = handle.projector(w, h)
+                            if (newProj != null) {
+                                val pA = newProj.toScreen(anchor.lat, anchor.lon)
+                                val nc = newProj.toGeo(
+                                    cx + (pA.x - curCentroid.x),
+                                    cy + (pA.y - curCentroid.y)
+                                )
+                                if (nc != null) {
+                                    centerLat = nc.lat
+                                    centerLon = nc.lon
+                                }
+                            }
+                        } else if (oldProj != null) {
+                            // 兜底：质心不可用时退化为按 pan 平移屏幕中心
+                            val pan = event.calculatePan()
+                            if (pan.x != 0f || pan.y != 0f) {
+                                val before = oldProj.toGeo(cx, cy)
+                                val after = oldProj.toGeo(cx - pan.x, cy - pan.y)
+                                if (before != null && after != null) {
+                                    centerLat += after.lat - before.lat
+                                    centerLon += after.lon - before.lon
+                                }
+                            }
+                        }
+                        tick++
+                        event.changes.forEach { it.consume() }
                     }
-                    if (zoom != 1f) {
-                        spanKm = (spanKm / zoom).coerceIn(SPAN_MIN_KM, SPAN_MAX_KM)
+                    // 全程未超过滑动阈值、也没有第二根手指：当作轻点，交给上层拾取飞机
+                    if (!dragging) {
+                        latestOnTap(down.position.x, down.position.y)
                     }
-                    // 双指旋转：和高德版一样，转的是地图方位角，指北针跟着走。
-                    // 取负号：gesture 的 rotation 在屏幕坐标系（y 向下）里顺时针为正，
-                    // 而 bearing 是"屏幕上方对应的地理方位" —— 地图顺时针转，bearing 变小。
-                    if (rotation != 0f) {
-                        bearing = (bearing - rotation + 360f) % 360f
-                        onBearing(bearing)
-                    }
-                    tick++
                 }
             }
     ) {
@@ -213,27 +292,31 @@ private fun customMapContainer(osmEnabled: Boolean, initialCamera: MapCamera?): 
             val w = this.size.width
             val h = this.size.height
             val projector = handle.projector(w, h)
-            // 先画经纬网格：它是未联网/瓦片未加载时的兜底底图，瓦片到达后覆盖在上面
-            drawGrid(
-                projector = projector,
-                width = w,
-                height = h,
-                lineColor = c.borderSubtle,
-                labelStyle = TextStyle(fontSize = 9.sp, color = c.textHint),
-                textMeasurer = textMeasurer,
-                minLabelGapPx = with(density) { 64.dp.toPx() }
-            )
-            if (osmOn && projector != null && w >= 2f && h >= 2f) {
+            // 在线瓦片能画出内容时不再画经纬网格（省掉每帧的网格线 + 文字测量）；
+            // 纯离线网格模式或瓦片完全不可用时才用网格兜底。
+            val osmDrew = if (osmOn && projector != null && w >= 2f && h >= 2f) {
                 val z = osmZoomFor(spanKm, centerLat, h)
-                val drew = drawOsmTiles(
+                drawOsmTiles(
                     projector = projector,
                     width = w,
                     height = h,
                     z = z,
                     tiles = visibleOsmTiles(projector, w, h, z)
                 )
+            } else false
+            if (!osmDrew) {
+                drawGrid(
+                    projector = projector,
+                    width = w,
+                    height = h,
+                    lineColor = c.borderSubtle,
+                    labelStyle = TextStyle(fontSize = 9.sp, color = c.textHint),
+                    textMeasurer = textMeasurer,
+                    minLabelGapPx = with(density) { 64.dp.toPx() }
+                )
+            } else {
                 // OSM 使用条款要求：显示 OSM 瓦片时须可见署名
-                if (drew) drawOsmAttribution(textMeasurer)
+                drawOsmAttribution(osmAttribution)
             }
         }
     }
@@ -531,6 +614,10 @@ private fun osmTileLon(x: Int, z: Int): Double =
  * 不用固定轴对齐：地图支持旋转，且底图是 Web Mercator、叠加层按经纬度线性投影。
  * 每张瓦片的四个角先用 [LocalProjector] 映射到屏幕，再用 [Matrix.setPolyToPoly]
  * 做透视/仿射变换绘制 —— 与飞机、航迹、距离圈严丝合缝。
+ *
+ * 性能要点：拖动/缩放时每帧都走这里，所以只做与当前视野相关的有界工作 ——
+ * 不再遍历整个内存缓存（缓存满 512 张时那会变成每帧几百次矩阵变换 + 位图缩放，
+ * 直接把主线程卡死）。缺失瓦片只用父级祖先（z-1 / z-2）做 O(1) 查表兜底。
  */
 private fun DrawScope.drawOsmTiles(
     projector: LocalProjector,
@@ -539,32 +626,80 @@ private fun DrawScope.drawOsmTiles(
     z: Int,
     tiles: List<OsmTile>
 ): Boolean {
-    // 缩放切换瞬间，新级别的瓦片还没从磁盘/网络就绪时做两层兜底，避免整屏闪黑：
-    //  1) 缺失的当前级别瓦片先铺 OSM 地图纸底色占位（浅色底，而不是透出深色网格/黑底）；
-    //  2) 内存里已有的任意缩放级别瓦片（之前的视角、上级/下级）按自身地理范围铺底，
-    //     放大时旧级别放大覆盖整屏，缩小时旧细节向中心收缩，其余区域是干净的瓦片加载底色。
-    // 当前级别瓦片到达后在最上层覆盖。
-    val complete = tiles.isNotEmpty() && tiles.all { OsmTiles.peek(it) != null }
-    var drew = false
-    if (!complete && OsmTiles.hasCachedTiles()) {
-        drawMissingTilePlaceholders(projector, tiles)
-        val currentKeys = tiles.mapTo(HashSet()) { it.key }
-        val fallback = OsmTiles.cachedTiles().filter { it.key !in currentKeys }
-        drawOsmTileList(projector, fallback)
+    if (tiles.isEmpty()) return false
+
+    var missing: ArrayList<OsmTile>? = null
+    for (t in tiles) {
+        if (OsmTiles.peek(t) == null) {
+            if (missing == null) missing = ArrayList(tiles.size)
+            missing.add(t)
+        }
     }
-    if (drawOsmTileList(projector, tiles)) drew = true
+
+    val scratch = TileDrawScratch()
+    var drew = false
+    val viewW = size.width
+    val viewH = size.height
+
+    if (missing != null && OsmTiles.hasCachedTiles()) {
+        drawMissingTilePlaceholders(projector, missing)
+        drew = true
+    }
+
+    drawIntoCanvas { canvas ->
+        val native = canvas.nativeCanvas
+        // 缺失区域先用父级祖先铺底（放大/跨级时父级瓦片在缓存里即可无缝衔接）；
+        // 先画 z-2 再画 z-1，后者覆盖前者，同层去重后最多几十张。
+        val miss = missing
+        if (miss != null) {
+            for (dz in intArrayOf(2, 1)) {
+                val az = z - dz
+                if (az < OSM_MIN_ZOOM) continue
+                val seen = HashSet<Long>(miss.size / dz + 2)
+                for (t in miss) {
+                    val ax = t.x shr dz
+                    val ay = t.y shr dz
+                    if (!seen.add(tileId(az, ax, ay))) continue
+                    val bmp = OsmTiles.peek(az, ax, ay) ?: continue
+                    if (drawOneOsmTile(
+                            native, projector, viewW, viewH,
+                            az, ax, ay, bmp, scratch
+                        )
+                    ) drew = true
+                }
+            }
+        }
+        for (t in tiles) {
+            val bmp = OsmTiles.peek(t) ?: continue
+            if (drawOneOsmTile(
+                    native, projector, viewW, viewH,
+                    t.z, t.x, t.y, bmp, scratch
+                )
+            ) drew = true
+        }
+    }
     return drew
+}
+
+/** 每帧复用的一组绘制临时对象，避免在绘制路径里反复分配。 */
+private class TileDrawScratch {
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    val src = floatArrayOf(
+        0f, 0f, OSM_TILE_PX, 0f, OSM_TILE_PX, OSM_TILE_PX, 0f, OSM_TILE_PX
+    )
+    val dst = FloatArray(8)
+    val matrix = Matrix()
 }
 
 /** OSM 标准瓦片的地图纸底色，用于瓦片尚未加载时的占位，避免露出深色背景。 */
 private val OsmPaperColor = Color(0xFFF2EFE9)
 
-/** 给当前级别尚未就绪的瓦片铺上地图纸底色（按屏幕投影四角绘制）。 */
+/** 合并成一个 Path 一次画完所有缺失瓦片的纸色占位。 */
 private fun DrawScope.drawMissingTilePlaceholders(projector: LocalProjector, tiles: List<OsmTile>) {
     val margin = 24f
     val path = Path()
+    var any = false
     for (t in tiles) {
-        if (OsmTiles.peek(t) != null) continue
         val nwLat = osmTileLat(t.y, t.z)
         val seLat = osmTileLat(t.y + 1, t.z)
         val nwLon = osmTileLon(t.x, t.z)
@@ -580,60 +715,55 @@ private fun DrawScope.drawMissingTilePlaceholders(projector: LocalProjector, til
         if (maxX < -margin || minX > size.width + margin ||
             maxY < -margin || minY > size.height + margin
         ) continue
-        path.reset()
         path.moveTo(c0.x, c0.y)
         path.lineTo(c1.x, c1.y)
         path.lineTo(c2.x, c2.y)
         path.lineTo(c3.x, c3.y)
         path.close()
-        drawPath(path, color = OsmPaperColor)
+        any = true
     }
+    if (any) drawPath(path, color = OsmPaperColor)
 }
 
-private fun DrawScope.drawOsmTileList(projector: LocalProjector, tiles: List<OsmTile>): Boolean {
-    var drew = false
-    val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-    val src = floatArrayOf(0f, 0f, OSM_TILE_PX, 0f, OSM_TILE_PX, OSM_TILE_PX, 0f, OSM_TILE_PX)
-    val dst = FloatArray(8)
-    val matrix = Matrix()
+private fun drawOneOsmTile(
+    native: android.graphics.Canvas,
+    projector: LocalProjector,
+    viewW: Float,
+    viewH: Float,
+    z: Int,
+    x: Int,
+    y: Int,
+    bmp: android.graphics.Bitmap,
+    scratch: TileDrawScratch
+): Boolean {
+    val nwLat = osmTileLat(y, z)
+    val seLat = osmTileLat(y + 1, z)
+    val nwLon = osmTileLon(x, z)
+    val seLon = osmTileLon(x + 1, z)
+    val c0 = projector.toScreen(nwLat, nwLon)
+    val c1 = projector.toScreen(nwLat, seLon)
+    val c2 = projector.toScreen(seLat, seLon)
+    val c3 = projector.toScreen(seLat, nwLon)
     val margin = 24f
-    drawIntoCanvas { canvas ->
-        val native = canvas.nativeCanvas
-        for (t in tiles) {
-            val bmp = OsmTiles.peek(t) ?: continue
-            val nwLat = osmTileLat(t.y, t.z)
-            val seLat = osmTileLat(t.y + 1, t.z)
-            val nwLon = osmTileLon(t.x, t.z)
-            val seLon = osmTileLon(t.x + 1, t.z)
-            val c0 = projector.toScreen(nwLat, nwLon)
-            val c1 = projector.toScreen(nwLat, seLon)
-            val c2 = projector.toScreen(seLat, seLon)
-            val c3 = projector.toScreen(seLat, nwLon)
-            val minX = minOf(c0.x, c1.x, c2.x, c3.x)
-            val maxX = maxOf(c0.x, c1.x, c2.x, c3.x)
-            val minY = minOf(c0.y, c1.y, c2.y, c3.y)
-            val maxY = maxOf(c0.y, c1.y, c2.y, c3.y)
-            if (maxX < -margin || minX > size.width + margin ||
-                maxY < -margin || minY > size.height + margin
-            ) continue
-            dst[0] = c0.x; dst[1] = c0.y
-            dst[2] = c1.x; dst[3] = c1.y
-            dst[4] = c2.x; dst[5] = c2.y
-            dst[6] = c3.x; dst[7] = c3.y
-            if (!matrix.setPolyToPoly(src, 0, dst, 0, 4)) continue
-            native.drawBitmap(bmp, matrix, paint)
-            drew = true
-        }
-    }
-    return drew
+    val minX = minOf(c0.x, c1.x, c2.x, c3.x)
+    val maxX = maxOf(c0.x, c1.x, c2.x, c3.x)
+    val minY = minOf(c0.y, c1.y, c2.y, c3.y)
+    val maxY = maxOf(c0.y, c1.y, c2.y, c3.y)
+    if (maxX < -margin || minX > viewW + margin ||
+        maxY < -margin || minY > viewH + margin
+    ) return false
+    val dst = scratch.dst
+    dst[0] = c0.x; dst[1] = c0.y
+    dst[2] = c1.x; dst[3] = c1.y
+    dst[4] = c2.x; dst[5] = c2.y
+    dst[6] = c3.x; dst[7] = c3.y
+    if (!scratch.matrix.setPolyToPoly(scratch.src, 0, dst, 0, 4)) return false
+    native.drawBitmap(bmp, scratch.matrix, scratch.paint)
+    return true
 }
 
 /** 左下角常驻署名：OSM 瓦片使用条款要求可见的 “© OpenStreetMap contributors”。 */
-private fun DrawScope.drawOsmAttribution(textMeasurer: TextMeasurer) {
-    val laid = textMeasurer.measure(
-        "© OpenStreetMap contributors",
-        TextStyle(fontSize = 8.sp, color = Color(0xCC1A1A1A))
-    )
+private fun DrawScope.drawOsmAttribution(laid: TextLayoutResult) {
     val padH = 4.dp.toPx()
     val padV = 2.dp.toPx()
     val left = 6.dp.toPx()
