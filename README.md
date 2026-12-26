@@ -78,6 +78,7 @@ droidSDR 将手机变为一台直连硬件的 SDR 接收机与信号分析工具
 - 仅支持 USB OTG 直连，不包含 rtl_tcp、SpyServer、SDR++ server、SoapySDR 等网络信号源。
 - RSP1 使用开源 [libmirisdr](https://github.com/f4exb/libmirisdr-4) 驱动而非 SDRplay 官方 API，因此兼容官方白名单之外的复刻版硬件；USB 传输 BULK 优先，单个 URB 为 128 KB。
 - PlutoSDR 不链接 libiio：native 侧用 libusb 直连设备的 IIO-over-USB 接口，实现 iiod 文本协议的最小收发子集（PRINT / READ / WRITE / OPEN / READBUF / WRITEBUF），启动时解析上下文 XML 定位 AD9361 PHY、cf-ad9361-lpc（RX）与 cf-ad9361-dds-core-lpc（TX）通道。RX 走 pipe 1、TX 走 pipe 2 并发工作，实现 1T1R 全双工：TX 使用独立 TX_LO，接收流不中断；AD9361 收发共用采样时钟，因此 PTT/SSTV 调制速率跟随当前接收采样率，IQ 回放若文件速率不同会临时统一切换再恢复。USB 仅为 2.0 高速且收发共享带宽。受 AD9361 时钟链约束只能使用 61.44 MHz 整数分频且 ADC 时钟不低于 25 MHz，合法档位 2.56–61.44 MS/s 全部列出，不设人为上限；能否跑满取决于主机 USB 控制器与设备端 iiod 的 READBUF 吞吐（本平板 65536 帧/块实测约 6.05 MS/s，32768 帧/块 5.51 MS/s，因此本机选 7.68 MS/s 及以上会因供数不足出现音频欠载卡顿；USB 2.0 理论上限约 10 MS/s ≈ 40 MB/s）。请求其它速率会被驱动拒绝（native 侧吸附到最近合法档）。全双工建议使用 2.56–3.84 MS/s 档。发射功率由衰减 0–89 dB 控制（0 为最大输出，默认 10 dB）。
+- PlutoSDR 的射频芯片是 **AD9363**（1T1R，原生 325–3800 MHz、20 MHz 带宽），不是 AD9361。native 侧打开设备时读取 `altvoltage0` / `altvoltage1` 的 `frequency_available`，把真实调谐范围上报给控制层；拖动、步进、直接输入以及连接时恢复的已保存通道频率都会夹在该范围内，避免越界写 RX_LO 返回 -EINVAL 后界面与硬件频率不一致（本机实测范围 325–3800 MHz）。若固件按 ADI 扩频方式改成 AD9364（U-Boot 执行 `fw_setenv attr_name compatible; fw_setenv attr_val ad9364; pluto_reboot reset`），同一逻辑会自动读到 70–6000 MHz 并放开 FM 广播等低频段；该修改依赖固件，不在本应用内自动执行。
 - 「断开设备」不释放 USB 句柄，仅重新停流；退出应用或切换设备时才真正关闭。应用运行期间该设备由 droidSDR 持有，其它 SDR 软件无法打开，详见 [docs/BUILD.md](docs/BUILD.md) 第 5.1 节。
 - 四种设备的采样率档位来自硬件能力表，界面与网页 `/api/state` 的 `source.caps` 使用同一份数据。
 

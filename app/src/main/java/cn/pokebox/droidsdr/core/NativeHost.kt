@@ -63,6 +63,12 @@ object SdrNative {
     /** 当前源能不能发射。RSP1 / RTL-SDR 恒为 false；PlutoSDR 按固件 TX 设备与空闲 USB pipe 决定。 */
     external fun canTransmit(): Boolean
 
+    /**
+     * 当前设备的真实调谐范围 `[minHz, maxHz]`；源不提供时返回 null。
+     * PlutoSDR：AD9363 stock 固件为 325–3800 MHz，固件改成 AD9364 后为 70–6000 MHz。
+     */
+    external fun sourceFreqRange(): LongArray?
+
     external fun start(): Boolean
 
     /** 只停 rx，设备句柄仍开着；要真正释放设备必须调 [release]。 */

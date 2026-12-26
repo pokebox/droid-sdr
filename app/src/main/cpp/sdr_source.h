@@ -120,6 +120,15 @@ public:
     /** 模拟基带滤波器带宽。`0` = Auto（HackRF）；RSP1 走档位表；RTL-SDR 无此旋钮。 */
     virtual void setBasebandBw(int hz) = 0;
 
+    /**
+     * 设备实际可调谐的频率范围（Hz）。
+     *
+     * 只有能给出确切范围的源才返回 true：PlutoSDR 从 altvoltage0 的
+     * `frequency_available` 读取（AD9363 为 325–3800 MHz，固件改成 AD9364 后
+     * 为 70–6000 MHz）。返回 false 时上层按全局范围处理。
+     */
+    virtual bool freqRange(double&, double&) const { return false; }
+
     /* ---- 增益 ---- */
     //
     // 各硬件的增益结构完全不同，这里按硬件分组，没实现的保持空操作。

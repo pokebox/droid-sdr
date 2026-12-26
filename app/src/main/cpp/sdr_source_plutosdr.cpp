@@ -489,9 +489,9 @@ public:
             failOpen();
             return false;
         }
-        LOGI("pluto opened: phy=%s rx=%s, rate=%.0f center=%.0f gain=%d auto=%d",
+        LOGI("pluto opened: phy=%s rx=%s, rate=%.0f center=%.0f gain=%d auto=%d range=%lld–%lld Hz",
              devs_[phyIdx_].id.c_str(), devs_[rxIdx_].id.c_str(), rate_, center_,
-             gainDb_, gainAuto_ ? 1 : 0);
+             gainDb_, gainAuto_ ? 1 : 0, loMinHz_, loMaxHz_);
         return true;
     }
 
@@ -559,9 +559,21 @@ public:
     }
 
     void setCenter(double hz) override {
-        center_ = hz;
-        const long long f = llround(hz);
+        long long f = llround(hz);
         if (f <= 0) { return; }
+        // AD9363（stock 固件）的 RX_LO 只有 325–3800 MHz，固件改成 AD9364 后是
+        // 70–6000 MHz。超出范围时驱动直接返回 -22，这里按设备报告的范围夹紧，
+        // 保证写入的是硬件真正能收的频率（上层同时按同一范围限制拖动）。
+        if (loMaxHz_ > loMinHz_) {
+            if (f < loMinHz_) {
+                LOGI("RX_LO %lld Hz 超出设备下限，限制到 %lld Hz", f, loMinHz_);
+                f = loMinHz_;
+            } else if (f > loMaxHz_) {
+                LOGI("RX_LO %lld Hz 超出设备上限，限制到 %lld Hz", f, loMaxHz_);
+                f = loMaxHz_;
+            }
+        }
+        center_ = (double) f;
         std::lock_guard<std::mutex> lk(cmdMtx_);
         if (!hdl_) { return; }
         if (f == lastLo_) { return; }
@@ -625,6 +637,14 @@ public:
         applyBwLocked();
     }
 
+    /** 设备真实可调范围（来自 altvoltage0 frequency_available）。 */
+    bool freqRange(double& lo, double& hi) const override {
+        if (!hdl_ || loMaxHz_ <= loMinHz_) { return false; }
+        lo = (double) loMinHz_;
+        hi = (double) loMaxHz_;
+        return true;
+    }
+
     void setPlutoGain(int db, bool autoGain) override {
         int g = db;
         if (g < kGainMinDb) { g = kGainMinDb; }
@@ -682,7 +702,11 @@ public:
             }
 
             // TX LO：失败不能继续发（频率不对是严重问题）
-            const long long f = llround(centerHz);
+            long long f = llround(centerHz);
+            if (f > 0 && txLoMaxHz_ > txLoMinHz_) {
+                if (f < txLoMinHz_) { f = txLoMinHz_; }
+                if (f > txLoMaxHz_) { f = txLoMaxHz_; }
+            }
             if (f <= 0 || !txLoFreq_.valid()) {
                 LOGE("txStart: 上下文里没有 TX_LO 属性（f=%lld）", f);
                 loOk = false;
@@ -753,8 +777,12 @@ public:
     }
 
     void txSetFreq(double hz) override {
-        const long long f = llround(hz);
+        long long f = llround(hz);
         if (f <= 0) { return; }
+        if (txLoMaxHz_ > txLoMinHz_) {
+            if (f < txLoMinHz_) { f = txLoMinHz_; }
+            if (f > txLoMaxHz_) { f = txLoMaxHz_; }
+        }
         std::lock_guard<std::mutex> lk(cmdMtx_);
         if (!hdl_ || !txLoFreq_.valid() || f == lastTxLo_) { return; }
         if (writeAttrLocked(txLoFreq_, std::to_string(f))) {
@@ -1013,6 +1041,46 @@ private:
             if (writeAttrLocked(rxSampling_, v)) { return true; }
         }
         return false;
+    }
+
+    /**
+     * 读取通道的 frequency_available（调用方持有 cmdMtx_）。
+     *
+     * 返回格式随驱动版本为 "[325000000 1 3800000000]" 或 "325000000 1 3800000000"，
+     * 只取首尾两个数作为最小/最大频率（中间是步进）。
+     */
+    bool readFreqAvailLocked(const AttrRef& base, const char* attr, long long& lo, long long& hi) {
+        AttrRef a = base;
+        a.name = attr;
+        std::string out;
+        if (!readAttrLocked(a, out)) {
+            LOGI("READ %s %s %s 失败", base.chanId.c_str(), base.name.c_str(), attr);
+            return false;
+        }
+        std::vector<long long> nums;
+        const char* p = out.c_str();
+        while (*p) {
+            while (*p && !(*p == '-' || isdigit((unsigned char) *p))) { p++; }
+            if (!*p) { break; }
+            char* end = nullptr;
+            const long long v = strtoll(p, &end, 10);
+            if (end == p) { p++; continue; }
+            nums.push_back(v);
+            p = end;
+        }
+        if (nums.size() < 2) { return false; }
+        long long first = nums.front();
+        long long last = nums.back();
+        // 老格式可能是逗号分隔的多个区间；单区间取首尾，区间列表取整体边界
+        if (first < 0) { first = -first; }
+        if (last < 0) { last = -last; }
+        if (last < first) { std::swap(first, last); }
+        if (first <= 0 || last <= first) { return false; }
+        lo = first;
+        hi = last;
+        LOGI("READ %s %s = '%s' → %lld–%lld Hz", base.chanId.c_str(), attr,
+             out.c_str(), lo, hi);
+        return true;
     }
 
     /** 写属性（调用方持有 cmdMtx_）。 */
@@ -1348,7 +1416,10 @@ private:
 
     void resetRefs() {
         loFreq_ = {}; rxSampling_ = {}; rxBw_ = {}; rxGain_ = {}; gainMode_ = {}; rfPort_ = {}; ensm_ = {};
+        rxLoPower_ = {};
         txLoFreq_ = {}; txBw_ = {}; txAtten_ = {}; txPort_ = {};
+        loMinHz_ = 325'000'000LL; loMaxHz_ = 3'800'000'000LL;
+        txLoMinHz_ = 325'000'000LL; txLoMaxHz_ = 3'800'000'000LL;
         phyIdx_ = -1; rxIdx_ = -1; rxId_.clear();
         rxW0Ord_ = -1; rxW1Ord_ = -1;
         maskWords_ = 0; maskHex_.clear();
@@ -1483,6 +1554,11 @@ private:
         }
         rfPort_ = findChanAttr(devs_, phyIdx_, "voltage0", 0,
                                "in_voltage0_rf_port_select", "rf_port_select");
+        // SDR++ plutosdr_source 同款初始化：确保 RX LO 上电（其 filter_fir_en 写入
+        // 在本固件内核上是只读通道属性，返回 -22；采样率走 61.44 MHz 整数分频，
+        // 不依赖重配 FIR，故不写该项）
+        rxLoPower_ = findChanAttr(devs_, phyIdx_, "altvoltage0", 1,
+                                  "out_altvoltage0_powerdown", "powerdown");
         // 状态机：sleep 时驱动拒绝写采样率，失败路径会把它切回 fdd 重试
         ensm_ = findDevAttr(devs_, phyIdx_, "ensm_mode", "ensm_mode");
 
@@ -1647,12 +1723,40 @@ private:
             LOGE("缺少必要属性（RX_LO 或 sampling_frequency）");
             return false;
         }
-        // 端口选择：默认已是 A_BALANCED；显式写一次，失败不影响接收
-        if (rfPort_.valid()) {
+        // 端口选择 / FIR / LO 使能与真实频率范围：SDR++ 写法 + libiio 客户端的
+        // frequency_available 查询（stock AD9363 为 325–3800 MHz；改成 AD9364 才能
+        // 覆盖 70–6000 MHz）。查询失败时按 AD9363 默认范围兜底，避免越界写入静默失败。
+        loMinHz_ = 325'000'000LL;
+        loMaxHz_ = 3'800'000'000LL;
+        txLoMinHz_ = loMinHz_;
+        txLoMaxHz_ = loMaxHz_;
+        {
             std::lock_guard<std::mutex> lk(cmdMtx_);
-            if (!writeAttrLocked(rfPort_, "A_BALANCED")) {
+            if (rfPort_.valid() && !writeAttrLocked(rfPort_, "A_BALANCED")) {
                 LOGI("rf_port_select 写入失败（沿用设备当前端口）");
             }
+            if (rxLoPower_.valid() && !writeAttrLocked(rxLoPower_, "0")) {
+                LOGI("RX LO powerdown=0 写入失败（沿用设备当前状态）");
+            }
+            long long a = 0, b = 0;
+            if (readFreqAvailLocked(loFreq_, "frequency_available", a, b) && b > a) {
+                loMinHz_ = a;
+                loMaxHz_ = b;
+            } else {
+                LOGI("frequency_available 读取失败，按 AD9363 默认范围 325–3800 MHz 兜底");
+            }
+            long long ta = 0, tb = 0;
+            if (txLoFreq_.valid()
+                && readFreqAvailLocked(txLoFreq_, "frequency_available", ta, tb)
+                && tb > ta) {
+                txLoMinHz_ = ta;
+                txLoMaxHz_ = tb;
+            } else {
+                txLoMinHz_ = loMinHz_;
+                txLoMaxHz_ = loMaxHz_;
+            }
+            LOGI("设备调谐范围: RX %lld–%lld Hz, TX %lld–%lld Hz",
+                 loMinHz_, loMaxHz_, txLoMinHz_, txLoMaxHz_);
         }
         return true;
     }
@@ -1699,7 +1803,12 @@ private:
     std::atomic<bool> txReady_{false};
 
     AttrRef loFreq_, rxSampling_, rxBw_, rxGain_, gainMode_, rfPort_, ensm_;
+    AttrRef rxLoPower_;
     AttrRef txLoFreq_, txAtten_, txBw_, txPort_;
+    long long loMinHz_ = 325'000'000LL;
+    long long loMaxHz_ = 3'800'000'000LL;
+    long long txLoMinHz_ = 325'000'000LL;
+    long long txLoMaxHz_ = 3'800'000'000LL;
 
     double rate_ = 2'000'000.0;
     double center_ = 100'000'000.0;

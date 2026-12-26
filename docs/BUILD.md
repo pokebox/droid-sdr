@@ -136,6 +136,8 @@ PlutoSDR 不引入新的 `.so`：`app/src/main/cpp/sdr_source_plutosdr.cpp` 直�
 文本协议（控制请求 `RESET_PIPES` / `OPEN_PIPE` / `CLOSE_PIPE`，pipe 0 走
 `PRINT` / `READ` / `WRITE`，pipe 1 走 `OPEN` / `TIMEOUT` / `READBUF`）。
 设备开机后默认带 USB IIO 接口（出厂固件 v0.3x 起），无需额外安装驱动。
+打开设备时会读取 `altvoltage0` / `altvoltage1` 的 `frequency_available`：stock AD9363 固件返回 325–3800 MHz，
+固件改成 AD9364 后返回 70–6000 MHz；应用按该范围限制调谐，不假设 9361 的 70 MHz–6 GHz。
 发射走第三条 USB pipe（pipe 2）：TX 设备 `cf-ad9361-dds-core-lpc` 通过 `OPEN` +
 循环 `WRITEBUF` 写入 16 bit 小端 IQ（int8 × 128 对齐 12 bit），与 pipe 1 的 RX
 并发运行，实现全双工；TX_LO（`altvoltage1`）、TX 衰减（`out_voltage0_hardwaregain`）

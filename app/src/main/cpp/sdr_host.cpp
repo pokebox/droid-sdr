@@ -582,6 +582,21 @@ Java_cn_pokebox_droidsdr_core_SdrNative_canTransmit(JNIEnv*, jobject) {
     return (g_src && g_src->canTx()) ? JNI_TRUE : JNI_FALSE;
 }
 
+/**
+ * 当前设备的真实调谐范围 [minHz, maxHz]；源不提供时返回 null。
+ * PlutoSDR 由 altvoltage0 的 frequency_available 决定（AD9363 为 325–3800 MHz）。
+ */
+JNIEXPORT jlongArray JNICALL
+Java_cn_pokebox_droidsdr_core_SdrNative_sourceFreqRange(JNIEnv* env, jobject) {
+    double lo = 0.0, hi = 0.0;
+    if (!g_src || !g_src->freqRange(lo, hi) || hi <= lo) { return nullptr; }
+    jlongArray arr = env->NewLongArray(2);
+    if (!arr) { return nullptr; }
+    const jlong v[2] = {(jlong) llround(lo), (jlong) llround(hi)};
+    env->SetLongArrayRegion(arr, 0, 2, v);
+    return arr;
+}
+
 // ---------------------------------------------------------------- IQ 发射
 
 /** 读 WAV（2ch/16bit）→ int8 交错 IQ。返回帧数，0 表示失败。 */

@@ -1045,7 +1045,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return
         val target = clampHz(
             if (snap) snapToStep(hz, vfo.stepHz) else hz,
-            MIN_FREQ_HZ, MAX_FREQ_HZ
+            freqMinHz, freqMaxHz
         )
         if (target == vfo.freqHz) return
 
@@ -1086,7 +1086,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val st = _uiState.value
         if (st.adsbMode) return false
         val vfo = st.vfos.firstOrNull { it.id == id } ?: return false
-        val target = clampHz(hz, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val target = clampHz(hz, freqMinHz, freqMaxHz)
         if (target == vfo.freqHz) return true
 
         val placed = if (st.tuningMode == TuningMode.CENTER) {
@@ -1176,7 +1176,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // ② 低于硬件带宽下沿：视图贴右，VFO 放在左侧留 margin
         if (lo < bottom) {
             val newCenter = target - (half - bw / 2 - margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             val vc = clampView(hw + (half - viewHalf), hw)
             return Placement(hw.toLong(), vc.toLong())
         }
@@ -1184,7 +1184,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         // ③ 高于硬件带宽上沿：视图贴左，VFO 放在右侧留 margin
         if (hi > top) {
             val newCenter = target - (bw / 2 - half + margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             val vc = clampView(hw + (viewHalf - half), hw)
             return Placement(hw.toLong(), vc.toLong())
         }
@@ -1195,14 +1195,14 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val c = hi + viewHalf - margin
             if (c - viewHalf > bottom) return Placement(hw.toLong(), clampView(c, hw).toLong())
             val newCenter = target - (half - bw / 2 - margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             return Placement(hw.toLong(), clampView(hw + (half - viewHalf), hw).toLong())
         } else {
             // ⑤ 向右出视图：让通带下沿可见并留 margin
             val c = lo - viewHalf + margin
             if (c + viewHalf < top) return Placement(hw.toLong(), clampView(c, hw).toLong())
             val newCenter = target - (bw / 2 - half + margin)
-            hw = clampHz(newCenter.toLong(), (MIN_FREQ_HZ + half).toLong(), (MAX_FREQ_HZ - half).toLong()).toDouble()
+            hw = clampHz(newCenter.toLong(), (freqMinHz + half).toLong(), (freqMaxHz - half).toLong()).toDouble()
             return Placement(hw.toLong(), clampView(hw + (viewHalf - half), hw).toLong())
         }
     }
@@ -1213,8 +1213,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val viewHalf = st.view.spanHz / 2.0
         val hw = clampHz(
             target,
-            (MIN_FREQ_HZ + half).toLong(),
-            (MAX_FREQ_HZ - half).toLong()
+            (freqMinHz + half).toLong(),
+            (freqMaxHz - half).toLong()
         )
         val room = half - viewHalf
         val vc = if (room <= 0) hw else clampHz(target, (hw - room).toLong(), (hw + room).toLong())
@@ -1331,7 +1331,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             pushCenter(hwCenter)
         }
         // 贴着 1 MHz 下限往左推时，硬件中心也可能被拖出设备范围
-        hwCenter = clampHz(hwCenter, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        hwCenter = clampHz(hwCenter, freqMinHz, freqMaxHz)
         _uiState.value = st.copy(
             hwCenterHz = hwCenter,
             view = st.view.copy(centerHz = clampViewCenter(viewCenter, st.view.spanHz))
@@ -1612,8 +1612,8 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val midpoint = if (hi - lo <= (sr * 0.9).toLong()) (lo + hi) / 2 else sel.freqHz
         val center = clampHz(
             restoredHwCenter(savedHwCenterHz, vfos.map { it.freqHz }, st.effectiveSampleRateHz, midpoint),
-            MIN_FREQ_HZ,
-            MAX_FREQ_HZ
+            freqMinHz,
+            freqMaxHz
         )
 
         // 4) 视图：跨度能还原就还原（夹到本机有效采样率内），中心夹进可显示范围
@@ -1741,7 +1741,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val slot = (0 until MAX_VFOS).firstOrNull { s -> st.vfos.none { it.slot == s } } ?: st.vfos.size
         val base = st.selectedVfo?.freqHz ?: st.view.centerHz
         // 新 VFO 放在选中 VFO 右侧 50kHz，避免与已有通道重叠
-        val freq = clampHz(base + 50_000, MIN_FREQ_HZ, MAX_FREQ_HZ)
+        val freq = clampHz(base + 50_000, freqMinHz, freqMaxHz)
         // 落点就按频段表定制式：在调频广播段里新建一路却给 NFM，第一耳朵只有噪声
         val mode = (if (st.autoBandPlan) BandPlan.modeFor(freq) else null) ?: DemodMode.NFM
         val id = if (SdrNative.available) {
@@ -3679,7 +3679,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
     private fun clampViewCenter(centerHz: Long, spanHz: Long): Long {
         val half = spanHz / 2
         val lo = half
-        val hi = MAX_FREQ_HZ - half
+        val hi = freqMaxHz - half
         return if (lo >= hi) centerHz else clampHz(centerHz, lo, hi)
     }
 
@@ -4367,7 +4367,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             // 硬件中心刻意偏离目标频率 25% 带宽：HackRF 在调谐频率上有 LO 泄漏尖峰，
             // 第一个 VFO 若正好压在上面，听到的只有"突突"声。显示窗口仍对在目标频率。
             val stBefore = _uiState.value
-            val firstFreq = stBefore.hwCenterHz
+            var firstFreq = stBefore.hwCenterHz
             val halfBand = stBefore.effectiveSampleRateHz / 2L
             // 恢复多通道时定硬件中心。
             //
@@ -4386,7 +4386,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     (savedFreqs.min() + savedFreqs.max()) / 2
                 else -> savedFreqs.getOrNull(anchorIdx) ?: firstFreq
             }
-            val hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
+            var hwCenter = anchorFreq + (halfBand * DC_AVOID_RATIO).toLong()
 
             val started = withContext(Dispatchers.IO) {
                 val s = stBefore.source
@@ -4404,6 +4404,29 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
                     if (!SdrNative.setUsbDevice(h.fd, h.device.vendorId, h.device.productId)) {
                         return@withContext false
                     }
+                }
+                // 读取设备真实调谐范围（Pluto AD9363 stock 为 325–3800 MHz；
+                // 固件改成 AD9364 后为 70–6000 MHz）。其它源返回 null，回到全局范围。
+                val devRange = runCatching { SdrNative.sourceFreqRange() }.getOrNull()
+                if (devRange != null && devRange.size == 2 && devRange[1] > devRange[0]) {
+                    freqMinHz = devRange[0]
+                    freqMaxHz = devRange[1]
+                    Log.i("SdrController", "device freq range: $freqMinHz..$freqMaxHz Hz")
+                } else {
+                    freqMinHz = MIN_FREQ_HZ
+                    freqMaxHz = MAX_FREQ_HZ
+                }
+                // 之前保存的频率可能超出这台设备的范围（例如 AD9363 保存了 100 MHz）：
+                // 连接时夹紧，避免硬件 LO 写入 -EINVAL 而界面/引擎却以为已调过去。
+                val clampedCenter = clampHz(hwCenter, freqMinHz, freqMaxHz)
+                if (clampedCenter != hwCenter) {
+                    Log.w("SdrController", "connect: hwCenter $hwCenter 超出设备范围，夹紧到 $clampedCenter")
+                    hwCenter = clampedCenter
+                }
+                val clampedFirst = clampHz(firstFreq, freqMinHz, freqMaxHz)
+                if (clampedFirst != firstFreq) {
+                    Log.w("SdrController", "connect: firstFreq $firstFreq 超出设备范围，夹紧到 $clampedFirst")
+                    firstFreq = clampedFirst
                 }
                 // 旧配置/旧书签里可能存着非法档位（如 1.28M）：连接前清洗回默认档
                 val sr = s.sampleRateHz.takeIf { it in kind.sampleRates } ?: kind.defaultSampleRate
@@ -4465,7 +4488,11 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
             val saved = settings.savedVfos
             val vfos: List<VfoState>
             if (saved.isNotEmpty()) {
-                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv -> vfoFromSnapshot(sv, idx) }
+                vfos = saved.take(MAX_VFOS).mapIndexedNotNull { idx, sv ->
+                    val f = clampHz(sv.freqHz, freqMinHz, freqMaxHz)
+                    val fixed = if (f == sv.freqHz) sv else sv.copy(freqHz = f)
+                    vfoFromSnapshot(fixed, idx)
+                }
                 Log.i("SdrController", "restore ${vfos.size} vfo(s) from snapshot")
             } else {
                 // 初始模式按频段表选：在 100 MHz 默认给 NFM 的话，用户第一耳朵听到的
@@ -4582,6 +4609,16 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
      * libusb_submit_transfer（栈：mirisdr_set_hard ← SdrNative.setSampleRate）。
      * 所以废弃句柄的三件事必须一起做：native abandon、关 Java 连接、清缓存。
      */
+    /**
+     * 当前设备的可调频率范围（Hz）。
+     *
+     * 默认取全局范围；连接后若源报告了确切范围（PlutoSDR 从 frequency_available
+     * 读取：AD9363 stock 为 325–3800 MHz，固件改为 AD9364 后为 70–6000 MHz），
+     * 整个调谐链（拖动、步进、输入）都按该范围夹紧，避免越界写入硬件被拒。
+     */
+    private var freqMinHz: Long = MIN_FREQ_HZ
+    private var freqMaxHz: Long = MAX_FREQ_HZ
+
     private fun invalidateDeviceHandle(reason: String) {
         Log.w("SdrController", "invalidate handle: $reason")
         val h = usbHandle
@@ -4962,7 +4999,7 @@ class SdrController(private val app: Application) : AndroidViewModel(app) {
         val num = t.removeSuffix("ghz").removeSuffix("mhz").removeSuffix("khz").removeSuffix("hz")
             .toDoubleOrNull() ?: return null
         if (num <= 0) return null
-        return (num * mult).toLong().coerceIn(MIN_FREQ_HZ, MAX_FREQ_HZ)
+        return (num * mult).toLong().coerceIn(freqMinHz, freqMaxHz)
     }
 
     /** 解析并跳到该频率。**只在用户确认（点"跳转"/回车）时调用**。 */
